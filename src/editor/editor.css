@@ -1,0 +1,1150 @@
+/* =============================================================================
+   绘界 ARTVERSE · 编辑器 chrome（Canva 风格）
+   -----------------------------------------------------------------------------
+   只消费 src/tokens.css 里的变量：颜色 / 圆角 / 阴影 / 间距 / 动效全部走 token，
+   本文件不写裸色值（渐变与 color-mix 的 alpha 除外），深色模式自动跟随 token。
+   全局页面与通用组件样式在 src/styles.css；编辑器专属类只在这里定义。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- 骨架 */
+
+.editor-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--c-surface-2);
+  color: var(--c-ink);
+}
+
+.editor-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: var(--layout-toolrail) minmax(0, 1fr) var(--layout-panel);
+  min-height: 0;
+}
+
+/* ---------------------------------------------------------------- 顶栏 */
+
+.editor-top {
+  position: relative;
+  z-index: 20;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--layout-topbar);
+  padding: 0 var(--sp-4);
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-line);
+  box-shadow: var(--sh-1);
+}
+
+.editor-top .title-input {
+  width: 208px;
+  height: 32px;
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-ink);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+.editor-top .title-input:hover {
+  background: var(--c-surface-2);
+}
+
+.editor-top .title-input:focus {
+  outline: none;
+  background: var(--c-surface);
+  border-color: var(--c-brand);
+  box-shadow: var(--sh-focus);
+}
+
+.editor-top .status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+.editor-top .status .dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--c-muted-2);
+  transition: background var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+}
+
+.editor-top .status.dirty .dot {
+  background: var(--c-warn);
+  box-shadow: 0 0 0 3px var(--c-warn-weak);
+}
+
+.editor-top .status.saved .dot {
+  background: var(--c-ok);
+}
+
+/* 顶栏内的画板 / 视图选择器：比全局表单控件更紧凑 */
+.editor-top .select {
+  height: 32px;
+  flex: none;
+  padding: 0 28px 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+}
+
+.editor-top .select.editor-top-select {
+  width: 176px;
+}
+
+.editor-top .select.editor-top-select-sm {
+  width: 104px;
+}
+
+.editor-meta {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--c-muted);
+}
+
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+  min-width: 0;
+}
+
+.editor-actions > * {
+  flex: none;
+}
+
+.editor-top .btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  gap: 5px;
+}
+
+/* 顶栏主按钮：启用时紫青渐变，无改动时低调成中性灰 */
+.editor-top .btn-primary:disabled {
+  background: var(--c-surface-2);
+  color: var(--c-muted);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 撤销 / 重做 / 返回：36px 圆角方钮 */
+.editor-top .btn-icon {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--r-md);
+}
+
+.editor-top .btn-icon:hover {
+  background: var(--c-surface-2);
+}
+
+.editor-top .btn:disabled {
+  opacity: 0.34;
+}
+
+.top-sep {
+  width: 1px;
+  height: 20px;
+  flex: none;
+  margin: 0 2px;
+  background: var(--c-line);
+}
+
+/* ---------------------------------------------------------------- 草稿恢复条 */
+
+.recover-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-4);
+  background: var(--c-warn-weak);
+  border-bottom: 1px solid color-mix(in srgb, var(--c-warn) 26%, transparent);
+  color: var(--c-warn);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.recover-bar .btn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: var(--r-pill);
+}
+
+/* ---------------------------------------------------------------- 左侧工具轨 */
+
+.toolrail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--sp-2) 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--c-surface);
+  border-right: 1px solid var(--c-line);
+}
+
+.tool-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--c-ink-2);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.tool-btn:hover {
+  background: var(--c-surface-2);
+  color: var(--c-ink);
+}
+
+.tool-btn.active {
+  background: var(--c-brand-weak);
+  color: var(--c-brand);
+}
+
+.tool-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.tool-divider {
+  width: 24px;
+  height: 1px;
+  flex: none;
+  margin: 6px 0;
+  background: var(--c-line);
+}
+
+/* ---------------------------------------------------------------- 画布区 */
+
+.canvas-area {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  padding: 0;
+  background: var(--c-surface-2);
+  background-image: var(--grad-canvas);
+  background-repeat: no-repeat;
+  touch-action: none;
+}
+
+.canvas-area > svg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+/* 用户手动开启「深色画布」：不依赖主题，始终保持深底 */
+html[data-theme='light'] .canvas-area.canvas-dark {
+  background: var(--c-ink);
+  background-image: none;
+}
+
+html[data-theme='dark'] .canvas-area.canvas-dark {
+  background: var(--c-surface-3);
+  background-image: none;
+}
+
+html[data-theme='light'] .canvas-area.canvas-dark .ruler {
+  background: var(--c-ink-2);
+  border-color: var(--c-ink-2);
+}
+
+html[data-theme='light'] .canvas-area.canvas-dark .ruler-tick {
+  border-color: var(--c-ink);
+}
+
+html[data-theme='light'] .canvas-area.canvas-dark .ruler-h .ruler-tick span,
+html[data-theme='light'] .canvas-area.canvas-dark .ruler-v .ruler-tick span {
+  color: var(--c-surface-2);
+}
+
+html[data-theme='light'] .canvas-area.canvas-dark .ruler-corner {
+  background: var(--c-ink-2);
+  border-color: var(--c-ink);
+}
+
+/* 标尺：20px 细条，9.5px 刻度 */
+.ruler {
+  position: absolute;
+  z-index: 6;
+  overflow: hidden;
+  background: var(--c-surface);
+  pointer-events: none;
+}
+
+.ruler-h {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+  border-bottom: 1px solid var(--c-line);
+}
+
+.ruler-v {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 20px;
+  border-right: 1px solid var(--c-line);
+}
+
+.ruler-tick {
+  position: absolute;
+}
+
+.ruler-h .ruler-tick {
+  top: 0;
+  height: 100%;
+  padding-left: 3px;
+  border-left: 1px solid var(--c-line);
+}
+
+.ruler-h .ruler-tick span {
+  font-size: 9.5px;
+  line-height: 19px;
+  color: var(--c-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ruler-v .ruler-tick {
+  left: 0;
+  width: 100%;
+  border-top: 1px solid var(--c-line);
+}
+
+.ruler-v .ruler-tick span {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  font-size: 9.5px;
+  color: var(--c-muted);
+  white-space: nowrap;
+  transform: rotate(-90deg);
+  transform-origin: left top;
+  font-variant-numeric: tabular-nums;
+}
+
+.ruler-corner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  width: 20px;
+  height: 20px;
+  background: var(--c-surface-2);
+  border-right: 1px solid var(--c-line);
+  border-bottom: 1px solid var(--c-line);
+}
+
+/* 画布内联文字编辑 */
+.text-editor {
+  position: absolute;
+  z-index: 20;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--c-brand);
+  border-radius: 4px;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: var(--c-surface);
+  box-shadow: var(--sh-3);
+}
+
+/* 画布操作提示 */
+.canvas-hint {
+  position: absolute;
+  left: 50%;
+  bottom: var(--sp-5);
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: var(--c-action);
+  color: var(--c-on-action);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--sh-2);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: av-rise var(--dur-2) var(--ease-out);
+}
+
+.canvas-hint kbd {
+  height: 18px;
+  padding: 0 5px;
+  background: color-mix(in srgb, var(--c-on-action) 14%, transparent);
+  border-color: color-mix(in srgb, var(--c-on-action) 30%, transparent);
+  border-bottom-width: 1px;
+  color: var(--c-on-action);
+}
+
+/* 缩放条：悬浮胶囊 */
+.zoom-bar {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: var(--sp-4);
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-pill);
+  box-shadow: var(--sh-3);
+  animation: av-rise var(--dur-2) var(--ease-out);
+}
+
+.zoom-bar .btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--c-ink-2);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.zoom-bar .btn:hover {
+  background: var(--c-surface-2);
+  color: var(--c-ink);
+  box-shadow: none;
+  transform: none;
+}
+
+.zoom-bar .btn-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
+.zoom-bar .zoom-value {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.zoom-bar .zoom-step {
+  width: 32px;
+  font-size: 10.5px;
+  color: var(--c-muted);
+}
+
+.zoom-sep {
+  width: 1px;
+  height: 18px;
+  flex: none;
+  margin: 0 3px;
+  background: var(--c-line);
+}
+
+/* ---------------------------------------------------------------- 右侧属性面板 */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--c-surface);
+  border-left: 1px solid var(--c-line);
+}
+
+/* 页签：胶囊分段控件 */
+.panel-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: var(--sp-3) var(--sp-3) var(--sp-2);
+  padding: 3px;
+  background: var(--c-surface-2);
+  border-radius: var(--r-pill);
+}
+
+.panel-tab {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--c-ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+.panel-tab:hover {
+  color: var(--c-ink);
+}
+
+.panel-tab.active {
+  background: var(--c-surface);
+  color: var(--c-ink);
+  font-weight: 600;
+  box-shadow: var(--sh-1);
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 属性页内容：统一内边距与卡片间距 */
+.props-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--sp-3) var(--sp-3) var(--sp-6);
+  animation: av-fade var(--dur-2) var(--ease-out);
+}
+
+/* 面板内卡片化的分组 */
+.panel .group {
+  padding: var(--sp-3);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+}
+
+.panel .group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: var(--sp-2);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--c-muted);
+  line-height: 1.4;
+}
+
+.panel .group-title > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 面板表单控件：32px 高，10px 圆角 */
+.panel .input,
+.panel .select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+}
+
+.panel .select {
+  padding-right: 28px;
+}
+
+.panel .textarea {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+}
+
+.panel .field {
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.panel .field > span {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--c-muted);
+}
+
+.panel .inline > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel .btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  gap: 5px;
+}
+
+.panel .btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.panel .btn-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.panel .btn-icon.btn-sm {
+  width: 28px;
+  height: 28px;
+}
+
+/* 颜色选择 */
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.swatch {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--c-line-strong);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.swatch input {
+  position: absolute;
+  inset: -8px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+
+.swatch-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+}
+
+/* 颜色样式（Token）行 */
+.token-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.token-row .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--c-ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 效果条目 */
+.fx-item {
+  margin-bottom: 6px;
+  padding: 8px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-surface-2);
+}
+
+.fx-item:last-child {
+  margin-bottom: 0;
+}
+
+.fx-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 分组标题栏里的紧凑下拉（添加上下文菜单式控件） */
+.panel .group-title .select {
+  width: 78px;
+  height: 24px;
+  padding: 0 24px 0 8px;
+  font-size: 11px;
+  border-radius: var(--r-pill);
+  background-position: right 8px center;
+}
+
+/* 字体试排下拉列表 */
+.panel .font-list {
+  max-height: 168px;
+  overflow-y: auto;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+}
+
+/* 开关行 */
+.panel .switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.panel .switch > span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--c-ink-2);
+}
+
+.panel .switch input[type='checkbox'] {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--c-line-strong);
+  cursor: pointer;
+  appearance: none;
+  transition: background var(--dur-1) var(--ease-out);
+}
+
+.panel .switch input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  background: var(--c-surface);
+  box-shadow: var(--sh-1);
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.panel .switch input[type='checkbox']:checked {
+  background: var(--c-brand);
+}
+
+.panel .switch input[type='checkbox']:checked::after {
+  transform: translateX(14px);
+}
+
+.panel .switch input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--c-brand);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------- 对齐 / 分布 */
+
+.align-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+}
+
+.align-btn {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--c-ink-2);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.align-btn:hover:not(:disabled) {
+  background: var(--c-surface-3);
+  color: var(--c-brand);
+}
+
+.align-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.align-sep {
+  width: 1px;
+  height: 16px;
+  flex: none;
+  margin: 0 3px;
+  background: var(--c-line);
+}
+
+/* ---------------------------------------------------------------- 图层面板 */
+
+.layer-toolbar {
+  flex: none;
+  padding: var(--sp-2);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.layer-toolbar .chip-row {
+  margin-top: 6px;
+  gap: 4px;
+}
+
+/* 图层筛选胶囊：收窄以便一行放下 6 个 */
+.layer-toolbar .chip {
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.layer-batch {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px var(--sp-2);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px 8px;
+}
+
+.layer-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--c-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.layer-item:hover {
+  background: var(--c-surface-2);
+}
+
+.layer-item.active {
+  background: var(--c-brand-weak);
+  color: var(--c-ink);
+  font-weight: 600;
+}
+
+/* 选中行左侧 2px 品牌竖条 */
+.layer-item.active::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  width: 2px;
+  border-radius: var(--r-pill);
+  background: var(--c-brand);
+}
+
+.layer-item .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-item .ico {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  opacity: 0.72;
+}
+
+.layer-caret {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--c-muted-2);
+  cursor: pointer;
+}
+
+.layer-caret:hover {
+  color: var(--c-ink-2);
+}
+
+.layer-act {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--c-muted-2);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+
+.layer-act:hover {
+  background: var(--c-surface-3);
+  color: var(--c-ink-2);
+  opacity: 1;
+}
+
+.layer-rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--c-brand);
+  border-radius: 6px;
+  background: var(--c-surface);
+  color: var(--c-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  box-shadow: var(--sh-focus);
+}
+
+/* 通用折叠箭头（图层 / 字体列表共用） */
+.caret-open {
+  transform: rotate(-90deg);
+}
+
+.caret-collapsed {
+  transform: rotate(0deg);
+}
+
+.layer-caret .caret-open {
+  transform: rotate(0deg);
+}
+
+.layer-caret .caret-collapsed {
+  transform: rotate(-90deg);
+}
+
+/* ---------------------------------------------------------------- 素材面板 */
+
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.asset-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-surface-2);
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+}
+
+.asset-cell:hover {
+  border-color: var(--c-brand);
+  box-shadow: var(--sh-2);
+}
+
+.asset-cell img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.asset-fav {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--c-surface) 88%, transparent);
+  color: var(--c-warn);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.asset-cell:hover .asset-fav,
+.asset-fav:focus-visible {
+  opacity: 1;
+}
+
+.asset-fav:hover {
+  background: var(--c-surface);
+}
+
+/* ---------------------------------------------------------------- 画板 / 组件缩略卡 */
+
+.page-card {
+  overflow: hidden;
+  border: 1.5px solid var(--c-line);
+  border-radius: var(--r-sm);
+  background: var(--c-surface);
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.page-card:hover {
+  border-color: var(--c-line-strong);
+}
+
+.page-card.is-active {
+  border-color: var(--c-brand);
+  background: var(--c-brand-weak);
+}
+
+.page-thumb {
+  aspect-ratio: 4 / 3;
+  background: var(--c-surface-2);
+}
+
+.component-thumb {
+  display: grid;
+  place-items: center;
+  height: 68px;
+  overflow: hidden;
+  background: var(--c-surface-2);
+}
+
+.component-card {
+  margin-bottom: var(--sp-2);
+  overflow: hidden;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+}
+
+.component-card:last-child {
+  margin-bottom: 0;
+}
+
+.variant-chip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: var(--c-surface);
+}
+
+/* ---------------------------------------------------------------- 窄屏收敛 */
+
+@media (max-width: 1500px) {
+  .editor-top .title-input {
+    width: 168px;
+  }
+
+  .editor-meta {
+    max-width: 180px;
+  }
+
+  .editor-actions {
+    gap: 2px;
+  }
+
+  .editor-top .btn {
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 1320px) {
+  .editor-meta,
+  .editor-top .select.editor-top-select-sm,
+  .editor-top .top-sep {
+    display: none;
+  }
+
+  .editor-top .title-input {
+    width: 148px;
+  }
+}

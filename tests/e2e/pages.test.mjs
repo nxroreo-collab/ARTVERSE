@@ -36,7 +36,9 @@ test('项目管理页：列出项目', step(() => page, '项目管理', async ()
   assert.ok(text.includes('项目'), '应渲染项目管理');
   const list = await env.api('GET', '/api/projects');
   assert.ok(Array.isArray(list.body.data) && list.body.data.length > 0, '应有项目数据');
-  assert.ok(text.includes(list.body.data[0].name), `页面应显示项目名「${list.body.data[0].name}」`);
+  const projectName = list.body.data[0].name;
+  // 页面先渲染骨架，数据是异步拉的：等名字出现再断言，避免时序导致的假失败
+  await page.waitFor(`document.body.innerText.includes(${JSON.stringify(projectName)})`, { label: '项目列表渲染' });
 }));
 
 test('模板库页：列出模板', step(() => page, '模板库', async () => {
@@ -44,7 +46,8 @@ test('模板库页：列出模板', step(() => page, '模板库', async () => {
   const text = await page.text();
   const list = await env.api('GET', '/api/templates');
   assert.ok(Array.isArray(list.body.data) && list.body.data.length > 0, '应有模板数据');
-  assert.ok(text.includes(list.body.data[0].name), `页面应显示模板名「${list.body.data[0].name}」`);
+  const templateName = list.body.data[0].name;
+  await page.waitFor(`document.body.innerText.includes(${JSON.stringify(templateName)})`, { label: '模板列表渲染' });
 }));
 
 test('素材库页：内置图标、收藏筛选、以图搜图', step(() => page, '素材库', async () => {

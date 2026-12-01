@@ -29,6 +29,7 @@ import { useEditorStore } from './store.ts';
 import { loadPrefs as loadEditorPrefs, savePrefs, TOOL_META } from './types.ts';
 import { getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut } from '../lib/prefs.ts';
 import type { EditorPrefs, ShapeTool, Tool, View } from './types.ts';
+import './editor.css';
 
 const DRAFT_PREFIX = 'artverse.draft.';
 const VIEWS_PREFIX = 'artverse.views.';
@@ -570,8 +571,7 @@ function EditorInner({ design }: { design: Design }) {
         </span>
 
         <select
-          className="select"
-          style={{ width: 176, height: 26, fontSize: 12, flex: 'none' }}
+          className="select editor-top-select"
           value={pageIndex}
           onChange={(e) => {
             setPageIndex(Number(e.target.value));
@@ -598,8 +598,7 @@ function EditorInner({ design }: { design: Design }) {
           <span className="top-sep" />
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <select
-              className="select"
-              style={{ width: 104, height: 26, fontSize: 12, flex: 'none' }}
+              className="select editor-top-select-sm"
               value=""
               onChange={(e) => {
                 const v = views[Number(e.target.value)];
@@ -617,7 +616,6 @@ function EditorInner({ design }: { design: Design }) {
             </select>
             <button
               className="btn btn-ghost btn-icon"
-              style={{ width: 26, height: 26 }}
               title="保存当前视图为书签"
               onClick={() => {
                 const nm = window.prompt('给当前视图起个名字', `视图 ${views.length + 1}`);
@@ -680,23 +678,23 @@ function EditorInner({ design }: { design: Design }) {
             <div key={t.tool} style={{ display: 'contents' }}>
               {(i === 1 || t.tool === 'pen' || t.tool === 'eyedropper') && <div className="tool-divider" />}
               <button className={`tool-btn ${tool === t.tool ? 'active' : ''}`} title={`${t.label}（${t.key}）`} onClick={() => setTool(t.tool)}>
-                <Icon name={t.icon} size={17} />
+                <Icon name={t.icon} size={18} />
               </button>
             </div>
           ))}
           <div className="tool-divider" />
           <button className="tool-btn" title="编组 (Ctrl+G)" disabled={selectedIds.length < 2} onClick={() => setSelectedIds(groupCommand(store, selectedIds, pageIndex))}>
-            <Icon name="layers" size={17} />
+            <Icon name="layers" size={18} />
           </button>
           <button className="tool-btn" title="删除选中 (Delete)" disabled={!selectedIds.length} onClick={deleteSelection}>
-            <Icon name="trash" size={17} />
+            <Icon name="trash" size={18} />
           </button>
           <button className="tool-btn" title="上传素材" onClick={() => setUploadOpen(true)}>
-            <Icon name="upload" size={17} />
+            <Icon name="upload" size={18} />
           </button>
           <div className="tool-divider" />
           <button className="tool-btn" title="新建画板" onClick={() => setPageIndex(addPageCommand(store))}>
-            <Icon name="plus" size={17} />
+            <Icon name="plus" size={18} />
           </button>
         </div>
 

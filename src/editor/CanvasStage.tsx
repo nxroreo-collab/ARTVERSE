@@ -582,11 +582,11 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
       <svg width="100%" height="100%" style={{ display: 'block', position: 'absolute', inset: 0 }} onPointerDown={onBackgroundPointerDown} onContextMenu={(e) => e.preventDefault()}>
         <defs>
           <filter id="ab-shadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="6" stdDeviation="10" floodColor="#0f172a" floodOpacity="0.18" />
+            <feDropShadow dx="0" dy="12" stdDeviation="16" floodColor="#0f1015" floodOpacity="0.16" />
           </filter>
           {prefs.grid > 0 && (
             <pattern id="grid-pattern" width={prefs.grid * zoom} height={prefs.grid * zoom} patternUnits="userSpaceOnUse">
-              <path d={`M ${prefs.grid * zoom} 0 L 0 0 0 ${prefs.grid * zoom}`} fill="none" stroke="rgba(100,116,139,0.35)" strokeWidth="1" />
+              <path d={`M ${prefs.grid * zoom} 0 L 0 0 0 ${prefs.grid * zoom}`} fill="none" strokeWidth="1" style={{ stroke: 'var(--c-line-strong)' }} />
             </pattern>
           )}
         </defs>
@@ -613,8 +613,8 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
                   width={p.width}
                   height={p.height}
                   fill="none"
-                  stroke={i === pageIndex ? '#2563eb' : '#94a3b8'}
                   strokeWidth={(i === pageIndex ? 1.5 : 1) / zoom}
+                  style={{ stroke: i === pageIndex ? 'var(--c-brand)' : 'var(--c-muted-2)' }}
                   pointerEvents="none"
                 />
                 {i === pageIndex && doc.canvas.safeArea > 0 && (
@@ -624,13 +624,13 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
                     width={Math.max(0, p.width - doc.canvas.safeArea * 2)}
                     height={Math.max(0, p.height - doc.canvas.safeArea * 2)}
                     fill="none"
-                    stroke="#34d399"
                     strokeWidth={1 / zoom}
                     strokeDasharray={`${4 / zoom} ${4 / zoom}`}
+                    style={{ stroke: 'var(--c-ok)' }}
                     pointerEvents="none"
                   />
                 )}
-                <text x={p.x} y={p.y - 6 / zoom} fill="#64748b" fontSize={11 / zoom} pointerEvents="none">
+                <text x={p.x} y={p.y - 6 / zoom} fontSize={11 / zoom} style={{ fill: 'var(--c-muted)' }} pointerEvents="none">
                   {p.name}
                 </text>
               </g>
@@ -667,13 +667,13 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
               const node = nodes.find((n) => n.id === id);
               if (!node) return null;
               const b = nodeBounds(node);
-              return <rect key={`o-${id}`} x={b.x} y={b.y} width={b.width} height={b.height} fill="none" stroke="#2563eb" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} pointerEvents="none" />;
+              return <rect key={`o-${id}`} x={b.x} y={b.y} width={b.width} height={b.height} fill="none" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-brand)' }} pointerEvents="none" />;
             })}
 
           {/* 选区 + 控制点 */}
           {selectionBounds && (
             <g>
-              <rect x={selectionBounds.x} y={selectionBounds.y} width={selectionBounds.width} height={selectionBounds.height} fill="none" stroke="#2563eb" strokeWidth={1.5 / zoom} pointerEvents="none" />
+              <rect x={selectionBounds.x} y={selectionBounds.y} width={selectionBounds.width} height={selectionBounds.height} fill="none" strokeWidth={1.5 / zoom} style={{ stroke: 'var(--c-brand)' }} pointerEvents="none" />
               {single &&
                 !single.locked &&
                 HANDLES.map((h, i) => {
@@ -687,10 +687,8 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
                       y={cy - size / 2}
                       width={size}
                       height={size}
-                      fill="#fff"
-                      stroke="#2563eb"
                       strokeWidth={1.5 / zoom}
-                      style={{ cursor: h.cursor }}
+                      style={{ cursor: h.cursor, fill: 'var(--c-surface)', stroke: 'var(--c-brand)' }}
                       onPointerDown={(e) => startMove(e, [single.id], 'resize', { sx: h.sx, sy: h.sy })}
                     />
                   );
@@ -707,10 +705,12 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
                 cx={single.x + p.x}
                 cy={single.y + p.y}
                 r={5 / zoom}
-                fill={p.role === 'anchor' ? '#fff' : '#93c5fd'}
-                stroke="#2563eb"
-                strokeWidth={1.5 / zoom}
-                style={{ cursor: 'grab' }}
+                strokeWidth={2 / zoom}
+                style={{
+                  cursor: 'grab',
+                  fill: p.role === 'anchor' ? 'var(--c-surface)' : 'var(--c-brand-weak-2)',
+                  stroke: 'var(--c-brand)',
+                }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   const snapshot = storeRef.current.doc;
@@ -751,10 +751,9 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
                   y1={y1}
                   x2={x2}
                   y2={y2}
-                  stroke={g.id === 'draft' ? '#0ea5e9' : '#38bdf8'}
                   strokeWidth={1 / zoom}
                   strokeDasharray={`${5 / zoom} ${4 / zoom}`}
-                  style={{ cursor: g.axis === 'x' ? 'ew-resize' : 'ns-resize' }}
+                  style={{ cursor: g.axis === 'x' ? 'ew-resize' : 'ns-resize', stroke: g.id === 'draft' ? 'var(--c-brand)' : 'var(--c-teal)' }}
                   onPointerDown={(e) => g.id !== 'draft' && startGuideDrag(e, g)}
                 />
               );
@@ -762,26 +761,26 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
 
           {/* 吸附提示线 */}
           {snapGuides.v.map((x, i) => (
-            <line key={`sv-${i}`} x1={x} y1={page.y - 1000} x2={x} y2={page.y + page.height + 1000} stroke="#ec4899" strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} />
+            <line key={`sv-${i}`} x1={x} y1={page.y - 1000} x2={x} y2={page.y + page.height + 1000} strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-pink)' }} />
           ))}
           {snapGuides.h.map((y, i) => (
-            <line key={`sh-${i}`} x1={page.x - 1000} y1={y} x2={page.x + page.width + 1000} y2={y} stroke="#ec4899" strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} />
+            <line key={`sh-${i}`} x1={page.x - 1000} y1={y} x2={page.x + page.width + 1000} y2={y} strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-pink)' }} />
           ))}
 
           {/* 钢笔草稿 */}
           {penPoints.length > 0 && (
             <g pointerEvents="none">
-              <polyline points={penPoints.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke="#8b5cf6" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} />
-              {penHover && <line x1={penPoints[penPoints.length - 1].x} y1={penPoints[penPoints.length - 1].y} x2={penHover.x} y2={penHover.y} stroke="#c4b5fd" strokeWidth={1 / zoom} />}
+              <polyline points={penPoints.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} style={{ stroke: 'var(--c-brand)' }} />
+              {penHover && <line x1={penPoints[penPoints.length - 1].x} y1={penPoints[penPoints.length - 1].y} x2={penHover.x} y2={penHover.y} strokeWidth={1 / zoom} style={{ stroke: 'var(--c-brand-weak-2)' }} />}
               {penPoints.map((p, i) => (
-                <circle key={i} cx={p.x} cy={p.y} r={4 / zoom} fill={i === 0 ? '#8b5cf6' : '#fff'} stroke="#8b5cf6" strokeWidth={1.5 / zoom} />
+                <circle key={i} cx={p.x} cy={p.y} r={4 / zoom} strokeWidth={1.5 / zoom} style={{ fill: i === 0 ? 'var(--c-brand)' : 'var(--c-surface)', stroke: 'var(--c-brand)' }} />
               ))}
             </g>
           )}
 
           {/* 框选 */}
           {marquee && (
-            <rect x={marquee.x} y={marquee.y} width={marquee.width} height={marquee.height} fill="rgba(37,99,235,0.10)" stroke="#2563eb" strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" />
+            <rect x={marquee.x} y={marquee.y} width={marquee.width} height={marquee.height} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} pointerEvents="none" style={{ fill: 'var(--c-brand-weak)', stroke: 'var(--c-brand)' }} />
           )}
         </g>
       </svg>
@@ -850,8 +849,7 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
           <Icon name="zoom-out" size={15} />
         </button>
         <button
-          className="btn btn-ghost"
-          style={{ fontSize: 12, minWidth: 56 }}
+          className="btn btn-ghost zoom-value"
           title="回到 100%"
           onClick={() => {
             const cx = area.w / 2;
@@ -868,8 +866,7 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
         {[0.25, 0.5, 1, 2, 4].map((z) => (
           <button
             key={z}
-            className="btn btn-ghost btn-icon"
-            style={{ fontSize: 10.5, width: 28 }}
+            className="btn btn-ghost btn-icon zoom-step"
             title={`缩放到 ${Math.round(z * 100)}%`}
             onClick={() => {
               const cx = area.w / 2;

@@ -1,0 +1,459 @@
+/* =============================================================================
+   绘界 ARTVERSE · 设计令牌（Canva 风格体系）
+   -----------------------------------------------------------------------------
+   规范来源：docs 里那份《Canva 风格 UI 设计文档》
+   - 95%+ 中性色，紫青渐变只做强调
+   - 圆角 10/12/20/24/pill，柔和冷调阴影
+   - 用字重建立层级，而不是靠颜色
+
+   命名约定：
+   - --c-*      颜色（语义化）
+   - --r-*      圆角
+   - --sh-*     阴影
+   - --sp-*     间距（4px 基数）
+   - --font-*   字体族
+   - --dur-* 与 --ease  动效
+   - 文件后半段是**兼容别名**：老组件里写的是 --ink / --line / --brand…
+     这些别名统一映射到新 token，避免一次性改上百处内联样式。
+   ========================================================================== */
+
+/* =============================================================================
+   自托管字体（OFL-1.1，许可与来源见 public/fonts/NOTICE.md）
+   -----------------------------------------------------------------------------
+   Canva Sans 未开放授权，按其规范用开源替代：
+   - 正文：Figtree（圆润几何无衬线）
+   - 标题：Plus Jakarta Sans
+   只加载 latin / latin-ext 子集；中文由系统字体（微软雅黑等）承接，
+   浏览器会按字符自动回退，不需要额外配置。
+   ========================================================================== */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/figtree-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/figtree-400-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/figtree-500-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/figtree-500-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/figtree-600-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/figtree-600-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/figtree-700-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/figtree-700-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/jakarta-500-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/jakarta-600-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/jakarta-600-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/jakarta-700-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/jakarta-700-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  color-scheme: light;
+
+  /* ---------- 中性色 ---------- */
+  --c-bg: #ffffff;
+  --c-surface: #ffffff;
+  --c-surface-2: #f7f7f8;
+  --c-surface-3: #f1f1f3;
+  --c-ink: #0f1015;
+  --c-ink-2: #575a5f;
+  --c-muted: #7b7f87;
+  --c-muted-2: #a1a5ad;
+  --c-line: #e3e3e3;
+  --c-line-strong: #d0d0d5;
+  --c-action: #101219;
+  --c-on-action: #ffffff;
+
+  /* ---------- 品牌 ---------- */
+  --c-brand: #8b3dff;
+  --c-brand-ink: #7d2ae8;
+  --c-brand-deep: #6a1fd0;
+  --c-brand-weak: #f2ebff;
+  --c-brand-weak-2: #e7d9ff;
+  --c-teal: #00c4cc;
+  --c-teal-ink: #17a4b8;
+  --c-teal-weak: #e2fbfc;
+  --c-pink: #e950f7;
+  --c-pink-weak: #fdf0ff;
+  --c-orange: #ff6105;
+  --c-orange-weak: #fff1e8;
+
+  /* ---------- 状态色 ---------- */
+  --c-danger: #ff3d4d;
+  --c-danger-weak: #ffebed;
+  --c-warn: #ff6105;
+  --c-warn-weak: #fff0e6;
+  --c-ok: #12a594;
+  --c-ok-weak: #e3f8f4;
+
+  /* ---------- 渐变 ---------- */
+  --grad-brand: linear-gradient(135deg, #7d2ae8 0%, #00c4cc 100%);
+  --grad-brand-hover: linear-gradient(135deg, #8b3dff 0%, #16d3dc 100%);
+  --grad-brand-soft: linear-gradient(135deg, rgba(125, 42, 232, 0.1) 0%, rgba(0, 196, 204, 0.1) 100%);
+  --grad-pink-teal: linear-gradient(135deg, #e950f7 0%, #00c4cc 100%);
+  --grad-canvas: radial-gradient(1200px 600px at 20% -10%, rgba(139, 61, 255, 0.06), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(0, 196, 204, 0.06), transparent 55%);
+
+  /* ---------- 圆角 ---------- */
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-pill: 9999px;
+
+  /* ---------- 阴影（柔和、低对比、偏冷） ---------- */
+  --sh-1: 0 1px 2px rgba(15, 16, 21, 0.05);
+  --sh-2: 0 4px 16px rgba(15, 16, 21, 0.06);
+  --sh-3: 0 12px 32px rgba(15, 16, 21, 0.12);
+  --sh-4: 0 24px 64px rgba(15, 16, 21, 0.18);
+  --sh-focus: 0 0 0 4px rgba(139, 61, 255, 0.16);
+  --sh-brand: 0 8px 24px rgba(125, 42, 232, 0.28);
+
+  /* ---------- 间距（4px 基数） ---------- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-12: 48px;
+
+  /* ---------- 字体 ---------- */
+  --font-sans: 'Figtree', 'Inter', system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Figtree', system-ui, 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+
+  /* ---------- 动效 ---------- */
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --dur-1: 140ms;
+  --dur-2: 200ms;
+  --dur-3: 250ms;
+
+  /* ---------- 布局尺寸 ---------- */
+  --layout-sidebar: 248px;
+  --layout-topbar: 56px;
+  --layout-panel: 300px;
+  --layout-toolrail: 52px;
+
+  /* ===========================================================================
+     兼容别名（老代码 & 内联样式在用）
+     ========================================================================= */
+  --bg: var(--c-bg);
+  --panel: var(--c-surface);
+  --sidebar: #fbfbfc;
+  --sidebar-2: var(--c-surface-2);
+  --ink: var(--c-ink);
+  --ink-2: var(--c-ink-2);
+  --muted: var(--c-muted);
+  --muted-2: var(--c-muted-2);
+  --line: var(--c-line);
+  --line-strong: var(--c-line-strong);
+  --brand: var(--c-brand);
+  --brand-ink: var(--c-brand-ink);
+  --brand-weak: var(--c-brand-weak);
+  --violet: var(--c-brand);
+  --ok: var(--c-ok);
+  --ok-weak: var(--c-ok-weak);
+  --warn: var(--c-warn);
+  --warn-weak: var(--c-warn-weak);
+  --danger: var(--c-danger);
+  --danger-weak: var(--c-danger-weak);
+  --font: var(--font-sans);
+  --mono: var(--font-mono);
+  --radius: var(--r-md);
+  --radius-sm: var(--r-sm);
+  --shadow: var(--sh-2);
+  --shadow-lg: var(--sh-3);
+}
+
+/* =============================================================================
+   深色模式：以 #0F1015 / #101219 为基底，保留紫青强调
+   ========================================================================== */
+html[data-theme='dark'] {
+  color-scheme: dark;
+
+  --c-bg: #0b0c10;
+  --c-surface: #14161c;
+  --c-surface-2: #1a1d24;
+  --c-surface-3: #21252e;
+  --c-ink: #f4f5f7;
+  --c-ink-2: #b9bec8;
+  --c-muted: #8d939e;
+  --c-muted-2: #6c727d;
+  --c-line: #272b34;
+  --c-line-strong: #353a45;
+  --c-action: #f4f5f7;
+  --c-on-action: #0b0c10;
+
+  --c-brand: #a06bff;
+  --c-brand-ink: #8b3dff;
+  --c-brand-deep: #b98bff;
+  --c-brand-weak: #241a3a;
+  --c-brand-weak-2: #2f2148;
+  --c-teal: #2ad4dc;
+  --c-teal-ink: #17a4b8;
+  --c-teal-weak: #103134;
+  --c-pink: #ef74f9;
+  --c-pink-weak: #331a37;
+  --c-orange: #ff7c33;
+  --c-orange-weak: #33200f;
+
+  --c-danger: #ff5c69;
+  --c-danger-weak: #3a1a1e;
+  --c-warn: #ff7c33;
+  --c-warn-weak: #33220f;
+  --c-ok: #2fbfae;
+  --c-ok-weak: #0f2e2b;
+
+  --grad-brand-soft: linear-gradient(135deg, rgba(139, 61, 255, 0.22) 0%, rgba(0, 196, 204, 0.18) 100%);
+  --grad-canvas: radial-gradient(1200px 600px at 20% -10%, rgba(139, 61, 255, 0.12), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(0, 196, 204, 0.1), transparent 55%);
+
+  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --sh-2: 0 4px 16px rgba(0, 0, 0, 0.42);
+  --sh-3: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --sh-4: 0 24px 64px rgba(0, 0, 0, 0.6);
+  --sh-focus: 0 0 0 4px rgba(160, 107, 255, 0.22);
+
+  --sidebar: #0e1015;
+  --sidebar-2: #14161c;
+}
+
+/* =============================================================================
+   基础样式重置与排版
+   ========================================================================== */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--c-bg);
+  color: var(--c-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 链接不带默认下划线/蓝色：这是工具产品，不是文档站 */
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: none;
+}
+
+/* 表单控件统一继承字体，避免按钮里出现系统默认字体 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+/* 键盘焦点统一用品牌紫圆角环；鼠标点击不显示 */
+:focus-visible {
+  outline: 2px solid var(--c-brand);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+::selection {
+  background: var(--c-brand-weak-2);
+  color: var(--c-ink);
+}
+
+/* 细滚动条，避免抢走画布注意力 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--c-line-strong);
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--c-muted-2);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 减少动态偏好：尊重系统设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 通用出现动效：从下方 8px 淡入 */
+@keyframes av-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes av-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes av-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

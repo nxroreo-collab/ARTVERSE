@@ -39,15 +39,9 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
           <div
             key={p.id}
             onClick={() => onPageSelect(i)}
-            style={{
-              border: `1.5px solid ${i === pageIndex ? 'var(--brand)' : 'var(--line)'}`,
-              borderRadius: 7,
-              overflow: 'hidden',
-              cursor: 'pointer',
-              background: i === pageIndex ? 'var(--brand-weak)' : '#fff',
-            }}
+            className={`page-card ${i === pageIndex ? 'is-active' : ''}`}
           >
-            <div style={{ aspectRatio: '4 / 3', background: '#f8fafc' }}>
+            <div className="page-thumb">
               <PageThumb doc={doc} pageIndex={i} />
             </div>
             <div style={{ padding: '5px 7px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -138,7 +132,7 @@ export function ComponentsPanel({
           选中对象存为组件；之后插入的是「实例」，改主组件后可同步。同族可建多个变体。
         </div>
         <div style={{ display: 'flex', gap: 5 }}>
-          <input className="input" style={{ height: 26, fontSize: 12 }} placeholder="组件名（即组件族）" value={name} onChange={(e) => setName(e.target.value)} />
+          <input className="input" style={{ flex: 1 }} placeholder="组件名（即组件族）" value={name} onChange={(e) => setName(e.target.value)} />
           <button
             className="btn btn-sm btn-primary"
             disabled={selectedIds.length === 0}
@@ -163,7 +157,6 @@ export function ComponentsPanel({
               <span className="hint" style={{ fontSize: 11 }}>切换变体</span>
               <select
                 className="select"
-                style={{ height: 28, fontSize: 12.5 }}
                 value={instComp.id}
                 onChange={(e) => switchVariantCommand(store, instance.id, e.target.value)}
               >
@@ -187,15 +180,15 @@ export function ComponentsPanel({
           const first = f.items[0];
           const row = store.doc.pages[pageIndex];
           return (
-            <div key={f.family} style={{ border: '1px solid var(--line)', borderRadius: 7, marginBottom: 8, overflow: 'hidden' }}>
-              <div style={{ height: 68, background: '#f8fafc', display: 'grid', placeItems: 'center', overflow: 'hidden' }}>
+            <div key={f.family} className="component-card">
+              <div className="component-thumb">
                 <DocumentPreview doc={{ ...store.doc, pages: [{ ...row, nodes: [first.node], x: 0, y: 0, background: { kind: 'none' } }] }} />
               </div>
               <div style={{ padding: '5px 7px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4 }}>
                   <input
                     className="input"
-                    style={{ height: 22, fontSize: 11.5, flex: 1 }}
+                    style={{ flex: 1 }}
                     defaultValue={f.family}
                     onBlur={(e) => {
                       const v = e.target.value.trim();
@@ -208,7 +201,7 @@ export function ComponentsPanel({
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   {f.items.map((c) => (
-                    <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 2, border: '1px solid var(--line)', borderRadius: 5, padding: '1px 3px' }}>
+                    <div key={c.id} className="variant-chip">
                       <button
                         className="btn btn-ghost"
                         style={{ height: 20, fontSize: 10.5, padding: '0 4px' }}
@@ -236,7 +229,7 @@ export function ComponentsPanel({
                 </div>
                 {variantFor === f.family && (
                   <div style={{ display: 'flex', gap: 4, marginTop: 5 }}>
-                    <input className="input" style={{ height: 24, fontSize: 11.5, flex: 1 }} placeholder="变体名，如 大号 / 深色" value={variantName} onChange={(e) => setVariantName(e.target.value)} />
+                    <input className="input" style={{ flex: 1 }} placeholder="变体名，如 大号 / 深色" value={variantName} onChange={(e) => setVariantName(e.target.value)} />
                     <button
                       className="btn btn-sm"
                       disabled={!variantName.trim() || selectedIds.length === 0}

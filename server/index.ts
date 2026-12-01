@@ -37,7 +37,7 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '20mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ data: { ok: true, version: '0.1.0', dataDir: DATA_DIR } });
+  res.json({ data: { ok: true, version: '0.7.0', dataDir: DATA_DIR } });
 });
 
 app.use('/api/workbench', workbenchRouter);

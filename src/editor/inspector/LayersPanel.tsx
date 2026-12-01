@@ -74,8 +74,8 @@ export function LayersPanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
-      <div style={{ padding: 8, borderBottom: '1px solid var(--line)' }}>
-        <input className="input" style={{ height: 26, fontSize: 12 }} placeholder="搜索图层名…" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="layer-toolbar">
+        <input className="input" placeholder="搜索图层名…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="chip-row" style={{ marginTop: 6 }}>
           {(['all', 'shape', 'text', 'image', 'locked', 'hidden'] as Filter[]).map((f) => (
             <button key={f} className={`chip ${filter === f ? 'active' : ''}`} style={{ height: 20, fontSize: 11, cursor: 'pointer', border: 0 }} onClick={() => setFilter(f)}>
@@ -86,7 +86,7 @@ export function LayersPanel({
       </div>
 
       {selectedIds.length > 1 && (
-        <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--line)', display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+        <div className="layer-batch">
           <span className="hint" style={{ fontSize: 11, marginRight: 2 }}>已选 {selectedIds.length}：</span>
           <button className="btn btn-sm" style={{ height: 22, fontSize: 11 }} onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { visible: false }, pageIndex))}>
             隐藏

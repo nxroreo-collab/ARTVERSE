@@ -69,7 +69,7 @@ function Shell() {
 
         <div className="sidebar-foot">
           <div>
-            本地单人版 <b>v0.3</b>
+            本地单人版 <b>v0.7</b>
           </div>
           <div>数据保存在本机 data/ 目录</div>
         </div>

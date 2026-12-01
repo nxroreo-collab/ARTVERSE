@@ -1,0 +1,100 @@
+[
+  {
+    "family": "figtree",
+    "weight": "400",
+    "subset": "latin-ext",
+    "file": "figtree-400-latin-ext.woff2",
+    "bytes": 10280
+  },
+  {
+    "family": "figtree",
+    "weight": "400",
+    "subset": "latin",
+    "file": "figtree-400-latin.woff2",
+    "bytes": 20156
+  },
+  {
+    "family": "figtree",
+    "weight": "500",
+    "subset": "latin-ext",
+    "file": "figtree-500-latin-ext.woff2",
+    "bytes": 10280
+  },
+  {
+    "family": "figtree",
+    "weight": "500",
+    "subset": "latin",
+    "file": "figtree-500-latin.woff2",
+    "bytes": 20156
+  },
+  {
+    "family": "figtree",
+    "weight": "600",
+    "subset": "latin-ext",
+    "file": "figtree-600-latin-ext.woff2",
+    "bytes": 10280
+  },
+  {
+    "family": "figtree",
+    "weight": "600",
+    "subset": "latin",
+    "file": "figtree-600-latin.woff2",
+    "bytes": 20156
+  },
+  {
+    "family": "figtree",
+    "weight": "700",
+    "subset": "latin-ext",
+    "file": "figtree-700-latin-ext.woff2",
+    "bytes": 10280
+  },
+  {
+    "family": "figtree",
+    "weight": "700",
+    "subset": "latin",
+    "file": "figtree-700-latin.woff2",
+    "bytes": 20156
+  },
+  {
+    "family": "jakarta",
+    "weight": "500",
+    "subset": "latin-ext",
+    "file": "jakarta-500-latin-ext.woff2",
+    "bytes": 21728
+  },
+  {
+    "family": "jakarta",
+    "weight": "500",
+    "subset": "latin",
+    "file": "jakarta-500-latin.woff2",
+    "bytes": 27348
+  },
+  {
+    "family": "jakarta",
+    "weight": "600",
+    "subset": "latin-ext",
+    "file": "jakarta-600-latin-ext.woff2",
+    "bytes": 21728
+  },
+  {
+    "family": "jakarta",
+    "weight": "600",
+    "subset": "latin",
+    "file": "jakarta-600-latin.woff2",
+    "bytes": 27348
+  },
+  {
+    "family": "jakarta",
+    "weight": "700",
+    "subset": "latin-ext",
+    "file": "jakarta-700-latin-ext.woff2",
+    "bytes": 21728
+  },
+  {
+    "family": "jakarta",
+    "weight": "700",
+    "subset": "latin",
+    "file": "jakarta-700-latin.woff2",
+    "bytes": 27348
+  }
+]

@@ -25,7 +25,7 @@ export function DesignTile({ design, onOpen, onDelete }: { design: Design; onOpe
         </div>
       </div>
       <div className="tile-actions">
-        <button className="btn btn-sm btn-primary" style={{ flex: 1 }} onClick={() => onOpen(design)}>
+        <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => onOpen(design)}>
           打开编辑
         </button>
         {onDelete && (
@@ -58,7 +58,7 @@ export function TemplateTile({ template, onUse, onPreview }: { template: Templat
         </div>
       </div>
       <div className="tile-actions">
-        <button className="btn btn-sm btn-primary" style={{ flex: 1 }} onClick={() => onUse(template)}>
+        <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => onUse(template)}>
           使用模板
         </button>
         <button className="btn btn-sm" onClick={() => onPreview?.(template)}>

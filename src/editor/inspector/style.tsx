@@ -94,7 +94,7 @@ export function PaintEditor({
           <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
             {(paint as Extract<Paint, { kind: 'linear' }>).stops.map((s, i) => (
               <div key={i} style={{ display: 'flex', gap: 5, alignItems: 'flex-end' }}>
-                <span className="swatch" style={{ background: s.color, width: 24, height: 24, flex: 'none' }}>
+                <span className="swatch swatch-sm" style={{ background: s.color }}>
                   <input
                     type="color"
                     value={/^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#000000'}
@@ -259,7 +259,6 @@ export function EffectsEditor({ effects, onChange }: { effects: Effect[] | undef
       right={
         <select
           className="select"
-          style={{ height: 22, fontSize: 11, width: 74 }}
           value=""
           onChange={(e) => {
             const kind = e.target.value as Effect['kind'];
@@ -278,9 +277,9 @@ export function EffectsEditor({ effects, onChange }: { effects: Effect[] | undef
     >
       {list.length === 0 && <div className="hint" style={{ fontSize: 11.5 }}>没有效果。可从右上角添加投影 / 发光。</div>}
       {list.map((e, i) => (
-        <div key={i} style={{ border: '1px solid var(--line)', borderRadius: 6, padding: 7, marginBottom: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>{EFFECT_LABEL[e.kind]}</span>
+        <div key={i} className="fx-item">
+          <div className="fx-head">
+            <span>{EFFECT_LABEL[e.kind]}</span>
             <button className="btn btn-ghost btn-icon" style={{ marginLeft: 'auto', width: 20, height: 20 }} title="删除" onClick={() => onChange(list.filter((_, j) => j !== i))}>
               <Icon name="x" size={11} />
             </button>
@@ -320,18 +319,18 @@ export function TokenManager({ doc, onAdd, onUpdate, onRemove }: { doc: DesignDo
     <Group title="颜色样式（Token）">
       {entries.length === 0 && <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>还没有颜色样式。新建后可在填充里引用，改一次全稿同步。</div>}
       {entries.map(([k, v]) => (
-        <div key={k} style={{ display: 'flex', gap: 5, alignItems: 'center', marginBottom: 5 }}>
-          <span className="swatch" style={{ background: v, width: 22, height: 22, flex: 'none' }}>
+        <div key={k} className="token-row">
+          <span className="swatch swatch-sm" style={{ background: v }}>
             <input type="color" value={/^#[0-9a-f]{6}$/i.test(v) ? v : '#000000'} onChange={(e) => onUpdate(k, e.target.value)} />
           </span>
-          <span style={{ fontSize: 12, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{k}</span>
+          <span className="name">{k}</span>
           <button className="btn btn-ghost btn-icon" style={{ width: 20, height: 20 }} title="删除" onClick={() => onRemove(k)}>
             <Icon name="x" size={11} />
           </button>
         </div>
       ))}
       <div style={{ display: 'flex', gap: 5, marginTop: 6 }}>
-        <input className="input" style={{ height: 26, fontSize: 12 }} placeholder="样式名，如 brand.primary" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input" placeholder="样式名，如 brand.primary" value={name} onChange={(e) => setName(e.target.value)} />
         <button
           className="btn btn-sm"
           disabled={!name.trim()}

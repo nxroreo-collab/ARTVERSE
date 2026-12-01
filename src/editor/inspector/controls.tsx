@@ -39,7 +39,6 @@ export function NumField({
       <span className="hint" style={{ fontSize: 11 }}>{label}</span>
       <input
         className="input"
-        style={{ height: 28, fontSize: 12.5 }}
         type="number"
         step={step}
         disabled={disabled}
@@ -58,7 +57,7 @@ export function TextField({ label, value, onCommit, placeholder }: { label: stri
   return (
     <label className="field" style={{ gap: 3 }}>
       <span className="hint" style={{ fontSize: 11 }}>{label}</span>
-      <input className="input" style={{ height: 28, fontSize: 12.5 }} value={draft} placeholder={placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)} />
+      <input className="input" value={draft} placeholder={placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)} />
     </label>
   );
 }
@@ -69,7 +68,7 @@ export function TextArea({ label, value, onCommit, rows = 3 }: { label: string; 
   return (
     <label className="field" style={{ gap: 3 }}>
       <span className="hint" style={{ fontSize: 11 }}>{label}</span>
-      <textarea className="textarea" style={{ minHeight: rows * 20, fontSize: 12.5 }} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)} />
+      <textarea className="textarea" style={{ minHeight: rows * 20 }} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)} />
     </label>
   );
 }
@@ -80,10 +79,10 @@ export function ColorField({ label, value, onLive, onCommit }: { label: string; 
     <label className="field" style={{ gap: 3 }}>
       <span className="hint" style={{ fontSize: 11 }}>{label}</span>
       <div className="color-row">
-        <span className="swatch" style={{ background: value, width: 26, height: 26 }}>
+        <span className="swatch" style={{ background: value }}>
           <input type="color" value={safe} onInput={(e) => onLive((e.target as HTMLInputElement).value)} onChange={(e) => onCommit((e.target as HTMLInputElement).value)} />
         </span>
-        <input className="input" style={{ height: 28, fontSize: 12.5 }} value={value} onChange={(e) => onLive(e.target.value)} onBlur={(e) => onCommit(e.target.value)} />
+        <input className="input" value={value} onChange={(e) => onLive(e.target.value)} onBlur={(e) => onCommit(e.target.value)} />
       </div>
     </label>
   );
@@ -93,7 +92,7 @@ export function SelectField<T extends string>({ label, value, options, onCommit 
   return (
     <label className="field" style={{ gap: 3 }}>
       <span className="hint" style={{ fontSize: 11 }}>{label}</span>
-      <select className="select" style={{ height: 28, fontSize: 12.5 }} value={value} onChange={(e) => onCommit(e.target.value as T)}>
+      <select className="select" value={value} onChange={(e) => onCommit(e.target.value as T)}>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
@@ -106,9 +105,9 @@ export function SelectField<T extends string>({ label, value, options, onCommit 
 
 export function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <label className="inline" style={{ cursor: 'pointer', justifyContent: 'space-between', width: '100%', minHeight: 24 }}>
-      <span className="label" style={{ fontWeight: 400, fontSize: 12 }}>{label}</span>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--brand)' }} />
+    <label className="switch">
+      <span>{label}</span>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
     </label>
   );
 }
@@ -116,9 +115,9 @@ export function Toggle({ label, checked, onChange }: { label: string; checked: b
 export function Group({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
     <div className="group">
-      <div className="group-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div className="group-title">
         <span>{title}</span>
-        {right && <span style={{ marginLeft: 'auto', textTransform: 'none', letterSpacing: 0 }}>{right}</span>}
+        {right && <span style={{ marginLeft: 'auto' }}>{right}</span>}
       </div>
       {children}
     </div>

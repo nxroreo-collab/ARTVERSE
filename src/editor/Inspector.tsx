@@ -145,7 +145,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
           ['components', '组件'],
           ['assets', '素材'],
         ] as [Tab, string][]).map(([k, label]) => (
-          <button key={k} className={`panel-tab ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)} style={{ fontSize: 11.5 }}>
+          <button key={k} className={`panel-tab ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
             {label}
             {k === 'layers' && nodes.length > 0 ? ` ${nodes.length}` : ''}
             {k === 'pages' && doc.pages.length > 1 ? ` ${doc.pages.length}` : ''}
@@ -153,7 +153,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
         ))}
       </div>
 
-      <div className="panel-body" style={{ paddingBottom: 16 }}>
+      <div className="panel-body">
         {/* ---------------- 图层 ---------------- */}
         {tab === 'layers' && <LayersPanel store={store} pageIndex={pageIndex} selectedIds={selectedIds} onSelect={onSelect} />}
 
@@ -208,7 +208,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
 
         {/* ---------------- 属性 ---------------- */}
         {tab === 'props' && (
-          <>
+          <div className="props-pane">
             {/* 无选中：画板 + 辅助 + 形状库 + Token */}
             {selected.length === 0 && (
               <>
@@ -232,7 +232,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                       ['line', '直线'],
                       ['text', '文字'],
                     ] as const).map(([k, label]) => (
-                      <button key={k} className="btn btn-sm" style={{ height: 30, fontSize: 11.5 }} onClick={() => onInsertShape(k)}>
+                      <button key={k} className="btn btn-sm" onClick={() => onInsertShape(k)}>
                         {label}
                       </button>
                     ))}
@@ -328,12 +328,6 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
               </>
             )}
 
-                <Group title="批量替换文本">
-                  <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>一次替换当前画板或整份文档里的文字，避免逐个改。</div>
-                  <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setReplaceOpen(true)}>
-                    <Icon name="search" size={12} /> 打开替换面板
-                  </button>
-                </Group>
             {/* 多选 */}
             {selected.length > 1 && (
               <>
@@ -408,7 +402,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
             {single && (
               <>
                 <Group
-                  title={`${TYPE_LABEL[single.type] ?? single.type}${single.type === 'group' ? `（${(single as { children: SceneNode[] }).children.length} 个子对象）` : ''}`}
+                  title={`${TYPE_LABEL[single.type] ?? single.type}${single.type === 'group' ? `（${(single as { children: SceneNode[] }).children.length} 个子对象）` : '对象'}`}
                   right={
                     <button className="btn btn-sm" style={{ height: 20, fontSize: 10.5 }} onClick={() => setTab('layers')}>
                       图层
@@ -691,7 +685,14 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                 </Group>
               </>
             )}
-          </>
+          {/* 文档级动作放最后：属性面板首屏应留给当前选中对象 */}
+          <Group title="批量替换文本">
+            <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>一次替换当前画板或整份文档里的文字，避免逐个改。</div>
+            <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setReplaceOpen(true)}>
+              <Icon name="search" size={12} /> 打开替换面板
+            </button>
+          </Group>
+        </div>
         )}
       </div>
 
@@ -842,7 +843,7 @@ function TextEditor({
     }
   };
   return (    <>
-      <Group title="文字">
+      <Group title="文字排版">
         <TextArea label="内容（回车换行）" value={node.text} onCommit={(v) => onPatch({ text: v } as Partial<SceneNode>)} />
         <div style={{ marginTop: 6 }}>
           <Row>
@@ -867,12 +868,12 @@ function TextEditor({
           <Row>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <span className="hint" style={{ fontSize: 11 }}>字体（点击试排）</span>
-              <button className="btn" style={{ height: 28, fontSize: 12, justifyContent: 'space-between' }} onClick={() => setFontOpen(!fontOpen)}>
+              <button className="btn" style={{ justifyContent: 'space-between' }} onClick={() => setFontOpen(!fontOpen)}>
                 <span style={{ fontFamily: node.fontFamily, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.fontFamily.split(',')[0].replace(/["']/g, '')}</span>
                 <Icon name="chevron-left" size={11} className={fontOpen ? 'caret-collapsed' : 'caret-open'} />
               </button>
               {fontOpen && (
-                <div style={{ border: '1px solid var(--line)', borderRadius: 6, maxHeight: 168, overflowY: 'auto' }}>
+                <div className="font-list">
                   {[...FONT_STACKS, { value: node.fontFamily, label: '当前（自定义）' }].filter((v, i, a) => a.findIndex((x) => x.value === v.value) === i).map((f) => (
                     <button
                       key={f.value}
@@ -1010,7 +1011,7 @@ function TextEditor({
           ))}
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          <input className="input" style={{ height: 26, fontSize: 12 }} placeholder="样式名" value={styleName} onChange={(e) => setStyleName(e.target.value)} />
+          <input className="input" placeholder="样式名" value={styleName} onChange={(e) => setStyleName(e.target.value)} />
           <button
             className="btn btn-sm"
             disabled={!styleName.trim()}
