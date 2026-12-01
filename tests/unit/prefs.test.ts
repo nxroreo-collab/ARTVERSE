@@ -533,7 +533,7 @@ test('getResolvedTheme：没有 document 时返回 light', () => {
 /* ------------------------------------------------------------------ 已发现但未修复的源码问题 */
 
 test(
-  '【已知问题】NumpadAdd 捕获出的 "Num+" 永远匹配不上（+ 是分隔符）',
+  'NumpadAdd 捕获出的 "Num+" 能被解析并匹配（+ 不当分隔符）',
 
   () => {
     const event = ev({ code: 'NumpadAdd', key: '+' });

@@ -391,12 +391,41 @@ test('POST /api/designs/:id/versions/:vid/restore → 新增版本且 document �
 });
 
 test(
-  'POST /api/designs/:id/autosave（已知问题：接口未实现）',
+  'POST /api/designs/:id/autosave 更新文档、不新增版本，版本冲突返回 409',
 
   async () => {
     const design = await createDesign({ name: '自动保存' });
-    const res = await api(server.base, 'POST', `/designs/${design.id}/autosave`, { document: design.document });
+    const before = (await api(server.base, 'GET', `/designs/${design.id}`)).body.data;
+    const versionsBefore = (await api(server.base, 'GET', `/designs/${design.id}/versions`)).body.data;
+
+    const doc = JSON.parse(JSON.stringify(design.document));
+    doc.pages[0].nodes = [{ id: 'auto_1', type: 'rect', x: 8, y: 8, width: 40, height: 30, fill: { kind: 'solid', color: '#3b82f6' } }];
+
+    const res = await api(server.base, 'POST', `/designs/${design.id}/autosave`, {
+      document: doc,
+      base_version_id: String(before.versionNo),
+      client_seq: 1,
+    });
     assert.equal(res.status, 200, '自动保存应返回 200');
+
+    const after = (await api(server.base, 'GET', `/designs/${design.id}`)).body.data;
+    assert.equal(after.versionNo, before.versionNo, '自动保存不应推进版本号');
+    assert.equal(after.nodeCount, 1, '自动保存应写入文档内容');
+
+    const versionsAfter = (await api(server.base, 'GET', `/designs/${design.id}/versions`)).body.data;
+    assert.equal(versionsAfter.length, versionsBefore.length, '自动保存不应产生新的版本记录');
+    assert.deepEqual(
+      versionsAfter.map((v: any) => v.versionNo),
+      versionsBefore.map((v: any) => v.versionNo),
+      '版本号序列不应被自动保存改动',
+    );
+
+    // 客户端基于过期版本号自动保存 → 409，让它重新加载
+    const conflict = await api(server.base, 'POST', `/designs/${design.id}/autosave`, {
+      document: doc,
+      base_version_id: String(before.versionNo + 99),
+    });
+    assert.equal(conflict.status, 409, '过期 base_version_id 应冲突');
   },
 );
 
@@ -441,7 +470,7 @@ test('不存在的 design id 一律 404 NOT_FOUND', async () => {
 });
 
 test(
-  'PATCH saveVersion=true 但不带 document（已知问题：重复版本号）',
+  'PATCH saveVersion=true 但不带 document 也递增版本号',
 
   async () => {
     const design = await createDesign({ name: '只有 saveVersion 的保存' });

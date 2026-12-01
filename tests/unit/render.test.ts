@@ -503,7 +503,7 @@ test('渲染冒烟：所有节点类型都能渲染出对应标签', () => {
 /* ------------------------------------------------------------------ 已发现但未修复的源码问题（跳过，修好后放开） */
 
 test(
-  '【已知问题】文字沿路径：<textPath> 的 href 指向的 path 元素没有 id',
+  '文字沿路径：<textPath> 引用的 path 带 id，引用成立',
 
   () => {
     const svg = pageToSvgString(makeDoc([path('curve1'), text('t1', { text: '沿路径', pathId: 'curve1' })]));
@@ -512,7 +512,7 @@ test(
 );
 
 test(
-  '【已知问题】path 节点忽略 blendMode / effects',
+  'path 节点输出 blendMode 与 effects',
 
   () => {
     const svg = pageToSvgString(
@@ -524,7 +524,7 @@ test(
 );
 
 test(
-  '【已知问题】多段落 paragraphSpacing 只在首个换行后加一次，不按段落累计',
+  '多段落 paragraphSpacing 按段落累计',
 
   () => {
     const svg = pageToSvgString(

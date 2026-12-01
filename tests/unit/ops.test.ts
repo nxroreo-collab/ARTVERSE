@@ -239,7 +239,7 @@ test('alignSelection：多选以选区并集为 frame', () => {
 });
 
 test(
-  '【已知问题】alignSelection：单选嵌套在编组内的节点时是 no-op',
+  'alignSelection：单选嵌套在编组内的节点能对齐到画板',
 
   () => {
     const nodes = [group('g', 0, 0, [rect('nested', 10, 10, 10, 10)])];
@@ -279,7 +279,7 @@ test('distributeSelection：少于 3 个时原样返回', () => {
 });
 
 test(
-  '【已知问题】distributeSelection：嵌套选中节点不参与分布（静默 no-op）',
+  'distributeSelection：嵌套选中节点也参与等距分布',
 
   () => {
     const nodes = [

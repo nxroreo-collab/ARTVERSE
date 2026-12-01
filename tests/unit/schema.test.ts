@@ -393,7 +393,7 @@ test('scaleNode：编组按原点缩放子节点，原对象不被修改', () =>
 });
 
 test(
-  '【已知问题】scaleNode：编组缩放后 group.width / height 未同步',
+  'scaleNode：编组缩放后 width/height 与子内容同步',
 
   () => {
     const g = group('g', 0, 0, [rect('a', 0, 0, 10, 10), rect('b', 20, 0, 10, 10)]);
