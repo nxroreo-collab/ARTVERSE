@@ -140,7 +140,7 @@ export function LayersPanel({
                 setRenaming(node.id);
                 setDraft(node.name ?? '');
               }}
-              title={node.note ? `备注：${node.note}` : undefined}
+              title={[node.name || TYPE_LABEL[node.type], `id: ${node.id}`, node.note ? `备注：${node.note}` : ''].filter(Boolean).join(' · ')}
             >
               {dropTarget?.id === node.id && <span style={{ position: 'absolute', left: 6, right: 6, height: 2, background: 'var(--brand)', top: dropTarget.pos === 'before' ? 0 : 'auto', bottom: dropTarget.pos === 'after' ? 0 : 'auto' }} />}
               {row.hasChildren ? (

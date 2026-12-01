@@ -222,6 +222,8 @@ export interface TextNode extends BaseNode {
   pathOffset?: number;
   /** 文字本身作为填补（忽略 fill） */
   outlineOnly?: boolean;
+  /** 文字描边（paint-order: stroke fill，先描边后填充） */
+  stroke?: { color: string; width: number };
 }
 
 export interface ImageNode extends BaseNode {
@@ -431,6 +433,7 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       pathId: z.string().optional(),
       pathOffset: z.number().optional(),
       outlineOnly: z.boolean().optional(),
+      stroke: z.object({ color: z.string(), width: z.number().positive() }).optional(),
     }),
     z.object({
       ...base,

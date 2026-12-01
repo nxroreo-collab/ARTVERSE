@@ -129,7 +129,10 @@ export function ExportDialog(props: {
   const { doc, designName, selectedNodes, onClose, onLocate, batchDesigns } = props;
 
   const pageCount = Math.max(1, doc.pages.length);
-  const initialDpi = clampDpi(doc.canvas.dpi || 300);
+  // px 稿的 1x 就应该是文档像素本身：DPI 只影响位图密度，默认按 96 换算；
+  // mm 稿才用文档 DPI（印刷场景）。之前 px 稿沿用文档 DPI=300，导致 1x 被放大 3.1 倍。
+  const isPxDoc = doc.canvas.unit === 'px';
+  const initialDpi = clampDpi(isPxDoc ? 96 : doc.canvas.dpi || 300);
 
   const [options, setOptions] = useState<ExportOptions>(() => ({
     format: 'png',
@@ -262,6 +265,9 @@ export function ExportDialog(props: {
   }, [jobsPreview, options]);
 
   const totalEstimate = useMemo(() => planned.reduce((sum, item) => sum + item.estimatedBytes, 0), [planned]);
+  const totalEstimateMin = useMemo(() => planned.reduce((sum, item) => sum + (item.estimatedMin ?? item.estimatedBytes), 0), [planned]);
+  const totalEstimateMax = useMemo(() => planned.reduce((sum, item) => sum + (item.estimatedMax ?? item.estimatedBytes), 0), [planned]);
+  const estimateText = totalEstimateMin === totalEstimateMax ? formatBytes(totalEstimate) : `${formatBytes(totalEstimateMin)} ~ ${formatBytes(totalEstimateMax)}`;
 
   const sizeInfo = useMemo(() => {
     try {
@@ -508,7 +514,7 @@ export function ExportDialog(props: {
         <>
           <div style={{ marginRight: 'auto', display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
             <span className="hint">
-              {busy ? '正在导出，请稍候…' : `将输出 ${planned.length} 个文件 · 预计 ${formatBytes(totalEstimate)}`}
+              {busy ? '正在导出，请稍候…' : `将输出 ${planned.length} 个文件 · 预计 ${estimateText}`}
             </span>
             {notice && (
               <span
@@ -623,7 +629,9 @@ export function ExportDialog(props: {
                 </button>
               ))}
               <span className="hint" style={{ alignSelf: 'center' }}>
-                默认文档 DPI {clampDpi(doc.canvas.dpi || 300)}，可填 {DPI_MIN}–{DPI_MAX}
+                {isPxDoc
+                  ? `px 稿默认 96 DPI（1x = 文档像素），可填 ${DPI_MIN}–${DPI_MAX}`
+                  : `默认文档 DPI ${clampDpi(doc.canvas.dpi || 300)}，可填 ${DPI_MIN}–${DPI_MAX}`}
               </span>
             </div>
             {sizeInfo && (
@@ -646,15 +654,21 @@ export function ExportDialog(props: {
                   {sizeInfo.withBleed ? `，成品 ${sizeInfo.innerWidth} × ${sizeInfo.innerHeight} px` : ''}
                 </div>
                 <div>
-                  物理尺寸 {sizeInfo.mmWidth.toFixed(1)} × {sizeInfo.mmHeight.toFixed(1)} mm · 有效 {options.dpi} DPI
+                  物理尺寸 {sizeInfo.mmWidth.toFixed(1)} × {sizeInfo.mmHeight.toFixed(1)} mm · 按 {options.dpi} DPI 换算
+                  {isPxDoc ? '（px 稿，物理尺寸随 DPI 变化）' : ''}
                 </div>
+                {isPxDoc && Math.max(doc.canvas.width, doc.canvas.height) >= 2000 ? (
+                  <div className="hint" style={{ marginTop: 4 }}>
+                    这是 px 单位稿件：要按 350×120cm 这类物理尺寸交付，建议新建时选 mm 单位，否则尺寸会随 DPI 变化。
+                  </div>
+                ) : null}
                 {options.format === 'pdf' && (
                   <div>
                     PDF 页面 {sizeInfo.widthPt.toFixed(1)} × {sizeInfo.heightPt.toFixed(1)} pt
                     （{sizeInfo.mmWidth.toFixed(1)} × {sizeInfo.mmHeight.toFixed(1)} mm）
                   </div>
                 )}
-                <div className="hint">预计体积约 {formatBytes(totalEstimate)}（{planned.length} 个文件，粗估）</div>
+                <div className="hint">预计体积 {estimateText}（按内容复杂度估算区间，{planned.length} 个文件）</div>
               </div>
             )}
           </Section>
@@ -762,7 +776,7 @@ export function ExportDialog(props: {
                       {item.filename}
                     </span>
                     <span className="hint" style={{ flex: 'none' }}>
-                      {item.width}×{item.height} · 约 {formatBytes(item.estimatedBytes)}
+                      {item.width}×{item.height} · {estimateText === '' ? '' : item.estimatedMin === item.estimatedMax ? formatBytes(item.estimatedBytes) : `${formatBytes(item.estimatedMin)} ~ ${formatBytes(item.estimatedMax)}`}
                     </span>
                   </div>
                 ))}

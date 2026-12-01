@@ -14,6 +14,7 @@ import {
   bytesToBlob,
   computeExportSize,
   estimateBytes,
+  estimateBytesRange,
   extensionFor,
   mimeFor,
   pageTitle,
@@ -170,6 +171,8 @@ export function describeJobs(jobs: ExportJob[], options: ExportOptions): Planned
       width: size.width,
       height: size.height,
       estimatedBytes: estimateBytes(options.format, size.width, size.height, countNodesOnPage(doc, pageIndex)),
+      estimatedMin: estimateBytesRange(options.format, size.width, size.height, countNodesOnPage(doc, pageIndex)).min,
+      estimatedMax: estimateBytesRange(options.format, size.width, size.height, countNodesOnPage(doc, pageIndex)).max,
     };
   });
 }

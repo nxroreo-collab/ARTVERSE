@@ -24,7 +24,7 @@ import {
   patchNodeCommand,
   ungroupCommand,
 } from './commands.ts';
-import { withPageNodes } from './ops.ts';
+import { uniqueName, withPageNodes } from './ops.ts';
 import { useEditorStore } from './store.ts';
 import { loadPrefs as loadEditorPrefs, savePrefs, TOOL_META } from './types.ts';
 import { getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut } from '../lib/prefs.ts';
@@ -213,8 +213,10 @@ function EditorInner({ design }: { design: Design }) {
       kind === 'star'
         ? { ...base, x: center.x - base.width / 2, y: center.y - base.height / 2, innerRatio: 0.45, sides: 5, fill: { kind: 'solid', color: '#f59e0b' } } as SceneNode
         : { ...base, x: center.x - base.width / 2, y: center.y - base.height / 2 };
-    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, node], pageIndex));
-    setSelectedIds([node.id]);
+    const siblings = doc.pages[pageIndex]?.nodes ?? [];
+    const named: SceneNode = node.name ? { ...node, name: uniqueName(siblings, node.name) } : node;
+    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, named], pageIndex));
+    setSelectedIds([named.id]);
   };
 
   const insertAsset = (asset: Asset) => {
@@ -564,7 +566,13 @@ function EditorInner({ design }: { design: Design }) {
         <button className="btn btn-ghost btn-icon" title="返回" onClick={() => navigate(design.projectId ? `/projects/${design.projectId}` : '/projects')}>
           <Icon name="arrow-left" />
         </button>
-        <input className="title-input" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() === '' && setName(design.name)} />
+        <input
+          className="title-input"
+          title={name}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => name.trim() === '' && setName(design.name)}
+        />
         <span className={`status ${statusClass}`}>
           <span className="dot" />
           {store.dirty ? '有未保存修改' : '已保存'}

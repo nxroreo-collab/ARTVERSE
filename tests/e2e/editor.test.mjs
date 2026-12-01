@@ -167,3 +167,33 @@ test('过程中没有未捕获的页面异常', step(page, '控制台干净', as
   const errors = page.collectConsoleErrors().filter((line) => !/favicon|DevTools|ResizeObserver/i.test(line));
   assert.deepEqual(errors, [], `控制台不应有错误：${errors.join(' | ')}`);
 }));
+
+test('批量导入文案：多行一次生成多个文本框（自动定高）', step(page, '批量导入文案', async () => {
+  // 重新进入编辑器，拿到干净状态（无选中、属性页签），避免依赖上一个用例留下的弹窗/选中
+  const editorUrl = await page.eval('location.href');
+  await page.goto(editorUrl);
+  await waitForEditor(page, { nodes: 4 });
+
+  const before = await page.eval(`document.querySelectorAll('[data-node-id]').length`);
+  await page.waitFor(`document.body.innerText.includes('批量导入文案')`, { label: '属性面板就绪' });
+  await page.clickText('批量导入文案');
+  await page.waitFor(`!!document.querySelector('.modal')`, { label: '批量导入弹窗' });
+
+  await page.fill('.modal textarea.textarea', '第一条批量文案\n第二条批量文案\n第三条批量文案');
+  await page.waitFor(`[...document.querySelectorAll('.modal button')].some((b) => b.textContent.includes('生成 3 个文本框'))`, {
+    label: '按钮按行数更新',
+  });
+  await page.clickText('生成 3 个文本框');
+  await page.waitFor(`document.querySelectorAll('[data-node-id]').length >= ${before + 3}`, { label: '生成 3 个文本框' });
+
+  const after = await page.eval(`document.querySelectorAll('[data-node-id]').length`);
+  assert.equal(after, before + 3, `节点数应从 ${before} 增加到 ${before + 3}，实际 ${after}`);
+
+  // 落库校验：刷新后仍在
+  await page.clickText('保存');
+  await page.waitFor(`document.body.innerText.includes('已保存')`, { label: '保存完成' });
+  const doc = await fetchDoc();
+  const names = walk(doc.document.pages[0].nodes).map((n) => n.name);
+  assert.ok(names.includes('文案 1') && names.includes('文案 3'), `生成后应落库，实际名称：${names.join(' / ')}`);
+  await page.key('escape');
+}));

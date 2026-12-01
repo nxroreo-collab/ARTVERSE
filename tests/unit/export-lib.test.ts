@@ -21,6 +21,7 @@ import {
   unitToPt,
   computeExportSize,
   estimateBytes,
+  estimateBytesRange,
   sanitizeFileName,
   stripExtension,
   formatBytes,
@@ -185,11 +186,19 @@ test('computeExportSize：越界 pageIndex 回落到第 0 个画板', () => {
 test('estimateBytes：各格式公式与节点数影响', () => {
   assert.equal(estimateBytes('svg', 100, 100, 0), 2048);
   assert.equal(estimateBytes('svg', 100, 100, 10), 4248);
-  assert.equal(estimateBytes('png', 100, 100), 7596); // 10000*0.35 + 4096
-  assert.equal(estimateBytes('jpg', 100, 100), 5196); // 10000*0.11 + 4096
-  assert.equal(estimateBytes('pdf', 100, 100), 12692); // 10000*0.45 + 8192
+  assert.equal(estimateBytes('png', 100, 100), 6796); // 10000*0.27 + 4096
+  assert.equal(estimateBytes('jpg', 100, 100), 4996); // 10000*0.09 + 4096
+  assert.equal(estimateBytes('pdf', 100, 100), 11592); // 10000*0.34 + 8192
   assert.equal(estimateBytes('png', 0, 0), 4096, '0 尺寸按 1px 兜底');
   assert.equal(estimateBytes('webp' as never, 100, 100), 10000, '未知格式按像素数兜底');
+});
+
+test('estimateBytes：用真实导出样本校准（误差应 < 30%）', () => {
+  // 实测样本：3500×1200 稿 @300DPI → 10938×3750 PNG，实际 11,111,360 字节
+  const estimate = estimateBytes('png', 10938, 3750);
+  const actual = 11111360;
+  const err = Math.abs(estimate - actual) / actual;
+  assert.ok(err < 0.3, `PNG 体积预估误差应 < 30%，实际 ${(err * 100).toFixed(1)}%（预估 ${estimate} / 实测 ${actual}）`);
 });
 
 /* ------------------------------------------------------------------ 文件名 */
@@ -266,4 +275,14 @@ test('pageTitle：用画板名，空白名回落「画板 N」', () => {
   assert.equal(pageTitle(makePage(100, 100), 0), '画板 1');
   assert.equal(pageTitle({ ...makePage(100, 100), name: '  ' }, 2), '画板 3');
   assert.equal(pageTitle({ ...makePage(100, 100), name: '  主图  ' }, 5), '主图');
+});
+
+test('estimateBytesRange：真实样本必须落在区间内（两个不同分辨率）', () => {
+  // 样本 A：10938×3750 PNG 实测 11,111,360 字节（0.276 B/px）
+  const a = estimateBytesRange('png', 10938, 3750);
+  assert.ok(11111360 >= a.min && 11111360 <= a.max, `样本A 应落在区间 [${a.min}, ${a.max}]`);
+  // 样本 B：3500×1200 PNG 实测 1,813,435 字节（0.432 B/px）
+  const b = estimateBytesRange('png', 3500, 1200);
+  assert.ok(1813435 >= b.min && 1813435 <= b.max, `样本B 应落在区间 [${b.min}, ${b.max}]`);
+  assert.ok(a.min < a.max && b.min < b.max, '区间应是真区间，不是单值');
 });

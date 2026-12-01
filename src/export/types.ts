@@ -172,17 +172,41 @@ export function computeExportSize(
 }
 
 /** 粗略文件体积预估（只用于 UI 提示，格式不同系数差异很大） */
+/**
+ * 体积预估区间。
+ * 单点估算不可靠：同一张稿，10938×3750 实测 0.276 B/px，3500×1200 实测 0.432 B/px
+ * （小图冗余少、大图冗余多）。所以对外给区间，不给假精度的单值。
+ */
+export function estimateBytesRange(format: ExportFormat, width: number, height: number, nodeCount = 0): { min: number; max: number } {
+  const px = Math.max(1, width) * Math.max(1, height);
+  switch (format) {
+    case 'png':
+      return { min: Math.round(px * 0.18 + 4096), max: Math.round(px * 0.55 + 4096) };
+    case 'jpg':
+      return { min: Math.round(px * 0.03 + 4096), max: Math.round(px * 0.2 + 4096) };
+    case 'pdf':
+      return { min: Math.round(px * 0.25 + 8192), max: Math.round(px * 0.65 + 8192) };
+    case 'svg': {
+      const base = 2048 + nodeCount * 220;
+      return { min: Math.round(base * 0.7), max: Math.round(base * 1.6) };
+    }
+    default:
+      return { min: Math.round(px * 0.5), max: Math.round(px) };
+  }
+}
+
 export function estimateBytes(format: ExportFormat, width: number, height: number, nodeCount = 0): number {
   const px = Math.max(1, width) * Math.max(1, height);
   switch (format) {
     case 'png':
-      // 设计稿多为大色块，压缩率通常明显好于照片
-      return Math.round(px * 0.35 + 4096);
+      // 实测校准：3500×1200 设计稿导出 10938×3750 实得 11.1MB（≈0.27 B/px），
+      // 大色块+渐变的稿子压缩率明显好于照片，取 0.27 而非 0.35。
+      return Math.round(px * 0.27 + 4096);
     case 'jpg':
-      return Math.round(px * 0.11 + 4096);
+      return Math.round(px * 0.09 + 4096);
     case 'pdf':
       // 无损 RGB + Flate，通常略高于 PNG
-      return Math.round(px * 0.45 + 8192);
+      return Math.round(px * 0.34 + 8192);
     case 'svg':
       return Math.round(2048 + nodeCount * 220);
     default:
@@ -286,6 +310,9 @@ export interface PlannedArtifact {
   width: number;
   height: number;
   estimatedBytes: number;
+  /** 预估区间（体积受内容复杂度影响，UI 用区间展示而不是假精度的单值） */
+  estimatedMin: number;
+  estimatedMax: number;
 }
 
 export function pageTitle(page: Page | undefined, index: number): string {

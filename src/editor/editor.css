@@ -1148,3 +1148,21 @@ html[data-theme='light'] .canvas-area.canvas-dark .ruler-corner {
     width: 148px;
   }
 }
+
+/* 文字溢出提示（属性面板内） */
+.text-overflow-warn {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--c-danger-weak);
+  color: var(--c-danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.text-overflow-warn b {
+  font-weight: 700;
+}
+/* 顶栏稿件名：允许伸缩，长名截断但悬停可见全名（title 提示） */
+.editor-top .title-input {
+  flex: 0 1 320px;
+  min-width: 120px;
+}

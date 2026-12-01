@@ -259,8 +259,28 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
   });
 
   const fill = node.outlineOnly ? 'none' : escapeXml(node.color);
-  const strokeAttr = node.outlineOnly ? ` stroke="${escapeXml(node.color)}" stroke-width="${num(node.fontSize * 0.05)}"` : '';
+  // 文字描边：paint-order="stroke fill" 让描边画在填充下面，避免字形被描边吃掉
+  const strokeAttr = node.outlineOnly
+    ? ` stroke="${escapeXml(node.color)}" stroke-width="${num(node.fontSize * 0.05)}"`
+    : node.stroke
+      ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
+      : '';
   return `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
+}
+
+/**
+ * 量出文字排版后的实际行数与高度（与 renderText 的换行/段距规则一致）。
+ * 用于「文字溢出文本框」检测与「按内容调整高度」。
+ */
+export function measureTextBlock(node: TextNode): { lines: number; height: number; overflow: number } {
+  const wrap = node.wrap !== false;
+  const lines = wrap
+    ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily)
+    : node.text.split('\n');
+  const lineH = node.fontSize * node.lineHeight;
+  const paraBreaks = Math.max(0, node.text.split('\n').length - 1);
+  const height = Math.ceil(lines.length * lineH + paraBreaks * (node.paragraphSpacing ?? 0));
+  return { lines: lines.length, height, overflow: height - node.height };
 }
 
 /* ------------------------------------------------------------------ 节点 */

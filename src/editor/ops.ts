@@ -339,19 +339,33 @@ export function distributeSelection(nodes: SceneNode[], ids: readonly string[], 
 
 /* ------------------------------------------------------------------ 复制 / 层级 / 标记 */
 
+/** 在同级列表里取一个不重复的名字：标题 → 标题 2 → 标题 3 */
+export function uniqueName(siblings: readonly SceneNode[], base: string): string {
+  if (!base) return base;
+  const used = new Set(siblings.map((n) => n.name).filter(Boolean));
+  if (!used.has(base)) return base;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${base} ${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return base;
+}
+
 export function duplicateNodes(nodes: SceneNode[], ids: readonly string[], offset: number): { nodes: SceneNode[]; newIds: string[] } {
   const picked = new Set(normalizeSelection(nodes, ids));
   if (picked.size === 0) return { nodes, newIds: [] };
   const created: SceneNode[] = [];
-  const cloneOf = (node: SceneNode): SceneNode => {
-    const copy = translateNode(cloneNodeWithNewIds(node, () => newId(hasChildren(node) ? 'g' : 'n')), offset, offset);
+  const cloneOf = (node: SceneNode, siblings: SceneNode[]): SceneNode => {
+    let copy = translateNode(cloneNodeWithNewIds(node, () => newId(hasChildren(node) ? 'g' : 'n')), offset, offset);
+    // 副本自动编号，避免图层面板里出现一堆同名节点（此前只有「标题白描边」×8 无从区分）
+    if (copy.name) copy = { ...copy, name: uniqueName([...siblings, ...created], copy.name) };
     created.push(copy);
     return copy;
   };
   const visit = (list: SceneNode[]): SceneNode[] => {
     const out: SceneNode[] = [];
     for (const node of list) {
-      if (picked.has(node.id)) out.push(node, cloneOf(node));
+      if (picked.has(node.id)) out.push(node, cloneOf(node, list));
       else if (hasChildren(node)) out.push({ ...node, children: visit(node.children) });
       else out.push(node);
     }

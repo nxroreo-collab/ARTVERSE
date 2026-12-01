@@ -29,6 +29,8 @@ import {
 import type { AlignKind } from './ops.ts';
 import { withPageNodes } from './ops.ts';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
+import { buildTextStack } from './batch-text.ts';
+import { measureTextBlock } from '../render/svg.ts';
 import type { EditorStore } from './store.ts';
 import type { EditorPrefs } from './types.ts';
 import { ColorField, Group, NumField, Row, SelectField, TextArea, Toggle } from './inspector/controls.tsx';
@@ -101,6 +103,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
   const [replaceFrom, setReplaceFrom] = useState('');
   const [replaceTo, setReplaceTo] = useState('#3b82f6');
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [styleName, setStyleName] = useState('');
 
   const doc = store.doc;
@@ -236,6 +239,12 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                         {label}
                       </button>
                     ))}
+                  </div>
+                  <button className="btn btn-sm" style={{ width: '100%', marginTop: 6 }} onClick={() => setBatchOpen(true)}>
+                    <Icon name="plus" size={12} /> 批量导入文案（每行一个文本框）
+                  </button>
+                  <div className="hint" style={{ fontSize: 10.5, marginTop: 3 }}>
+                    粘贴多行文字，一次生成多个纵向排列的文本框，并按内容自动定高。
                   </div>
                 </Group>
 
@@ -696,6 +705,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
         )}
       </div>
 
+      {batchOpen && <BatchTextDialog store={store} pageIndex={pageIndex} onClose={() => setBatchOpen(false)} onSelect={onSelect} />}
       {replaceOpen && <ReplaceTextDialog store={store} pageIndex={pageIndex} onClose={() => setReplaceOpen(false)} />}
     </div>
   );
@@ -760,6 +770,86 @@ function ReplaceTextDialog({ store, pageIndex, onClose }: { store: EditorStore; 
         </div>
         {result && <div className="hint" style={{ color: 'var(--ok)' }}>{result}</div>}
         <div className="hint" style={{ fontSize: 11.5 }}>支持回车换行；替换后可 Ctrl+Z 撤销。</div>
+      </div>
+    </Modal>
+  );
+}
+
+
+/** 批量导入文案：粘贴多行 → 一次生成多个纵向排列、按内容定高的文本框 */
+function BatchTextDialog({
+  store,
+  pageIndex,
+  onClose,
+  onSelect,
+}: {
+  store: EditorStore;
+  pageIndex: number;
+  onClose: () => void;
+  onSelect: (ids: string[]) => void;
+}) {
+  const page = store.doc.pages[pageIndex];
+  const [raw, setRaw] = useState('');
+  const [fontSize, setFontSize] = useState(24);
+  const [lineHeight, setLineHeight] = useState(1.5);
+  const [width, setWidth] = useState(480);
+  const [gap, setGap] = useState(12);
+  const [x, setX] = useState(Math.round((page?.x ?? 0) + 40));
+  const [y, setY] = useState(Math.round((page?.y ?? 0) + 40));
+  const [result, setResult] = useState<string | null>(null);
+
+  const lines = raw.split('\n').filter((line) => line.trim().length > 0);
+
+  const generate = () => {
+    const created = buildTextStack(store.doc, { lines, x, y, width, fontSize, lineHeight, gap });
+    if (created.length === 0) {
+      setResult('没有可导入的文案');
+      return;
+    }
+    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, ...created], pageIndex));
+    onSelect(created.map((n) => n.id));
+    setResult(`已生成 ${created.length} 个文本框`);
+  };
+
+  return (
+    <Modal
+      title="批量导入文案"
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>
+            关闭
+          </button>
+          <button className="btn btn-primary" disabled={lines.length === 0} onClick={generate}>
+            生成 {lines.length} 个文本框
+          </button>
+        </>
+      }
+    >
+      <div className="form-grid">
+        <label className="field" style={{ gap: 3 }}>
+          <span className="hint" style={{ fontSize: 11 }}>文案（每行一个文本框）</span>
+          <textarea
+            className="textarea"
+            style={{ minHeight: 160, fontSize: 12.5 }}
+            value={raw}
+            onChange={(e) => setRaw(e.target.value)}
+            placeholder={'第一行文案\n第二行文案\n第三行文案'}
+          />
+        </label>
+        <div className="form-grid cols-2">
+          <NumField label="字号" value={fontSize} min={4} step={1} onCommit={setFontSize} />
+          <NumField label="行高倍数" value={lineHeight} min={0.6} step={0.1} onCommit={setLineHeight} />
+          <NumField label={`文本框宽（${store.doc.canvas.unit}）`} value={width} min={8} onCommit={setWidth} />
+          <NumField label="垂直间距" value={gap} step={1} onCommit={setGap} />
+          <NumField label="起点 X" value={x} onCommit={setX} />
+          <NumField label="起点 Y" value={y} onCommit={setY} />
+        </div>
+        {result && <div className="hint" style={{ color: 'var(--ok)' }}>{result}</div>}
+        <div className="hint" style={{ fontSize: 11.5 }}>
+          每个文本框按内容自动定高，溢出风险比手建低；生成后可 Ctrl+Z 撤销，或在图层面板里批量调样式。
+        </div>
       </div>
     </Modal>
   );
@@ -845,6 +935,20 @@ function TextEditor({
   return (    <>
       <Group title="文字排版">
         <TextArea label="内容（回车换行）" value={node.text} onCommit={(v) => onPatch({ text: v } as Partial<SceneNode>)} />
+        {(() => {
+          const metrics = measureTextBlock(node);
+          if (metrics.overflow <= 2) return null;
+          return (
+            <div className="text-overflow-warn" style={{ marginTop: 6 }}>
+              <div>
+                文字超出文本框约 <b>{Math.round(metrics.overflow)}</b> px（{metrics.lines} 行 / 需 {metrics.height} px，框高 {Math.round(node.height)} px），导出会压到下方元素。
+              </div>
+              <button className="btn btn-sm" style={{ marginTop: 4 }} onClick={() => onPatch({ height: metrics.height } as Partial<SceneNode>)}>
+                按内容调整高度
+              </button>
+            </div>
+          );
+        })()}
         <div style={{ marginTop: 6 }}>
           <Row>
             <NumField label="字号" value={node.fontSize} step={0.5} min={1} onCommit={(v) => onPatch({ fontSize: v } as Partial<SceneNode>)} />
@@ -855,6 +959,42 @@ function TextEditor({
         </div>
         <div style={{ marginTop: 6 }}>
           <ColorField label="颜色" value={node.color} onLive={(v) => onPatch({ color: v } as Partial<SceneNode>)} onCommit={(v) => onPatch({ color: v } as Partial<SceneNode>)} />
+        </div>
+        <div style={{ marginTop: 6 }}>
+          <Row>
+            <div className="field" style={{ gap: 3 }}>
+              <span className="hint" style={{ fontSize: 11 }}>描边</span>
+              <Toggle
+                label="启用"
+                checked={Boolean(node.stroke)}
+                onChange={(v) =>
+                  onPatch(
+                    { stroke: v ? { color: '#ffffff', width: Math.max(2, Math.round(node.fontSize * 0.06)) } : undefined } as Partial<SceneNode>,
+                  )
+                }
+              />
+            </div>
+            {node.stroke ? (
+              <>
+                <ColorField
+                  label="描边色"
+                  value={node.stroke.color}
+                  onLive={(v) => onPatch({ stroke: { ...node.stroke!, color: v } } as Partial<SceneNode>)}
+                  onCommit={(v) => onPatch({ stroke: { ...node.stroke!, color: v } } as Partial<SceneNode>)}
+                />
+                <NumField
+                  label="粗细"
+                  value={node.stroke.width}
+                  step={0.5}
+                  min={0.5}
+                  onCommit={(v) => onPatch({ stroke: { ...node.stroke!, width: v } } as Partial<SceneNode>)}
+                />
+              </>
+            ) : null}
+          </Row>
+          <div className="hint" style={{ fontSize: 10.5, marginTop: 3 }}>
+            描边画在填充下层（paint-order），不会吃掉字形；用来做「红字白边」这类标题效果。
+          </div>
         </div>
         <div style={{ marginTop: 6 }}>
           <button className="btn btn-sm" style={{ width: '100%' }} disabled={outlining} onClick={() => void outlineThis()}>

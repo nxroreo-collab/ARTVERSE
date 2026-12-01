@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Guide, Rect, SceneNode } from '../shared/design-schema.ts';
 import { nodeBounds } from '../shared/design-schema.ts';
+import { measureTextBlock } from '../render/svg.ts';
 import { PageSvg } from '../components/SvgRenderer.tsx';
 import { Icon } from '../components/ui.tsx';
 import { moveNodes, resizeNodeTo, withPageNodes } from './ops.ts';
@@ -674,6 +675,29 @@ export function CanvasStage({ store, pageIndex, selectedIds, onSelect, tool, onS
           {selectionBounds && (
             <g>
               <rect x={selectionBounds.x} y={selectionBounds.y} width={selectionBounds.width} height={selectionBounds.height} fill="none" strokeWidth={1.5 / zoom} style={{ stroke: 'var(--c-brand)' }} pointerEvents="none" />
+              {/* 文字溢出提示：内容高度超过文本框时用红色虚线标出真实占用范围 */}
+              {(() => {
+                if (!single || single.type !== 'text') return null;
+                const metrics = measureTextBlock(single);
+                if (metrics.overflow <= 2) return null;
+                return (
+                  <g pointerEvents="none">
+                    <rect
+                      x={single.x}
+                      y={single.y}
+                      width={single.width}
+                      height={metrics.height}
+                      fill="none"
+                      strokeWidth={1.5 / zoom}
+                      strokeDasharray={`${6 / zoom} ${4 / zoom}`}
+                      style={{ stroke: 'var(--c-danger)' }}
+                    />
+                    <text x={single.x} y={single.y - 6 / zoom} fontSize={11 / zoom} style={{ fill: 'var(--c-danger)' }}>
+                      文字溢出 {Math.round(metrics.overflow)}px
+                    </text>
+                  </g>
+                );
+              })()}
               {single &&
                 !single.locked &&
                 HANDLES.map((h, i) => {

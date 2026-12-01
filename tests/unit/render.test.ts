@@ -31,6 +31,7 @@ import {
   pageToSvgInner,
   pageToSvgString,
   pagePixelSize,
+  measureTextBlock,
 } from '../../src/render/svg.ts';
 
 /* ------------------------------------------------------------------ 夹具 */
@@ -534,3 +535,35 @@ test(
     assert.ok(svg.includes('y="38.6"'));
   },
 );
+
+/* ------------------------------------------------------------------ 文字描边 / 溢出测量 */
+
+test('文字描边：输出 stroke + paint-order（描边画在填充下层）', () => {
+  const svg = pageToSvgString(
+    makeDoc([text('t1', { text: '标题', fontSize: 40, color: '#d4141a', stroke: { color: '#ffffff', width: 6 } })]),
+  );
+  assert.ok(svg.includes('stroke="#ffffff"'), '应输出描边色');
+  assert.ok(svg.includes('stroke-width="6"'), '应输出描边宽度');
+  assert.ok(svg.includes('paint-order="stroke fill"'), '应设置 paint-order，避免描边吃掉字形');
+});
+
+test('文字无描边时不输出 stroke 属性', () => {
+  const svg = pageToSvgString(makeDoc([text('t1', { text: '普通', fontSize: 20 })]));
+  const textTag = svg.match(/<text[^>]*>/)?.[0] ?? '';
+  assert.ok(!textTag.includes('paint-order'), '无描边不应有 paint-order');
+});
+
+test('measureTextBlock：行数与高度随宽度变化，段距计入总高', () => {
+  const narrow = measureTextBlock(text('t1', { text: '这是一段用于测试换行的长文本', width: 80, fontSize: 20, lineHeight: 1.5 }));
+  const wide = measureTextBlock(text('t1', { text: '这是一段用于测试换行的长文本', width: 400, fontSize: 20, lineHeight: 1.5 }));
+  assert.ok(narrow.lines > wide.lines, `窄框应换更多行：${narrow.lines} vs ${wide.lines}`);
+  assert.equal(wide.height, Math.ceil(wide.lines * 30), '高度 = 行数 × 字号 × 行高');
+
+  const withPara = measureTextBlock(text('t1', { text: 'A\nB', wrap: false, fontSize: 20, lineHeight: 1.5, paragraphSpacing: 10, width: 200 }));
+  assert.equal(withPara.height, Math.ceil(2 * 30 + 10), '段距应计入高度');
+});
+
+test('measureTextBlock：溢出量 = 内容高 - 框高', () => {
+  const m = measureTextBlock(text('t1', { text: '一段足够长的文字用来撑高', width: 60, fontSize: 20, lineHeight: 1.5, height: 20 }));
+  assert.ok(m.overflow > 0, `应检测到溢出，实际 ${m.overflow}`);
+});

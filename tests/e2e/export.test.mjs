@@ -7,6 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createEnv, step, waitForEditor } from './harness.mjs';
 
+/** 读 PNG 头里的宽高（用于校验导出尺寸） */
+function pngSize(buffer) {
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
 let env;
 let page;
 let designId;
@@ -62,13 +67,18 @@ test('切到 PNG 时隐藏 CMYK 选项（避免无效状态）', step(page, 'PNG
   assert.ok(!text.includes('DeviceCMYK'), 'PNG 不应出现 CMYK 选项');
 }));
 
-test('导出 PNG：真实下载且字节头正确', step(page, '导出 PNG', async () => {
+test('导出 PNG：真实下载、字节头与尺寸都正确（px 稿默认 1:1）', step(page, '导出 PNG', async () => {
   const downloadDir = await page.enableDownloads();
   await page.clickText('开始导出');
   const file = await page.waitForDownload(downloadDir, { extension: '.png', timeout: 60000 });
   const buffer = fs.readFileSync(file);
   assert.ok(buffer.length > 5000, `PNG 应有一定体积，实际 ${buffer.length} 字节`);
   assert.deepEqual([...buffer.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'PNG 魔数应为 89 50 4E 47');
+
+  // 回归：px 稿件默认 DPI 应为 96（1x = 文档像素），不再被放大 3.1 倍
+  const size = pngSize(buffer);
+  assert.equal(size.width, 1200, `px 稿 1x 导出宽度应等于文档宽 1200，实际 ${size.width}`);
+  assert.equal(size.height, 800, `px 稿 1x 导出高度应等于文档高 800，实际 ${size.height}`);
   fs.rmSync(downloadDir, { recursive: true, force: true });
 }));
 

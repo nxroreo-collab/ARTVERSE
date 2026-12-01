@@ -13,7 +13,7 @@
  */
 import type { DesignDocument, Page, SceneNode, TextNode } from '../shared/design-schema.ts';
 import { unionBounds, walkNodes } from '../shared/design-schema.ts';
-import { textWidth, wrapLines } from '../render/svg.ts';
+import { measureTextBlock, textWidth, wrapLines } from '../render/svg.ts';
 import type { ExportFormat, ExportRange } from './types.ts';
 import {
   RASTER_MAX_PIXELS,
@@ -312,8 +312,7 @@ function checkText(ctx: CheckContext, node: TextNode, page: Page, pageIndex: num
   const bottom = node.y + textHeight;
 
   const tol = Math.max(1, page.width * 0.002);
-  const outside: string[] = [];
-  if (left < page.x - tol) outside.push('左');
+  const outside: string[] = [];  if (left < page.x - tol) outside.push('左');
   if (right > page.x + page.width + tol) outside.push('右');
   if (top < page.y - tol) outside.push('上');
   if (bottom > page.y + page.height + tol) outside.push('下');
@@ -325,6 +324,22 @@ function checkText(ctx: CheckContext, node: TextNode, page: Page, pageIndex: num
         `文本「${nodeLabel(node, '文本')}」超出${pageTitle(page, pageIndex)}的${outside.join('/')}边界约 ${Math.round(
           Math.max(0, page.x - left, right - (page.x + page.width), page.y - top, bottom - (page.y + page.height)),
         )} 单位，导出会被裁掉。`,
+        node.id,
+      ),
+    );
+  }
+
+  // 文字超出自身文本框高度 → 渲染器不裁剪文本，会直接压到下方元素
+  const measured = measureTextBlock(node);
+  const boxTol = Math.max(2, fontSize * 0.15);
+  if (measured.overflow > boxTol) {
+    ctx.issues.push(
+      issue(
+        'warn',
+        'text-box-overflow',
+        `文本「${nodeLabel(node, '文本')}」超出文本框高度约 ${Math.round(measured.overflow)} 单位（内容 ${measured.height} / 框高 ${Math.round(
+          node.height,
+        )}），会压到下方元素。`,
         node.id,
       ),
     );
