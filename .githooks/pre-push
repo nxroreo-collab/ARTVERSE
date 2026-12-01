@@ -1,0 +1,8 @@
+#!/bin/sh
+# 推送前闸门：在 fast 的基础上加构建与端到端（约 2.5 分钟）
+#
+# 只改文档的提交在 pre-commit 会被跳过，但 push 永远跑全量——
+# 因为一次 push 可能带上去几十个提交，不能让它们绕过检查。
+# 确实要绕过用 `git push --no-verify`。
+
+node scripts/test-gate.mjs full --hook

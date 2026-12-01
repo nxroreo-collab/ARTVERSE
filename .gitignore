@@ -1,0 +1,25 @@
+/* 本地运行数据：数据库、上传文件、导出产物 */
+data/
+dist/
+node_modules/
+*.log
+.DS_Store
+
+/* 文档截图：多为验证时生成的证据图（14MB+），markdown 里未引用；
+   需要时用 npm run test:baseline / 截图脚本重新生成，或 git add -f 强制提交 */
+docs/screenshots/
+
+/* 测试产物 */
+coverage/
+
+/* 本地环境与密钥（当前仓库没有，防御性忽略） */
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+/* 临时数据库（临时目录/测试）*/
+*.db
+*.db-wal
+*.db-shm

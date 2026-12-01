@@ -1,0 +1,486 @@
+/**
+ * 唯一的 SVG 序列化器。
+ *
+ * 编辑器画布、缩略图、导出文件全部复用这一份实现 —— 屏幕上看到的和导出的是同一段 SVG，
+ * 不存在「预览一套、导出另一套」的偏差。
+ *
+ * 文本测量依赖浏览器 canvas，因此本模块只在浏览器环境使用。
+ */
+import type {
+  DesignDocument,
+  Effect,
+  Page,
+  Paint,
+  SceneNode,
+  TextNode,
+} from '../shared/design-schema.ts';
+import { nodeBounds, unitToPxAtDpi } from '../shared/design-schema.ts';
+
+/* ------------------------------------------------------------------ 基础 */
+
+export function escapeXml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c] as string);
+}
+
+const num = (v: number): string => (Math.round(v * 1000) / 1000).toString();
+
+/* ------------------------------------------------------------------ 文本测量与换行 */
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (measureCtx !== undefined) return measureCtx;
+  try {
+    const c = document.createElement('canvas');
+    measureCtx = c.getContext('2d');
+  } catch {
+    measureCtx = null;
+  }
+  return measureCtx;
+}
+
+export function textWidth(text: string, fontSize: number, fontWeight: number, fontFamily: string): number {
+  const ctx = getMeasureCtx();
+  if (!ctx) return text.length * fontSize * 0.9;
+  ctx.font = `${fontWeight} 100px ${fontFamily}`;
+  return (ctx.measureText(text).width / 100) * fontSize;
+}
+
+/** 按宽度断行：CJK 逐字断，拉丁按空格优先，超长单词硬断 */
+export function wrapLines(text: string, maxWidth: number, fontSize: number, fontWeight: number, fontFamily: string): string[] {
+  const hard = text.split('\n');
+  const out: string[] = [];
+  for (const paragraph of hard) {
+    if (maxWidth <= 0) {
+      out.push(paragraph);
+      continue;
+    }
+    let line = '';
+    let lineW = 0;
+    const flush = () => {
+      out.push(line);
+      line = '';
+      lineW = 0;
+    };
+    for (const ch of paragraph) {
+      const w = textWidth(ch, fontSize, fontWeight, fontFamily);
+      if (lineW + w > maxWidth && line !== '') {
+        // 拉丁词优先在空格处断
+        const lastSpace = line.lastIndexOf(' ');
+        if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch)) {
+          out.push(line.slice(0, lastSpace));
+          line = line.slice(lastSpace + 1);
+          lineW = textWidth(line, fontSize, fontWeight, fontFamily);
+        } else {
+          flush();
+        }
+      }
+      line += ch;
+      lineW += w;
+    }
+    out.push(line);
+  }
+  return out.length ? out : [''];
+}
+
+/* ------------------------------------------------------------------ 画笔 → defs */
+
+interface RenderCtx {
+  doc: DesignDocument;
+  defs: string[];
+  seq: number;
+  mode: 'screen' | 'export';
+  /** 同一次渲染里多个画板会共用一段 SVG，必须给 id 加前缀避免冲突 */
+  prefix: string;
+}
+
+function nextId(ctx: RenderCtx, prefix: string): string {
+  ctx.seq += 1;
+  return `${ctx.prefix}${prefix}${ctx.seq}`;
+}
+
+function resolveToken(ctx: RenderCtx, token: string): string {
+  return ctx.doc.styles.colors[token] ?? '#000000';
+}
+
+function stopsMarkup(paint: Extract<Paint, { kind: 'linear' | 'radial' }>): string {
+  return paint.stops
+    .map((s) => `<stop offset="${num(s.offset)}" stop-color="${escapeXml(s.color)}"${s.opacity !== undefined ? ` stop-opacity="${num(s.opacity)}"` : ''}/>`)
+    .join('');
+}
+
+/** 返回可直接用于 fill 的值（颜色或 url(#id)），并把需要的 defs 压栈 */
+function paintValue(paint: Paint | undefined, ctx: RenderCtx, bbox: { width: number; height: number }): string {
+  if (!paint || paint.kind === 'none') return 'none';
+  if (paint.kind === 'solid') return escapeXml(paint.color);
+  if (paint.kind === 'token') return escapeXml(resolveToken(ctx, paint.token));
+  if (paint.kind === 'linear') {
+    const id = nextId(ctx, 'lg');
+    // 角度换算成两端点（objectBoundingBox 0..1）
+    const rad = ((paint.angle - 90) * Math.PI) / 180;
+    const dx = Math.cos(rad) / 2;
+    const dy = Math.sin(rad) / 2;
+    ctx.defs.push(
+      `<linearGradient id="${id}" x1="${num(0.5 - dx)}" y1="${num(0.5 - dy)}" x2="${num(0.5 + dx)}" y2="${num(0.5 + dy)}">${stopsMarkup(paint)}</linearGradient>`,
+    );
+    return `url(#${id})`;
+  }
+  if (paint.kind === 'radial') {
+    const id = nextId(ctx, 'rg');
+    ctx.defs.push(`<radialGradient id="${id}" cx="0.5" cy="0.5" r="0.5">${stopsMarkup(paint)}</radialGradient>`);
+    return `url(#${id})`;
+  }
+  if (paint.kind === 'image' || paint.kind === 'pattern') {
+    const id = nextId(ctx, 'pt');
+    const repeat = paint.kind === 'pattern' || paint.fit === 'repeat';
+    const scale = paint.kind === 'pattern' ? paint.scale || 1 : 1;
+    const w = Math.max(1, bbox.width * scale);
+    const h = Math.max(1, bbox.height * scale);
+    const tile = repeat
+      ? `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${escapeXml(paint.src)}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`
+      : `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${escapeXml(paint.src)}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`;
+    ctx.defs.push(tile);
+    return `url(#${id})`;
+  }
+  return 'none';
+}
+
+/* ------------------------------------------------------------------ 效果 → filter */
+
+function effectsMarkup(node: SceneNode, ctx: RenderCtx): string | undefined {
+  const list = (node.effects ?? []).filter((e) => e.enabled !== false);
+  if (list.length === 0) return undefined;
+  const id = nextId(ctx, 'fx');
+  const parts = list.map((e: Effect) => {
+    if (e.kind === 'blur') return `<feGaussianBlur stdDeviation="${num(e.blur / 2)}"/>`;
+    if (e.kind === 'shadow') {
+      return `<feDropShadow dx="${num(e.x ?? 0)}" dy="${num(e.y ?? 2)}" stdDeviation="${num(e.blur / 2)}" flood-color="${escapeXml(e.color ?? 'rgba(15,23,42,0.35)')}"/>`;
+    }
+    if (e.kind === 'glow') {
+      return `<feDropShadow dx="0" dy="0" stdDeviation="${num(e.blur / 2)}" flood-color="${escapeXml(e.color ?? '#38bdf8')}"/>`;
+    }
+    // innerShadow：近似实现
+    return `<feOffset dx="${num(e.x ?? 0)}" dy="${num(e.y ?? 2)}" result="is-off"/><feFlood flood-color="${escapeXml(e.color ?? 'rgba(15,23,42,0.4)')}" result="is-c"/><feComposite in="is-c" in2="is-off" operator="in" result="is-s"/><feComposite in="is-s" in2="SourceAlpha" operator="in"/>`;
+  });
+  ctx.defs.push(`<filter id="${id}" x="-30%" y="-30%" width="160%" height="160%">${parts.join('')}</filter>`);
+  return `url(#${id})`;
+}
+
+/* ------------------------------------------------------------------ 文本 */
+
+interface LineSeg {
+  text: string;
+  fontSize: number;
+  fontWeight: number;
+  color: string;
+  italic?: boolean;
+  underline?: boolean;
+}
+
+function segmentsForLine(node: TextNode, lineStart: number, lineEnd: number): LineSeg[] {
+  const base: LineSeg = {
+    text: '',
+    fontSize: node.fontSize,
+    fontWeight: node.fontWeight,
+    color: node.color,
+    italic: node.italic,
+    underline: node.underline,
+  };
+  const runs = node.runs ?? [];
+  if (runs.length === 0) return [{ ...base, text: node.text.slice(lineStart, lineEnd) }];
+
+  const segs: LineSeg[] = [];
+  let cursor = lineStart;
+  while (cursor < lineEnd) {
+    const run = runs.find((r) => cursor >= r.start && cursor < r.end);
+    const boundary = run ? Math.min(lineEnd, run.end) : lineEnd;
+    const text = node.text.slice(cursor, boundary);
+    if (text) {
+      segs.push({
+        ...base,
+        text,
+        fontSize: run?.style.fontSize ?? base.fontSize,
+        fontWeight: run?.style.fontWeight ?? base.fontWeight,
+        color: run?.style.color ?? base.color,
+        italic: run?.style.italic ?? base.italic,
+        underline: run?.style.underline ?? base.underline,
+      });
+    }
+    cursor = boundary;
+  }
+  return segs;
+}
+
+function renderText(node: TextNode, _ctx: RenderCtx): string {
+  const anchor = node.align === 'center' ? 'middle' : node.align === 'right' ? 'end' : 'start';
+  const tx = node.align === 'center' ? node.x + node.width / 2 : node.align === 'right' ? node.x + node.width : node.x;
+  const letterSpacing = node.letterSpacing ? ` letter-spacing="${num(node.letterSpacing)}"` : '';
+
+  // 沿路径
+  if (node.pathId) {
+    const href = `#${node.pathId}`;
+    return `<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
+  }
+
+  const wrap = node.wrap !== false;
+  const lines = wrap ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
+  const lineH = node.fontSize * node.lineHeight;
+  const para = node.paragraphSpacing ?? 0;
+
+  const tspans: string[] = [];
+  let offset = 0;
+  lines.forEach((line, i) => {
+    const segs = segmentsForLine(node, offset, offset + line.length);
+    // 段距按「本行之前已经历的段落数」累加，不能只判断有没有换行（3 段以上会少算）
+    const paragraphOffset = node.text.slice(0, offset).split('\n').length - 1;
+    const y = node.y + node.fontSize * 0.86 + i * lineH + paragraphOffset * para;
+    const inner = segs.length
+      ? segs
+          .map((s) => {
+            const attrs = [
+              `x="${num(tx)}"`,
+              `y="${num(y)}"`,
+              s.fontSize !== node.fontSize ? `font-size="${num(s.fontSize)}"` : '',
+              s.fontWeight !== node.fontWeight ? `font-weight="${s.fontWeight}"` : '',
+              s.color !== node.color ? `fill="${escapeXml(s.color)}"` : '',
+              s.italic ? 'font-style="italic"' : '',
+              s.underline ? 'text-decoration="underline"' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            return `<tspan ${attrs}>${escapeXml(s.text)}</tspan>`;
+          })
+          .join('')
+      : `<tspan x="${num(tx)}" y="${num(y)}"> </tspan>`;
+    tspans.push(inner);
+    offset += line.length;
+    // 跳过换行符
+    if (node.text[offset] === '\n') offset += 1;
+  });
+
+  const fill = node.outlineOnly ? 'none' : escapeXml(node.color);
+  const strokeAttr = node.outlineOnly ? ` stroke="${escapeXml(node.color)}" stroke-width="${num(node.fontSize * 0.05)}"` : '';
+  return `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
+}
+
+/* ------------------------------------------------------------------ 节点 */
+
+function nodeTransform(node: SceneNode): string {
+  if (!node.rotation) return '';
+  const b = nodeBounds(node);
+  return ` transform="rotate(${num(node.rotation)} ${num(b.x + b.width / 2)} ${num(b.y + b.height / 2)})"`;
+}
+
+function nodeCommonAttrs(node: SceneNode, ctx: RenderCtx): string {
+  const parts: string[] = [];
+  if (node.opacity !== undefined && node.opacity !== 1) parts.push(`opacity="${num(node.opacity)}"`);
+  if (node.blendMode && node.blendMode !== 'normal') parts.push(`style="mix-blend-mode:${node.blendMode}"`);
+  const fx = effectsMarkup(node, ctx);
+  if (fx) parts.push(`filter="${fx}"`);
+  parts.push(nodeTransform(node));
+  return parts.filter(Boolean).join(' ');
+}
+
+function strokeAttrs(node: { stroke?: { color: string; width: number; dash?: number[]; cap?: string; join?: string } }): string {
+  if (!node.stroke || node.stroke.width <= 0) return '';
+  const s = node.stroke;
+  return [
+    `stroke="${escapeXml(s.color)}"`,
+    `stroke-width="${num(s.width)}"`,
+    s.dash && s.dash.length ? `stroke-dasharray="${s.dash.map(num).join(' ')}"` : '',
+    s.cap ? `stroke-linecap="${s.cap}"` : '',
+    s.join ? `stroke-linejoin="${s.join}"` : '',
+    'fill-rule="evenodd"',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function renderNode(node: SceneNode, ctx: RenderCtx): string {
+  if (node.visible === false) return '';
+
+  switch (node.type) {
+    case 'rect': {
+      const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
+      return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(Math.max(0, node.width))}" height="${num(Math.max(0, node.height))}" rx="${num(node.cornerRadius ?? 0)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+    }
+    case 'ellipse': {
+      const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
+      return `<ellipse cx="${num(node.x + node.width / 2)}" cy="${num(node.y + node.height / 2)}" rx="${num(Math.abs(node.width) / 2)}" ry="${num(Math.abs(node.height) / 2)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+    }
+    case 'line': {
+      const y1 = node.dir === 'trbl' ? node.y + node.height : node.y;
+      const y2 = node.dir === 'trbl' ? node.y : node.y + node.height;
+      return `<line x1="${num(node.x)}" y1="${num(y1)}" x2="${num(node.x + node.width)}" y2="${num(y2)}" ${strokeAttrs(node)} stroke-linecap="round" ${nodeCommonAttrs(node, ctx)}/>`;
+    }
+    case 'polygon': {
+      const cx = node.x + node.width / 2;
+      const cy = node.y + node.height / 2;
+      const rx = node.width / 2;
+      const ry = node.height / 2;
+      const sides = Math.max(3, node.sides);
+      const inner = node.innerRatio ?? 1;
+      const pts: string[] = [];
+      const total = inner >= 0.999 ? sides : sides * 2;
+      for (let i = 0; i < total; i++) {
+        const isInner = inner < 0.999 && i % 2 === 1;
+        const r = isInner ? inner : 1;
+        const angle = (Math.PI * 2 * i) / total - Math.PI / 2;
+        pts.push(`${num(cx + Math.cos(angle) * rx * r)},${num(cy + Math.sin(angle) * ry * r)}`);
+      }
+      const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
+      return `<polygon points="${pts.join(' ')}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+    }
+    case 'path': {
+      const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
+      // 路径记录在自身坐标系里，通过 translate 落到页面位置。
+      // id 必须输出：沿路径文字用 `href="#<pathId>"` 引用它，缺 id 会导致引用断链。
+      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}${node.opacity !== undefined && node.opacity !== 1 ? ` opacity="${num(node.opacity)}"` : ''}/>`;
+    }
+    case 'bool': {
+      const kids = node.children.map((c) => renderNode(c, ctx)).join('');
+      const first = node.children[0];
+      if (!first) return '';
+      const rest = node.children.slice(1);
+      if (rest.length === 0) return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
+
+      if (node.op === 'union') {
+        return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
+      }
+      if (node.op === 'intersect') {
+        const clipId = nextId(ctx, 'bi');
+        ctx.defs.push(`<clipPath id="${clipId}">${rest.map((c) => renderNode(c, ctx)).join('')}</clipPath>`);
+        return `<g ${nodeCommonAttrs(node, ctx)}><g clip-path="url(#${clipId})">${renderNode(first, ctx)}</g></g>`;
+      }
+      if (node.op === 'subtract') {
+        const maskId = nextId(ctx, 'bs');
+        const holes = rest.map((c) => `<g fill="black" stroke="black">${renderNode(c, ctx)}</g>`).join('');
+        ctx.defs.push(
+          `<mask id="${maskId}" maskUnits="userSpaceOnUse"><rect x="-100000" y="-100000" width="200000" height="200000" fill="white"/>${holes}</mask>`,
+        );
+        return `<g ${nodeCommonAttrs(node, ctx)}><g mask="url(#${maskId})">${renderNode(first, ctx)}</g></g>`;
+      }
+      // exclude：双向差集
+      return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
+    }
+    case 'text':
+      return `<g ${nodeCommonAttrs(node, ctx)}>${renderText(node, ctx)}</g>`;
+    case 'image': {
+      const clipId = nextId(ctx, 'ic');
+      const crop = node.crop;
+      const adj = node.adjustments;
+      const filterStyle = adj
+        ? ` style="filter:${[
+            adj.brightness !== undefined ? `brightness(${num(adj.brightness)})` : '',
+            adj.contrast !== undefined ? `contrast(${num(adj.contrast)})` : '',
+            adj.saturation !== undefined ? `saturate(${num(adj.saturation)})` : '',
+            adj.blur !== undefined ? `blur(${num(adj.blur)})` : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}"`
+        : '';
+      const par = node.fit === 'cover' ? 'xMidYMid slice' : node.fit === 'contain' ? 'xMidYMid meet' : 'none';
+
+      let imageMarkup: string;
+      if (crop) {
+        // 裁剪：把整图按裁剪比例放大并偏移
+        const w = node.width / Math.max(0.01, crop.width);
+        const h = node.height / Math.max(0.01, crop.height);
+        imageMarkup = `<image x="${num(node.x - crop.x * w)}" y="${num(node.y - crop.y * h)}" width="${num(w)}" height="${num(h)}" href="${escapeXml(node.src)}" preserveAspectRatio="${par}"${filterStyle}/>`;
+      } else {
+        imageMarkup = `<image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${escapeXml(node.src)}" preserveAspectRatio="${par}"${filterStyle}/>`;
+      }
+
+      const needsClip = crop || (node.cornerRadius ?? 0) > 0;
+      if (!needsClip) return `<g ${nodeCommonAttrs(node, ctx)}>${imageMarkup}</g>`;
+      ctx.defs.push(
+        `<clipPath id="${clipId}"><rect x="${num(node.x)}" y="${num(node.y)}" width="${num(Math.max(0, node.width))}" height="${num(Math.max(0, node.height))}" rx="${num(node.cornerRadius ?? 0)}"/></clipPath>`,
+      );
+      return `<g ${nodeCommonAttrs(node, ctx)}><g clip-path="url(#${clipId})">${imageMarkup}</g></g>`;
+    }
+    case 'group': {
+      const inner = node.children.map((c) => renderNode(c, ctx)).join('');
+      let clip = '';
+      if (node.clip) {
+        const clipId = nextId(ctx, 'gc');
+        const b = nodeBounds(node);
+        ctx.defs.push(`<clipPath id="${clipId}"><rect x="${num(b.x)}" y="${num(b.y)}" width="${num(b.width)}" height="${num(b.height)}"/></clipPath>`);
+        clip = ` clip-path="url(#${clipId})"`;
+      }
+      return `<g${clip} ${nodeCommonAttrs(node, ctx)}>${inner}</g>`;
+    }
+    default:
+      return '';
+  }
+}
+
+/* ------------------------------------------------------------------ 页面与文档 */
+
+export function pageToSvgInner(
+  page: Page,
+  doc: DesignDocument,
+  mode: 'screen' | 'export' = 'screen',
+  idPrefix = '',
+): { inner: string; defs: string[] } {
+  const ctx: RenderCtx = { doc, defs: [], seq: 0, mode, prefix: idPrefix };
+  const bg = page.background;
+  const bgMarkup =
+    bg.kind === 'none'
+      ? ''
+      : `<rect x="${num(page.x)}" y="${num(page.y)}" width="${num(page.width)}" height="${num(page.height)}" fill="${paintValue(bg, ctx, { width: page.width, height: page.height })}"/>`;
+  const body = page.nodes.map((n) => renderNode(n, ctx)).join('');
+  return { inner: `${bgMarkup}${body}`, defs: ctx.defs };
+}
+
+export interface SvgExportOptions {
+  pageIndex?: number;
+  /** 每 1 个文档单位对应的输出像素数 */
+  scale?: number;
+  withBleed?: boolean;
+  cropMarks?: boolean;
+}
+
+/** 把一个画板导出成独立的 SVG 字符串 */
+export function pageToSvgString(doc: DesignDocument, opts: SvgExportOptions = {}): string {
+  const { pageIndex = 0, scale = 1, withBleed = false, cropMarks = false } = opts;
+  const page = doc.pages[pageIndex] ?? doc.pages[0];
+  const bleed = withBleed ? doc.canvas.bleed : 0;
+  const vbX = page.x - bleed;
+  const vbY = page.y - bleed;
+  const vbW = page.width + bleed * 2;
+  const vbH = page.height + bleed * 2;
+
+  const { inner, defs } = pageToSvgInner(page, doc, 'export', 'x');
+  const marks = cropMarks ? cropMarksMarkup(page, bleed) : '';
+  const pxW = Math.max(1, Math.round(vbW * scale));
+  const pxH = Math.max(1, Math.round(vbH * scale));
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${pxW}" height="${pxH}" viewBox="${num(vbX)} ${num(vbY)} ${num(vbW)} ${num(vbH)}"><defs>${defs.join('')}</defs>${inner}${marks}</svg>`;
+}
+
+function cropMarksMarkup(page: Page, bleed: number): string {
+  const len = Math.max(page.width, page.height) * 0.03;
+  const gap = bleed;
+  const s = `stroke="#000" stroke-width="${num(Math.max(page.width, page.height) * 0.0015)}"`;
+  const marks: string[] = [];
+  const corners: [number, number][] = [
+    [page.x, page.y],
+    [page.x + page.width, page.y],
+    [page.x, page.y + page.height],
+    [page.x + page.width, page.y + page.height],
+  ];
+  for (const [cx, cy] of corners) {
+    const sx = cx === page.x ? -1 : 1;
+    const sy = cy === page.y ? -1 : 1;
+    marks.push(`<line x1="${num(cx + sx * gap)}" y1="${num(cy)}" x2="${num(cx + sx * (gap + len))}" y2="${num(cy)}" ${s}/>`);
+    marks.push(`<line x1="${num(cx)}" y1="${num(cy + sy * gap)}" x2="${num(cx)}" y2="${num(cy + sy * gap + len)}" ${s}/>`);
+  }
+  return `<g>${marks.join('')}</g>`;
+}
+
+/** 导出用：画板尺寸在给定 DPI 下的像素数 */
+export function pagePixelSize(doc: DesignDocument, pageIndex = 0, dpi?: number): { width: number; height: number } {
+  const page = doc.pages[pageIndex] ?? doc.pages[0];
+  const scale = unitToPxAtDpi(doc.canvas.unit, dpi ?? doc.canvas.dpi);
+  return { width: Math.round(page.width * scale), height: Math.round(page.height * scale) };
+}

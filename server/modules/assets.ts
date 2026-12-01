@@ -1,0 +1,314 @@
+/** 素材模块：上传、分类、检索、元信息维护、收藏/最近使用、颜色签名以图搜图 */
+import { Router } from 'express';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ASSET_CATEGORIES, ASSET_LICENSES } from '../../src/shared/api-types.ts';
+import type { AssetRow } from '../db.ts';
+import { UPLOAD_DIR, db, like, nowIso } from '../db.ts';
+import { badRequest, handler, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
+import { assetUrl, toAsset } from '../lib/mappers.ts';
+
+export const assetsRouter = Router();
+
+const MAX_UPLOAD = 25 * 1024 * 1024;
+const DEFAULT_LICENSE = '自有';
+
+const MIME_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+};
+
+function getAssetRow(id: string): AssetRow {
+  const row = db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
+  if (!row) throw notFound('素材');
+  return row;
+}
+
+function isLicense(value: unknown): value is (typeof ASSET_LICENSES)[number] {
+  return typeof value === 'string' && (ASSET_LICENSES as readonly string[]).includes(value);
+}
+
+/** URL 查询串里的开关参数：favorite=1 / recent=1（兼容 true/yes） */
+function qFlag(v: unknown): boolean {
+  const s = qString(v);
+  return s === '1' || s === 'true' || s === 'yes';
+}
+
+/**
+ * Express 已经把查询串解码过一次；这里再容错解码一层，
+ * 保证 license（中文）与 signature（URL-encoded 的 JSON）两种调用姿势都能还原。
+ */
+function decodeParam(v: unknown): string | undefined {
+  if (typeof v !== 'string' || v.trim() === '') return undefined;
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
+
+/**
+ * SVG 可内嵌脚本与外链，直接回显到页面等于开了 XSS 口子。
+ * 首版采用白名单式粗洗：去掉 script / foreignObject / 事件属性 / 外部与 data 引用。
+ * 生产版应换成基于 AST 的清洗（见 docs/02-系统架构设计.md 第 8 节）。
+ */
+export function sanitizeSvg(source: string): string {
+  return source
+    .replace(/<\s*script[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+    .replace(/<\s*script[^>]*\/?>/gi, '')
+    .replace(/<\s*foreignObject[\s\S]*?<\s*\/\s*foreignObject\s*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
+    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
+    .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
+    .replace(/(xlink:)?href\s*=\s*"(?!#)[^"]*"/gi, '')
+    .replace(/(xlink:)?href\s*=\s*'(?!#)[^']*'/gi, '');
+}
+
+/* ------------------------------------------------------- 颜色签名（以图搜图） */
+
+/** 前端 computeAssetSignature 产出的签名：3 段主色 + 宽高比 */
+interface ColorSignature {
+  /** [r1,g1,b1, r2,g2,b2, r3,g3,b3]，每段 0~255 */
+  c: number[];
+  /** 宽 / 高 */
+  ar: number;
+}
+
+function parseSignature(raw: string | null | undefined): ColorSignature | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as { c?: unknown; ar?: unknown } | null;
+    if (!value || typeof value !== 'object') return null;
+    const c = value.c;
+    const ar = value.ar;
+    if (!Array.isArray(c) || c.length !== 9) return null;
+    if (!c.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
+    if (typeof ar !== 'number' || !Number.isFinite(ar) || ar <= 0) return null;
+    return { c: c as number[], ar };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 颜色签名距离（0~1，越小越像）：
+ * - 颜色项：3 段 RGB 分别求欧氏距离，除以理论最大值 √(3×255²) 归一化到 0~1；
+ *   桶 0 通常对应画面占比最大的主色，权重略高，三段权重和为 1；
+ * - 比例项：宽高比按 |ln(arA / arB)| / ln4 衡量，4 倍以内的差异线性映射到 0~1；
+ * - 总分 = 0.8 × 颜色项 + 0.2 × 比例项，score = 1 - 总分。
+ */
+const COLOR_WEIGHTS = [0.5, 0.3, 0.2] as const;
+const MAX_RGB_DISTANCE = Math.sqrt(3 * 255 * 255);
+
+function signatureDistance(a: ColorSignature, b: ColorSignature): number {
+  let color = 0;
+  for (let i = 0; i < 3; i += 1) {
+    const dr = a.c[i * 3] - b.c[i * 3];
+    const dg = a.c[i * 3 + 1] - b.c[i * 3 + 1];
+    const dbv = a.c[i * 3 + 2] - b.c[i * 3 + 2];
+    color += COLOR_WEIGHTS[i] * (Math.sqrt(dr * dr + dg * dg + dbv * dbv) / MAX_RGB_DISTANCE);
+  }
+  const ratioDiff = Math.min(1, Math.abs(Math.log(a.ar / b.ar)) / Math.log(4));
+  return 0.8 * color + 0.2 * ratioDiff;
+}
+
+/* ------------------------------------------------------------------ 路由 */
+
+assetsRouter.get(
+  '/',
+  handler(async (req, res) => {
+    const category = qCategory(req.query.category);
+    const q = qString(req.query.q);
+    const favoriteOnly = qFlag(req.query.favorite);
+    const recentOnly = qFlag(req.query.recent);
+    const license = decodeParam(req.query.license);
+
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (category) {
+      clauses.push('category = ?');
+      params.push(category);
+    }
+    if (q) {
+      clauses.push('(name LIKE ? ESCAPE \'\\\' OR tags LIKE ? ESCAPE \'\\\')');
+      params.push(like(q), like(q));
+    }
+    if (favoriteOnly) clauses.push('favorite = 1');
+    if (license) {
+      clauses.push('license = ?');
+      params.push(license);
+    }
+    const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
+    // 默认：收藏优先，其次按「最近使用 / 创建时间」倒序；
+    // 最近使用：used_at 有值的排前面（used_at IS NULL 升序让 NULL 落在最后），再按创建时间倒序。
+    const orderBy = recentOnly
+      ? 'ORDER BY (used_at IS NULL) ASC, used_at DESC, created_at DESC'
+      : 'ORDER BY favorite DESC, COALESCE(used_at, created_at) DESC';
+    const rows = db.prepare(`SELECT * FROM assets${where} ${orderBy}`).all(...params) as AssetRow[];
+    ok(res, rows.map(toAsset), { total: rows.length });
+  }),
+);
+
+assetsRouter.get(
+  '/categories',
+  handler(async (_req, res) => {
+    const rows = db.prepare('SELECT category, COUNT(*) AS c FROM assets GROUP BY category').all() as {
+      category: string;
+      c: number;
+    }[];
+    const counts = new Map(rows.map((r) => [r.category, Number(r.c)]));
+    const ordered = ASSET_CATEGORIES.map((name) => ({ name, count: counts.get(name) ?? 0 }));
+    const extra = rows.filter((r) => !(ASSET_CATEGORIES as readonly string[]).includes(r.category));
+    ok(res, [...ordered, ...extra.map((r) => ({ name: r.category, count: Number(r.c) }))]);
+  }),
+);
+
+/**
+ * 以图搜图：用颜色签名做近似度排序，返回最相近的 12 个其它素材。
+ * 前端 Asset 类型里没有 score，这里多带一个字段（JSON 多字段不影响前端类型）。
+ */
+assetsRouter.get(
+  '/similar',
+  handler(async (req, res) => {
+    const assetId = qString(req.query.assetId);
+    if (!assetId) throw badRequest('缺少 assetId 参数');
+
+    const target = getAssetRow(assetId);
+    const targetSignature = parseSignature(target.signature);
+    if (!targetSignature) throw badRequest('该素材没有颜色签名');
+
+    const rows = db
+      .prepare('SELECT * FROM assets WHERE signature IS NOT NULL AND id <> ?')
+      .all(assetId) as AssetRow[];
+
+    const scored: { asset: ReturnType<typeof toAsset>; score: number; distance: number }[] = [];
+    for (const row of rows) {
+      const signature = parseSignature(row.signature);
+      if (!signature) continue;
+      const distance = signatureDistance(targetSignature, signature);
+      scored.push({
+        asset: toAsset(row),
+        score: Math.round(Math.max(0, Math.min(1, 1 - distance)) * 1000) / 1000,
+        distance,
+      });
+    }
+    scored.sort((a, b) => a.distance - b.distance);
+    const top = scored.slice(0, 12);
+    ok(
+      res,
+      top.map(({ asset, score }) => ({ ...asset, score })),
+      { total: top.length },
+    );
+  }),
+);
+
+/** 上传：raw body + Content-Type 决定类型，避免额外引入 multipart 解析依赖 */
+assetsRouter.post(
+  '/upload',
+  express.raw({ type: '*/*', limit: MAX_UPLOAD }),
+  handler(async (req, res) => {
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buffer.length === 0) throw badRequest('没有收到文件内容');
+
+    const mime = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    const ext = MIME_EXT[mime];
+    if (!ext) throw badRequest(`不支持的格式：${mime || '(未知)'}。请上传 PNG / JPG / WEBP / GIF / SVG`);
+
+    const rawName = typeof req.query.name === 'string' ? req.query.name : `素材-${Date.now()}`;
+    const name = decodeURIComponent(rawName).replace(/[\\/:*?"<>|]/g, '').slice(0, 120) || '未命名素材';
+    const category = qCategory(req.query.category) ?? '图片';
+    const tags = typeof req.query.tags === 'string' ? optionalTags({ tags: decodeURIComponent(req.query.tags) }) ?? [] : [];
+
+    const license = decodeParam(req.query.license) ?? DEFAULT_LICENSE;
+    if (!isLicense(license)) {
+      throw badRequest(`授权类型不合法，可选：${ASSET_LICENSES.join(' / ')}`);
+    }
+
+    const signatureRaw = decodeParam(req.query.signature);
+    let signature: string | null = null;
+    if (signatureRaw) {
+      const parsed = parseSignature(signatureRaw);
+      if (!parsed) throw badRequest('颜色签名格式不正确');
+      signature = JSON.stringify({ c: parsed.c, ar: parsed.ar });
+    }
+
+    const id = `as_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+    const filename = `${id}.${ext}`;
+    const target = path.join(UPLOAD_DIR, filename);
+
+    const payload = ext === 'svg' ? Buffer.from(sanitizeSvg(buffer.toString('utf8')), 'utf8') : buffer;
+    fs.writeFileSync(target, payload);
+
+    db.prepare(
+      `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+    ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, nowIso(), license, signature);
+
+    res.status(201);
+    ok(res, toAsset(getAssetRow(id)));
+  }),
+);
+
+/** 元信息维护：name / category / tags / license 可改，favorite 走布尔开关 */
+assetsRouter.patch(
+  '/:id',
+  handler(async (req, res) => {
+    const row = getAssetRow(req.params.id);
+    const body = asRecord(req.body);
+
+    let favorite = Number(row.favorite) === 1;
+    if (body.favorite !== undefined) {
+      if (typeof body.favorite !== 'boolean') throw badRequest('字段 favorite 必须是布尔值');
+      favorite = body.favorite;
+    }
+
+    let license = row.license || DEFAULT_LICENSE;
+    if (body.license !== undefined) {
+      if (!isLicense(body.license)) throw badRequest(`授权类型不合法，可选：${ASSET_LICENSES.join(' / ')}`);
+      license = body.license;
+    }
+
+    db.prepare('UPDATE assets SET name = ?, category = ?, tags = ?, favorite = ?, license = ? WHERE id = ?').run(
+      optionalString(body, 'name', 120) ?? row.name,
+      optionalString(body, 'category', 40) ?? row.category,
+      JSON.stringify(optionalTags(body) ?? JSON.parse(row.tags)),
+      favorite ? 1 : 0,
+      license,
+      row.id,
+    );
+    ok(res, toAsset(getAssetRow(row.id)));
+  }),
+);
+
+/** 插入画布时由前端调用：把 used_at 刷成当前时间，供「最近使用」排序 */
+assetsRouter.post(
+  '/:id/use',
+  handler(async (req, res) => {
+    const row = getAssetRow(req.params.id);
+    db.prepare('UPDATE assets SET used_at = ? WHERE id = ?').run(nowIso(), row.id);
+    ok(res, toAsset(getAssetRow(row.id)));
+  }),
+);
+
+assetsRouter.delete(
+  '/:id',
+  handler(async (req, res) => {
+    const row = getAssetRow(req.params.id);
+    const filePath = path.join(UPLOAD_DIR, row.filename);
+    if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+    db.prepare('DELETE FROM assets WHERE id = ?').run(row.id);
+    res.status(204).end();
+  }),
+);
+
+assetsRouter.get(
+  '/:id/download',
+  handler(async (req, res) => {
+    const row = getAssetRow(req.params.id);
+    res.redirect(assetUrl(row.filename));
+  }),
+);

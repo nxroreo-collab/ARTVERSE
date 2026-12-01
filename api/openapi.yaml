@@ -1,0 +1,1779 @@
+openapi: 3.1.0
+info:
+  title: 绘界 ARTVERSE API
+  version: 1.0.0
+  description: |
+    AI 驱动的一体化专业广告设计与生产管理平台 · 开放 API。
+    基线版本 BASELINE-2026.12.01-v1。
+
+    ## 约定
+    - 所有时间为 RFC3339 UTC（`2026-12-20T10:00:00Z`）
+    - 金额为字符串定点数（`"19.90"`）
+    - 尺寸必带单位（mm）
+    - 写操作支持 `Idempotency-Key` 幂等
+    - 超过 3 秒的动作一律异步：返回 `202` + `task_id`，通过 `GET /tasks/{task_id}` 轮询或接收 Webhook
+
+    ## 三种认证主体
+    - 用户：`Authorization: Bearer <JWT>`
+    - 第三方应用：`Authorization: Bearer <API Key>`
+    - 匿名分享：路径中的 `{token}`
+  contact:
+    name: 绘界 ARTVERSE
+    url: https://artverse.cn
+  license:
+    name: Proprietary
+servers:
+  - url: https://api.artverse.cn/api/v1
+    description: 生产
+  - url: https://staging-api.artverse.cn/api/v1
+    description: 预发
+  - url: http://localhost:3000/api/v1
+    description: 本地开发
+
+tags:
+  - name: auth
+    description: 认证
+  - name: designs
+    description: 设计
+  - name: ai
+    description: AI 中枢
+  - name: tasks
+    description: 异步任务
+  - name: templates
+    description: 模板库
+  - name: assets
+    description: 素材库
+  - name: projects
+    description: 项目与交付
+  - name: batch
+    description: 批量设计
+  - name: share
+    description: 分享与批注
+  - name: webhooks
+    description: Webhook 订阅
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 登录
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+                org_id:
+                  type: string
+                  format: uuid
+                  description: 可选，登录后默认进入的组织
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      access_token:
+                        type: string
+                      refresh_token:
+                        type: string
+                      token_type:
+                        type: string
+                        const: Bearer
+                      expires_in:
+                        type: integer
+                        description: access_token 有效期（秒）
+                      user:
+                        $ref: '#/components/schemas/User'
+                      orgs:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/OrgSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: 刷新令牌（refresh_token 轮转）
+      operationId: refreshToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: 新令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      access_token:
+                        type: string
+                      refresh_token:
+                        type: string
+                      expires_in:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 当前用户
+      operationId: getMe
+      responses:
+        '200':
+          description: 用户信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+
+  /designs:
+    get:
+      tags: [designs]
+      summary: 设计列表
+      operationId: listDesigns
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - name: project_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [draft, active, archived]
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 分页列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Design'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+    post:
+      tags: [designs]
+      summary: 创建设计
+      operationId: createDesign
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, canvas]
+              properties:
+                name:
+                  type: string
+                  maxLength: 120
+                canvas:
+                  $ref: '#/components/schemas/CanvasSize'
+                project_id:
+                  type: string
+                  format: uuid
+                template_id:
+                  type: string
+                  format: uuid
+                document:
+                  $ref: '#/components/schemas/DesignDocument'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Design'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /designs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    get:
+      tags: [designs]
+      summary: 设计详情
+      operationId: getDesign
+      parameters:
+        - name: include
+          in: query
+          description: 传 document 才会返回完整文档（体积较大）
+          schema:
+            type: string
+            enum: [document]
+        - name: version
+          in: query
+          description: 版本 ID 或 latest
+          schema:
+            type: string
+            default: latest
+      responses:
+        '200':
+          description: 设计详情
+          headers:
+            ETag:
+              description: document 的 sha256，可用于 If-None-Match 条件请求
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/Design'
+                      - type: object
+                        properties:
+                          document:
+                            $ref: '#/components/schemas/DesignDocument'
+                          permissions:
+                            $ref: '#/components/schemas/Permissions'
+        '304':
+          description: 文档未变更
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [designs]
+      summary: 更新元信息（不含文档内容）
+      operationId: updateDesign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 120
+                project_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+                tags:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Design'
+    delete:
+      tags: [designs]
+      summary: 删除设计（软删）
+      operationId: deleteDesign
+      responses:
+        '204':
+          description: 已删除
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /designs/{id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    get:
+      tags: [designs]
+      summary: 版本列表（不含文档体）
+      operationId: listDesignVersions
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 版本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DesignVersion'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+    post:
+      tags: [designs]
+      summary: 保存新版本（乐观锁）
+      operationId: createDesignVersion
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_version_id, document]
+              properties:
+                base_version_id:
+                  type: string
+                document:
+                  $ref: '#/components/schemas/DesignDocument'
+                message:
+                  type: string
+                  maxLength: 200
+                create_checkpoint:
+                  type: boolean
+                  default: false
+                  description: 为 true 时生成不可删的里程碑快照（最终稿）
+      responses:
+        '201':
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/DesignVersion'
+        '409':
+          description: 版本冲突（base_version_id 已过期）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /designs/{id}/autosave:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    post:
+      tags: [designs]
+      summary: 自动保存（不产生正式版本）
+      operationId: autosaveDesign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_version_id, document, client_seq]
+              properties:
+                base_version_id:
+                  type: string
+                document:
+                  $ref: '#/components/schemas/DesignDocument'
+                client_seq:
+                  type: integer
+                  description: 客户端单调递增序号，用于丢弃乱序请求
+      responses:
+        '200':
+          description: 已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      saved_at:
+                        type: string
+                        format: date-time
+                      snapshot_id:
+                        type: string
+                      client_seq:
+                        type: integer
+
+  /designs/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    post:
+      tags: [designs]
+      summary: 恢复到指定版本（生成新版本，不销毁历史）
+      operationId: restoreDesignVersion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version_id]
+              properties:
+                version_id:
+                  type: string
+      responses:
+        '200':
+          description: 恢复成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/DesignVersion'
+
+  /designs/{id}/duplicate:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    post:
+      tags: [designs]
+      summary: 复制设计
+      operationId: duplicateDesign
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                project_id:
+                  type: string
+                  format: uuid
+                copy_assets:
+                  type: boolean
+                  default: false
+      responses:
+        '201':
+          description: 已复制
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Design'
+
+  /designs/{id}/export:
+    parameters:
+      - $ref: '#/components/parameters/DesignId'
+    post:
+      tags: [designs]
+      summary: 导出（异步）
+      operationId: exportDesign
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format:
+                  type: string
+                  enum: [pdf, png, svg, jpg]
+                page_ids:
+                  type: array
+                  items:
+                    type: string
+                options:
+                  type: object
+                  properties:
+                    with_bleed:
+                      type: boolean
+                      default: true
+                    crop_marks:
+                      type: boolean
+                      default: true
+                    outline_text:
+                      type: boolean
+                      default: false
+                      description: 文字转曲（字体无嵌入授权时必须为 true）
+                    color_space:
+                      type: string
+                      enum: [rgb, cmyk]
+                      default: rgb
+                    dpi:
+                      type: integer
+                      default: 300
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/TaskAccepted'
+        '422':
+          description: 印前检查不通过
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /tasks/{task_id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [tasks]
+      summary: 查询任务状态（所有异步动作统一入口）
+      operationId: getTask
+      responses:
+        '200':
+          description: 任务状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Task'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tasks/{task_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [tasks]
+      summary: 取消任务
+      operationId: cancelTask
+      responses:
+        '200':
+          description: 已请求取消
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Task'
+
+  /ai/designs:generate:
+    post:
+      tags: [ai]
+      summary: 文生设计（异步）
+      description: |
+        自然语言 → DesignBrief → DesignSpec → 布局编译器 → 可编辑 DesignDocument。
+        **图像模型只补素材位，不生成整张海报**，因此结果在编辑器内完全可改。
+      operationId: aiGenerateDesign
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt, canvas]
+              properties:
+                prompt:
+                  type: string
+                  maxLength: 2000
+                canvas:
+                  $ref: '#/components/schemas/CanvasSize'
+                project_id:
+                  type: string
+                  format: uuid
+                template_id:
+                  type: string
+                  format: uuid
+                  description: 指定时走模板骨架路径，质量最高
+                brand_id:
+                  type: string
+                  format: uuid
+                options:
+                  type: object
+                  properties:
+                    generate_images:
+                      type: boolean
+                      default: true
+                      description: 为 false 时跳过生图，只做版式与文案（省点数）
+                    language:
+                      type: string
+                      enum: [zh-CN, en, zh-TW]
+                      default: zh-CN
+                    max_nodes:
+                      type: integer
+                      default: 40
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/TaskAccepted'
+        '403':
+          $ref: '#/components/responses/QuotaExceeded'
+
+  /ai/designs:modify:
+    post:
+      tags: [ai]
+      summary: 自然语言修改设计
+      description: |
+        `mode: patch`（默认）返回 RFC 6902 JSON Patch，不落库；
+        用户确认后再调 `POST /designs/{id}/versions` 提交。
+        服务端保证返回的补丁已在临时文档上验证可应用。
+      operationId: aiModifyDesign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [design_id, base_version_id, instruction]
+              properties:
+                design_id:
+                  type: string
+                base_version_id:
+                  type: string
+                instruction:
+                  type: string
+                  maxLength: 1000
+                selection:
+                  type: array
+                  description: 选中的节点 ID，可缩小修改范围
+                  items:
+                    type: string
+                mode:
+                  type: string
+                  enum: [patch, regenerate]
+                  default: patch
+                preview:
+                  type: boolean
+                  default: true
+      responses:
+        '200':
+          description: 修改方案
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      mode:
+                        type: string
+                      patch:
+                        type: array
+                        description: RFC 6902 JSON Patch
+                        items:
+                          type: object
+                      preview_url:
+                        type: string
+                        nullable: true
+                      explanation:
+                        type: string
+                      validation:
+                        type: object
+                        properties:
+                          valid:
+                            type: boolean
+                          warnings:
+                            type: array
+                            items:
+                              type: string
+
+  /ai/copywriting:
+    post:
+      tags: [ai]
+      summary: 文案生成
+      operationId: aiCopywriting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key_message]
+              properties:
+                category:
+                  type: string
+                industry:
+                  type: string
+                key_message:
+                  type: string
+                audience:
+                  type: string
+                tone:
+                  type: string
+                count:
+                  type: integer
+                  default: 5
+                  maximum: 20
+                max_chars:
+                  type: object
+                  additionalProperties:
+                    type: integer
+      responses:
+        '200':
+          description: 文案候选
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            role:
+                              type: string
+                            text:
+                              type: string
+                            chars:
+                              type: integer
+
+  /ai/images:
+    post:
+      tags: [ai]
+      summary: 图像生成（异步）
+      operationId: aiGenerateImage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt:
+                  type: string
+                  maxLength: 2000
+                size:
+                  type: object
+                  properties:
+                    width:
+                      type: integer
+                    height:
+                      type: integer
+                style:
+                  type: string
+                seed:
+                  type: integer
+                count:
+                  type: integer
+                  default: 1
+                  maximum: 4
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/TaskAccepted'
+
+  /ai/matting:
+    post:
+      tags: [ai]
+      summary: 抠图（异步）
+      operationId: aiMatting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file_id]
+              properties:
+                file_id:
+                  type: string
+                output_format:
+                  type: string
+                  enum: [png, webp]
+                  default: png
+                feather:
+                  type: integer
+                  default: 0
+                refine:
+                  type: boolean
+                  default: true
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/TaskAccepted'
+
+  /templates:
+    get:
+      tags: [templates]
+      summary: 模板列表 / 搜索
+      operationId: listTemplates
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Sort'
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: industry
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 模板列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Template'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+
+  /templates/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [templates]
+      summary: 模板详情（含变量声明）
+      operationId: getTemplate
+      responses:
+        '200':
+          description: 模板详情
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Template'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /templates/{id}/use:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [templates]
+      summary: 套用模板创建设计
+      operationId: useTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                project_id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                variables:
+                  type: object
+                  additionalProperties: true
+                  description: 变量 key → 值。必填变量缺失返回 400
+      responses:
+        '201':
+          description: 已创建设计
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      design_id:
+                        type: string
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /assets/search:
+    get:
+      tags: [assets]
+      summary: 素材搜索
+      operationId: searchAssets
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: mode
+          in: query
+          description: keyword=全文 / semantic=语义向量 / similar=以图搜图 / color=按色
+          schema:
+            type: string
+            enum: [keyword, semantic, similar, color]
+            default: keyword
+        - name: seed_asset_id
+          in: query
+          description: mode=similar 时必填
+          schema:
+            type: string
+        - name: colors
+          in: query
+          description: 十六进制色值，逗号分隔
+          schema:
+            type: string
+        - name: type
+          in: query
+          schema:
+            type: string
+            enum: [image, vector, icon, background, element, ai]
+        - name: license
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 搜索结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Asset'
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+
+  /projects/{id}/deliverables:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [projects]
+      summary: 项目交付物列表
+      operationId: listDeliverables
+      responses:
+        '200':
+          description: 交付物
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        design_id:
+                          type: string
+                        version_no:
+                          type: integer
+                        file_id:
+                          type: string
+                          nullable: true
+                        status:
+                          type: string
+                          enum: [pending, approved, rejected, delivered]
+                        approved_at:
+                          type: string
+                          format: date-time
+                          nullable: true
+
+  /batch/datasets:
+    post:
+      tags: [batch]
+      summary: 上传批量数据（Excel/CSV）
+      operationId: uploadBatchDataset
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 解析成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      columns:
+                        type: array
+                        items:
+                          type: string
+                      row_count:
+                        type: integer
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /batch/jobs:
+    post:
+      tags: [batch]
+      summary: 创建批量设计任务
+      operationId: createBatchJob
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_id, dataset_id, mapping]
+              properties:
+                template_id:
+                  type: string
+                dataset_id:
+                  type: string
+                mapping:
+                  type: object
+                  description: 模板变量 key → 数据列名
+                  additionalProperties:
+                    type: string
+                output:
+                  type: object
+                  properties:
+                    format:
+                      type: string
+                      enum: [pdf, png, jpg]
+                    dpi:
+                      type: integer
+                      default: 300
+                options:
+                  type: object
+                  properties:
+                    stop_on_error:
+                      type: boolean
+                      default: false
+                    max_concurrency:
+                      type: integer
+                      default: 4
+                      maximum: 8
+      responses:
+        '202':
+          description: 已受理
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/TaskAccepted'
+
+  /batch/jobs/{id}/items:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [batch]
+      summary: 批量任务逐行结果
+      operationId: listBatchItems
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, running, succeeded, failed]
+      responses:
+        '200':
+          description: 逐行结果（行级失败隔离，不中断整批）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        row_no:
+                          type: integer
+                        values:
+                          type: object
+                          additionalProperties: true
+                        status:
+                          type: string
+                        error:
+                          type: object
+                          nullable: true
+                          properties:
+                            code:
+                              type: string
+                            message:
+                              type: string
+                  meta:
+                    $ref: '#/components/schemas/Meta'
+
+  /share-links:
+    post:
+      tags: [share]
+      summary: 创建分享链接
+      operationId: createShareLink
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_type, resource_id]
+              properties:
+                resource_type:
+                  type: string
+                  enum: [design_version, project]
+                resource_id:
+                  type: string
+                permissions:
+                  type: array
+                  items:
+                    type: string
+                    enum: [view, comment]
+                  default: [view]
+                expires_in_hours:
+                  type: integer
+                  default: 168
+                  maximum: 8760
+                watermark:
+                  type: boolean
+                  default: false
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      url:
+                        type: string
+                      expires_at:
+                        type: string
+                        format: date-time
+
+  /share-links/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [share]
+      summary: 匿名查看分享内容
+      description: 越权与不存在统一返回 404，避免枚举。
+      operationId: getShareLink
+      security: []
+      responses:
+        '200':
+          description: 分享内容（只读）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      permissions:
+                        type: array
+                        items:
+                          type: string
+                      design:
+                        $ref: '#/components/schemas/Design'
+                      render_url:
+                        type: string
+                        description: 服务端渲染好的预览图
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /webhooks:
+    get:
+      tags: [webhooks]
+      summary: Webhook 订阅列表
+      operationId: listWebhooks
+      responses:
+        '200':
+          description: 订阅列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Webhook'
+    post:
+      tags: [webhooks]
+      summary: 创建 Webhook 订阅
+      operationId: createWebhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, events]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                events:
+                  type: array
+                  items:
+                    type: string
+                    enum:
+                      - task.succeeded
+                      - task.failed
+                      - design.version.created
+                      - review.approved
+                      - review.rejected
+                      - batch.completed
+                      - export.ready
+                active:
+                  type: boolean
+                  default: true
+      responses:
+        '201':
+          description: 已创建，返回签名密钥（仅此一次）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/Webhook'
+                      - type: object
+                        properties:
+                          secret:
+                            type: string
+                            description: 用于 HMAC-SHA256 校验，仅创建时返回
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 用户 JWT 或 API Key（ak_live_xxx）
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Sort:
+      name: sort
+      in: query
+      description: 逗号分隔，`-` 前缀为降序，如 `-created_at,name`
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: 幂等键（UUID）。相同键 24 小时内返回首次结果
+      schema:
+        type: string
+    DesignId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    TaskId:
+      name: task_id
+      in: path
+      required: true
+      schema:
+        type: string
+
+  responses:
+    NotFound:
+      description: 资源不存在或无权访问
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 未认证或凭据失效
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationFailed:
+      description: 参数校验失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    QuotaExceeded:
+      description: 配额耗尽
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: 机器消费的稳定错误码
+              examples:
+                - VALIDATION_FAILED
+                - VERSION_CONFLICT
+                - QUOTA_EXCEEDED
+            message:
+              type: string
+              description: 人类可读，可本地化
+            details:
+              type: object
+              additionalProperties: true
+            request_id:
+              type: string
+            trace_id:
+              type: string
+
+    Meta:
+      type: object
+      properties:
+        pagination:
+          type: object
+          properties:
+            page:
+              type: integer
+            page_size:
+              type: integer
+            total:
+              type: integer
+            total_pages:
+              type: integer
+        next_cursor:
+          type: string
+          nullable: true
+
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        avatar_url:
+          type: string
+          nullable: true
+        default_org_id:
+          type: string
+          nullable: true
+
+    OrgSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum: [owner, admin, designer, reviewer, viewer]
+
+    Permissions:
+      type: object
+      properties:
+        can_edit:
+          type: boolean
+        can_export:
+          type: boolean
+        can_share:
+          type: boolean
+
+    CanvasSize:
+      type: object
+      required: [width, height, unit]
+      properties:
+        width:
+          type: number
+        height:
+          type: number
+        unit:
+          type: string
+          enum: [mm, cm, in, pt, px]
+        dpi:
+          type: integer
+          default: 300
+
+    Design:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [draft, active, archived]
+        project_id:
+          type: string
+          nullable: true
+        current_version_id:
+          type: string
+          nullable: true
+        canvas:
+          $ref: '#/components/schemas/CanvasSize'
+        thumbnail_url:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    DesignVersion:
+      type: object
+      properties:
+        id:
+          type: string
+        design_id:
+          type: string
+        version_no:
+          type: integer
+        parent_version_id:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        is_checkpoint:
+          type: boolean
+        created_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        size_bytes:
+          type: integer
+
+    DesignDocument:
+      type: object
+      description: |
+        完整 scene graph，详见 docs/04-设计文档与Schema契约.md。
+        此处仅约束顶层结构，内部节点结构由 packages/design-schema 的 Zod 定义校验。
+      required: [schema, schemaVersion, canvas, pages]
+      properties:
+        schema:
+          type: string
+          const: artverse.design
+        schemaVersion:
+          type: integer
+          const: 1
+        canvas:
+          type: object
+          description: 画布设置（unit/colorSpace/dpi/bleed/safeArea/cropMarks）
+          additionalProperties: true
+        pages:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        styles:
+          type: object
+          description: 设计 token（colors / textStyles / effects）
+          additionalProperties: true
+        assets:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        metadata:
+          type: object
+          additionalProperties: true
+      additionalProperties: false
+
+    TaskAccepted:
+      type: object
+      properties:
+        task_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed, canceled]
+        poll_url:
+          type: string
+        estimated_seconds:
+          type: integer
+
+    Task:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          examples:
+            - export.pdf
+            - ai.design.generate
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed, canceled]
+        progress:
+          type: number
+          minimum: 0
+          maximum: 1
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              status:
+                type: string
+              ms:
+                type: integer
+                nullable: true
+        result:
+          type: object
+          nullable: true
+          additionalProperties: true
+        warnings:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+              message:
+                type: string
+              element_id:
+                type: string
+                nullable: true
+        error:
+          type: object
+          nullable: true
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Template:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+        tags:
+          type: array
+          items:
+            type: string
+        cover_url:
+          type: string
+        canvas:
+          $ref: '#/components/schemas/CanvasSize'
+        is_premium:
+          type: boolean
+        usage_count:
+          type: integer
+        variables:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              label:
+                type: string
+              type:
+                type: string
+                enum: [text, image, color, number, date]
+              required:
+                type: boolean
+              constraints:
+                type: object
+                additionalProperties: true
+              default:
+                type: string
+                nullable: true
+
+    Asset:
+      type: object
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [image, vector, icon, background, element, ai]
+        thumb_url:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        dominant_colors:
+          type: array
+          items:
+            type: string
+        score:
+          type: number
+          description: 相关性得分，仅搜索接口返回
+        license:
+          type: object
+          properties:
+            type:
+              type: string
+            commercial_use:
+              type: boolean
+
+    Webhook:
+      type: object
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_delivery:
+          type: object
+          nullable: true
+          properties:
+            status:
+              type: string
+            at:
+              type: string
+              format: date-time

@@ -1,0 +1,7 @@
+#!/bin/sh
+# 提交前闸门：类型检查 + 单元 + 接口（约 6 秒）
+#
+# 只改文档的提交会自动跳过；确实要绕过用 `git commit --no-verify`。
+# 安装：npm run hooks:install
+
+node scripts/test-gate.mjs fast --hook
