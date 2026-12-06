@@ -9,10 +9,20 @@ export type OrderRow = {
   key: string;
   cn: string;
   en: string;
-  size: keyof typeof sizes;
+  size: string;
   arrow: string;
   quantity: number;
+  /** 可选扩展字段：自动绑定自定义母版中的 {{任意字段名}} */
+  extras?: Record<string, string>;
 };
+export interface OrderMasterInfo {
+  sizeKey: string;
+  pageId: string;
+  name: string;
+  width: number;
+  height: number;
+  variables: string[];
+}
 interface Binding {
   row: OrderRow;
   baseline: Page;
@@ -24,6 +34,20 @@ interface OrderState {
 }
 export function orderState(doc: DesignDocument): OrderState | undefined {
   return doc.metadata.doorOrder as OrderState | undefined;
+}
+export interface DeliveryItem {
+  key: string;
+  quantity: number;
+  page: Page;
+}
+export function deliveryItems(doc: DesignDocument): DeliveryItem[] {
+  const order = orderState(doc);
+  if (!order) return doc.pages.map((page) => ({ key: page.id, quantity: 1, page }));
+  return order.items.map(({ row, baseline }) => {
+    const page = doc.pages.find((p) => p.id === baseline.id);
+    if (!page) throw Error(row.key + '：缺少绑定画板，请重新应用清单');
+    return { key: row.key, quantity: row.quantity, page };
+  });
 }
 export const sample = Papa.unparse([
   Array.from(columns),
@@ -41,9 +65,11 @@ export function parseTable(csv: string) {
   if (parsed.errors.length) throw Error(parsed.errors[0].message);
   return parsed.data;
 }
-export function readRows(table: string[][], mapping: number[]): OrderRow[] {
+export function readRows(table: string[][], mapping: number[], allowedSizes?: string[]): OrderRow[] {
   if (!table[1]) throw Error('请提供表头及至少一条记录');
   if (mapping.slice(0, 4).some((i) => i < 0)) throw Error('请映射编号、中文、英文和规格列');
+  const header = table[0] ?? [];
+  const validSizes = new Set(allowedSizes && allowedSizes.length ? allowedSizes : Object.keys(sizes));
   const keys = new Set<string>();
   return table.slice(1).map((cells, i) => {
     const [key, cn, en, size, arrow, qty] = mapping.map((index) => cells[index]?.trim() || '');
@@ -53,12 +79,71 @@ export function readRows(table: string[][], mapping: number[]): OrderRow[] {
     if (!key || !cn || !en) fail('缺少编号或名称');
     if (keys.has(key)) fail('重复编号');
     keys.add(key);
-    if (!Object.hasOwn(sizes, size)) fail('规格应为 S、M 或 L');
+    if (!validSizes.has(size)) fail('规格应为 ' + Array.from(validSizes).join('、'));
     if (!['', '左', '右', '上', '下', '←', '→', '↑', '↓'].includes(arrow)) fail('无法识别方向');
     const quantity = Number(qty || 1);
     if (!Number.isSafeInteger(quantity) || quantity < 1) fail('数量必须为正整数');
-    return { key, cn, en, size: size as keyof typeof sizes, arrow, quantity };
+    const extras: Record<string, string> = {};
+    header.forEach((colName, idx) => {
+      const k = colName.trim();
+      if (k) extras[k] = cells[idx]?.trim() || '';
+    });
+    return { key, cn, en, size, arrow, quantity, extras };
   });
+}
+
+/** 扫描文档内所有母版画板（内置 S/M/L 及用户自定义「母版 XXX」），提取规格键与 {{变量}} 列表 */
+export function extractOrderMasters(doc: DesignDocument): OrderMasterInfo[] {
+  const out: OrderMasterInfo[] = [];
+  for (const p of doc.pages) {
+    let sizeKey: string | null = null;
+    if (p.id.startsWith('door-master-')) sizeKey = p.id.slice('door-master-'.length);
+    else if (p.name.startsWith('母版 ')) sizeKey = p.name.slice('母版 '.length).trim();
+    if (!sizeKey) continue;
+    const vars = new Set<string>();
+    const visit = (nodes: SceneNode[]) => {
+      for (const n of nodes) {
+        if (n.type === 'text') {
+          for (const m of n.text.matchAll(/\{\{([^{}]+)\}\}/g)) {
+            const v = m[1].trim();
+            if (v) vars.add(v);
+          }
+        }
+        if ('children' in n && Array.isArray(n.children)) visit(n.children);
+      }
+    };
+    visit(p.nodes);
+    out.push({
+      sizeKey,
+      pageId: p.id,
+      name: p.name,
+      width: p.width,
+      height: p.height,
+      variables: Array.from(vars),
+    });
+  }
+  return out;
+}
+
+/** 对溢出的文本框执行二分字号收缩拟合（不改宽高，避免文字被裁切） */
+export function fitOverflowText(node: TextNode, minFontSize = 3): TextNode {
+  const isOverflow = (n: TextNode) =>
+    measureTextBlock(n).overflow > 0.01 || (n.wrap === false && textTooWide(n));
+  if (!isOverflow(node)) return node;
+  let lo = Math.min(minFontSize, node.fontSize);
+  let hi = node.fontSize;
+  let best = lo;
+  for (let i = 0; i < 12; i++) {
+    const mid = Math.round(((lo + hi) / 2) * 100) / 100;
+    const probe: TextNode = { ...node, fontSize: mid };
+    if (isOverflow(probe)) {
+      hi = mid;
+    } else {
+      best = mid;
+      lo = mid;
+    }
+  }
+  return { ...node, fontSize: Math.max(minFontSize, Math.round(best * 100) / 100) };
 }
 const masterId = (size: string) => 'door-master-' + size;
 function makeMaster(size: keyof typeof sizes, index: number): Page {
@@ -168,23 +253,32 @@ function mergeNodes(old: SceneNode[], current: SceneNode[], next: SceneNode[]): 
   for (const node of next) if (!old.some((n) => n.id === node.id)) result.push(node);
   return result;
 }
-function instance(master: Page, row: OrderRow, x: number, y: number, logo?: string): Page {
+function instance(master: Page, row: OrderRow, x: number, y: number, logo?: string, autoFitText = false): Page {
   const id = 'plate-' + encodeURIComponent(row.key);
   const fields: Record<string, string> = {
+    ...(row.extras ?? {}),
     编号: row.key,
     中文: row.cn,
     英文: row.en,
+    规格: row.size,
+    数量: String(row.quantity),
     方向: ({ 左: '←', 右: '→', 上: '↑', 下: '↓' } as Record<string, string>)[row.arrow] ?? row.arrow,
   };
   const childId = (key: string) => id + '-' + key.replace(/^[SML]-/, '');
   function bind(n: SceneNode): SceneNode {
     let node = { ...n, id: childId(n.id) };
-    if (node.type === 'text')
+    if (node.type === 'text') {
+      const replaced = node.text.replace(/\{\{([^{}]+)\}\}/g, (raw, k: string) => {
+        const trimmed = k.trim();
+        return Object.hasOwn(fields, trimmed) ? fields[trimmed] : raw;
+      });
       node = {
         ...node,
-        text: node.text.replace(/\{\{(编号|中文|英文|方向)\}\}/g, (_, k: string) => fields[k]),
+        text: replaced,
         pathId: node.pathId && childId(node.pathId),
       };
+      if (autoFitText) node = fitOverflowText(node);
+    }
     if ('children' in node) node = { ...node, children: node.children.map(bind) };
     return node;
   }
@@ -204,7 +298,12 @@ function instance(master: Page, row: OrderRow, x: number, y: number, logo?: stri
     });
   return { ...master, id, name: row.key + ' ' + row.cn, x, y, nodes };
 }
-export function previewOrder(doc: DesignDocument, rows: OrderRow[], logo?: string) {
+export function previewOrder(
+  doc: DesignDocument,
+  rows: OrderRow[],
+  logo?: string,
+  opts: { autoFitText?: boolean } = {},
+) {
   const state = orderState(doc);
   if (!state) throw Error('请从批量设计新建门牌订单');
   const pages = [...doc.pages],
@@ -212,11 +311,14 @@ export function previewOrder(doc: DesignDocument, rows: OrderRow[], logo?: strin
     changes: string[] = [],
     warnings: string[] = [];
   const byKey = new Map(items.map((item, i) => [item.row.key, i]));
+  const masters = extractOrderMasters(doc);
+  const masterPageMap = new Map(masters.map((m) => [m.sizeKey, m.pageId]));
   // Missing rows are retained; a partial update must never erase other plates.
   const updates = new Map(rows.map((row) => [row.key, row]));
   for (const old of items) if (!updates.has(old.row.key)) updates.set(old.row.key, old.row);
   for (const row of updates.values()) {
-    const master = pages.find((p) => p.id === masterId(row.size));
+    const targetMasterId = masterPageMap.get(row.size) ?? masterId(row.size);
+    const master = pages.find((p) => p.id === targetMasterId);
     if (!master) throw Error('缺少母版 ' + row.size);
     const i = byKey.get(row.key),
       old = i === undefined ? undefined : items[i];
@@ -229,6 +331,7 @@ export function previewOrder(doc: DesignDocument, rows: OrderRow[], logo?: strin
       live?.x ?? (slot % 10) * 440,
       live?.y ?? 220 + Math.floor(slot / 10) * 200,
       logo,
+      Boolean(opts.autoFitText),
     );
     const changed = !old || !live || !same(old.row, row) || !same(old.baseline, next);
     let page = next;

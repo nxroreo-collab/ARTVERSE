@@ -1,31 +1,18 @@
 import Papa from 'papaparse';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { inlineDocumentImages } from '../export/svg-file.ts';
-import { buildVectorPdfFromSvg } from '../export/vector-pdf.ts';
 import { createZip, type ZipEntryInput } from '../export/zip.ts';
 import { pageToSvgString, measureTextBlock, textWidth } from '../render/svg.ts';
 import type { DesignDocument, Page, SceneNode } from '../shared/design-schema.ts';
 import { checkCuts } from './geometry.ts';
-import { orderState } from './order.ts';
+import { deliveryItems, type DeliveryItem } from './order.ts';
+
+export { deliveryItems, type DeliveryItem };
 
 const encoder = new TextEncoder();
-export interface DeliveryItem {
-  key: string;
-  quantity: number;
-  page: Page;
-}
 export interface Delivered {
   entries: ZipEntryInput[];
   manifest: (string | number)[];
-}
-export function deliveryItems(doc: DesignDocument): DeliveryItem[] {
-  const order = orderState(doc);
-  if (!order) return doc.pages.map((page) => ({ key: page.id, quantity: 1, page }));
-  return order.items.map(({ row, baseline }) => {
-    const page = doc.pages.find((p) => p.id === baseline.id);
-    if (!page) throw Error(row.key + '：缺少绑定画板，请重新应用清单');
-    return { key: row.key, quantity: row.quantity, page };
-  });
 }
 function splitNodes(nodes: SceneNode[], cuts: SceneNode[]): SceneNode[] {
   const art: SceneNode[] = [];
@@ -80,6 +67,7 @@ function physicalSvg(doc: DesignDocument, bleed: number) {
   );
 }
 async function vectorPdf(source: string, page: Page, bleed: number) {
+  const { buildVectorPdfFromSvg } = await import('../export/vector-pdf.ts');
   const { bytes } = await buildVectorPdfFromSvg({
     svgString: source,
     mmWidth: page.width + bleed * 2,
@@ -149,7 +137,7 @@ export async function produce(doc: DesignDocument, item: DeliveryItem, index: nu
   }));
   return { entries, manifest: [item.key, page.name, page.width, page.height, bleed, item.quantity, stem, ...fingerprints] };
 }
-export function deliveryZip(results: Delivered[], revision: number) {
+export function deliveryZip(results: Delivered[], revision: number, extraEntries: ZipEntryInput[] = []) {
   const manifest = Papa.unparse(
     [
       ['编号', '画板', '宽mm', '高mm', '出血mm', '数量', '文件名', '生产PDF_SHA256', '校稿SVG_SHA256', '刀线SVG_SHA256', '订单修订'],
@@ -159,6 +147,7 @@ export function deliveryZip(results: Delivered[], revision: number) {
   );
   return createZip([
     ...results.flatMap((r) => r.entries),
+    ...extraEntries,
     { name: '生产清单.csv', data: encoder.encode('\uFEFF' + manifest) },
   ]);
 }
