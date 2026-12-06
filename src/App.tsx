@@ -5,19 +5,20 @@ import { Icon, Loading } from './components/ui.tsx';
 import { applyTheme, applyUiPrefs, loadPrefs, savePrefs } from './lib/prefs.ts';
 import type { ThemeMode } from './lib/prefs.ts';
 import { Dashboard } from './pages/Dashboard.tsx';
+import { Projects } from './pages/Projects.tsx';
+import { ProjectDetail } from './pages/ProjectDetail.tsx';
+import { Templates } from './pages/Templates.tsx';
+import { Assets } from './pages/Assets.tsx';
+import { Settings } from './pages/Settings.tsx';
+import { ShareView } from './pages/ShareView.tsx';
+import { ReviewPage } from './pages/ReviewPage.tsx';
 import { ComingSoon, NotFound } from './pages/ComingSoon.tsx';
 
-const Projects = lazy(() => import('./pages/Projects.tsx').then((m) => ({ default: m.Projects })));
-const ProjectDetail = lazy(() => import('./pages/ProjectDetail.tsx').then((m) => ({ default: m.ProjectDetail })));
-const Templates = lazy(() => import('./pages/Templates.tsx').then((m) => ({ default: m.Templates })));
-const Assets = lazy(() => import('./pages/Assets.tsx').then((m) => ({ default: m.Assets })));
+// 仅对重型编辑器与生态工坊按需懒加载，保证常规导航零闪烁且首屏隔离 1MB+ 编辑器/几何/PDF 依赖
 const BatchPage = lazy(() => import('./pages/BatchPage.tsx').then((m) => ({ default: m.BatchPage })));
 const AiStudio = lazy(() => import('./pages/AiStudio.tsx').then((m) => ({ default: m.AiStudio })));
 const BrandCenter = lazy(() => import('./pages/BrandCenter.tsx').then((m) => ({ default: m.BrandCenter })));
 const OpenApiPage = lazy(() => import('./pages/OpenApiPage.tsx').then((m) => ({ default: m.OpenApiPage })));
-const Settings = lazy(() => import('./pages/Settings.tsx').then((m) => ({ default: m.Settings })));
-const ShareView = lazy(() => import('./pages/ShareView.tsx').then((m) => ({ default: m.ShareView })));
-const ReviewPage = lazy(() => import('./pages/ReviewPage.tsx').then((m) => ({ default: m.ReviewPage })));
 const EditorPage = lazy(() => import('./editor/EditorPage.tsx').then((m) => ({ default: m.EditorPage })));
 
 const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: string; soon?: boolean }[] }[] = [
