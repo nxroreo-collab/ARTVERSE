@@ -1,7 +1,7 @@
 /**
  * 通用真矢量 PDF 导出器（基于 jsPDF + svg2pdf.js）：
  * - 保留矢量路径与物理页面尺寸（mm/pt），并写入标准 TrimBox / BleedBox
- * - 适合印刷厂、标识标牌、可无限缩放的矢量稿件交付
+ * - 供通用导出管线（exporter.ts）与生产交付管线（production/delivery.ts）共用
  */
 import { jsPDF } from 'jspdf';
 import { svg2pdf } from 'svg2pdf.js';
@@ -11,6 +11,8 @@ export interface VectorPdfOptions {
   mmWidth: number;
   mmHeight: number;
   bleedMm?: number;
+  /** true 时超过 PDF 1.4 的 200 英寸上限直接抛错（用于严格生产交付） */
+  strictSizeLimit?: boolean;
 }
 
 export async function buildVectorPdfFromSvg(opts: VectorPdfOptions): Promise<{ bytes: Uint8Array; warnings: string[] }> {
@@ -20,6 +22,9 @@ export async function buildVectorPdfFromSvg(opts: VectorPdfOptions): Promise<{ b
   const bleed = Math.max(0, opts.bleedMm ?? 0);
 
   if ((Math.max(w, h) * 72) / 25.4 > 14400) {
+    if (opts.strictSizeLimit) {
+      throw new Error('超过 PDF 单页输出尺寸');
+    }
     warnings.push('页面物理尺寸超过 PDF 1.4 200 英寸上限，已按比例限制边界。');
   }
 
@@ -50,6 +55,8 @@ export async function buildVectorPdfFromSvg(opts: VectorPdfOptions): Promise<{ b
   if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') {
     throw new Error('SVG 解析失败，无法生成矢量 PDF');
   }
+  svgEl.setAttribute('width', String(w));
+  svgEl.setAttribute('height', String(h));
 
   await svg2pdf(svgEl, pdf, { x: 0, y: 0, width: w, height: h });
   const ab = pdf.output('arraybuffer');

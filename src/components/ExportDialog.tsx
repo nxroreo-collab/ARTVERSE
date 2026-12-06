@@ -330,8 +330,8 @@ export function ExportDialog(props: {
       setVectorPdf(false);
     }
     if (format !== 'dxf') setDxfCutOnly(false);
-    // 文字转曲只对 PDF / SVG 有效，切到其它格式时关掉开关
-    if (format !== 'pdf' && format !== 'svg') setOutlineEnabled(false);
+    // 文字转曲对 PDF / SVG / DXF 有效，切到纯位图格式时关掉开关
+    if (format !== 'pdf' && format !== 'svg' && format !== 'dxf') setOutlineEnabled(false);
   };
 
   const applyDpiText = (raw: string): void => {
@@ -457,6 +457,7 @@ export function ExportDialog(props: {
             colorSpace: runColorSpace,
             vectorPdf: options.format === 'pdf' && vectorPdf,
             dxfCutOnly: options.format === 'dxf' && dxfCutOnly,
+            autoOutlineText: options.format === 'dxf' || (options.format === 'pdf' && vectorPdf),
           }),
       })),
     );
@@ -606,7 +607,7 @@ export function ExportDialog(props: {
                   checked={vectorPdf}
                   onChange={setVectorPdf}
                   label="启用真矢量 PDF 输出"
-                  hint="保留可无限缩放的矢量路径与 TrimBox/BleedBox；搭配「文字转曲」即可直接发印刷厂。"
+                  hint="保留可无限缩放的矢量路径与 TrimBox/BleedBox；导出时会自动在副本上将文字转曲防中文乱码（原稿文字保持可编辑）。"
                 />
                 {!vectorPdf && (
                   <>
@@ -638,7 +639,7 @@ export function ExportDialog(props: {
                   checked={dxfCutOnly}
                   onChange={setDxfCutOnly}
                   label="仅导出刀版 / 专色轮廓层"
-                  hint="只输出名称含「刀线/CutContour」或带专色标记的路径，方便直接发激光切割/雕刻机。"
+                  hint="只输出名称含「刀线/CutContour」或带专色标记的路径；未勾选时会自动将文字转曲并输出全量矢量切割路径。"
                 />
               </div>
             )}

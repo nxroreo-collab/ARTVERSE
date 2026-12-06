@@ -13,7 +13,8 @@ import type { BoolOp, Paint, PathNode, SceneNode, Stroke } from '../shared/desig
 import { newId } from '../shared/design-schema.ts';
 import { beziersToPath, pathToBeziers, type BezierAnchor, type Point2D } from './path.ts';
 
-const SCALE = 1000;
+export const CLIPPER_SCALE = 1000;
+const SCALE = CLIPPER_SCALE;
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 type Pt = [number, number];
@@ -92,32 +93,45 @@ export function shapeToLocalPathD(n: SceneNode): string | null {
   return null;
 }
 
-/** 采样节点轮廓为世界坐标下的 Clipper 路径列表 */
-export function sampleNodeContours(n: SceneNode): { paths: Clipper.Paths; closed: boolean } {
+export interface SampleContourRing {
+  ring: Clipper.Path;
+  closed: boolean;
+}
+
+/** 详细采样节点轮廓（返回每条子环及其闭合标记） */
+export function sampleNodeContoursDetailed(
+  n: SceneNode,
+  opts: { strictPathClose?: boolean } = {},
+): { rings: SampleContourRing[]; paths: Clipper.Paths; closed: boolean } {
   if (n.type === 'bool') {
-    return { paths: combineNodesToClipper(n.children, n.op), closed: true };
+    const paths = combineNodesToClipper(n.children, n.op);
+    return { rings: paths.map((ring) => ({ ring, closed: true })), paths, closed: paths.length > 0 };
   }
   if (n.type === 'group') {
-    const all: Clipper.Paths = [];
+    const rings: SampleContourRing[] = [];
     for (const c of n.children) {
-      const sub = sampleNodeContours(c);
-      all.push(...sub.paths);
+      const sub = sampleNodeContoursDetailed(c, opts);
+      rings.push(...sub.rings);
     }
-    return { paths: all, closed: true };
+    return {
+      rings,
+      paths: rings.map((r) => r.ring),
+      closed: rings.length > 0 && rings.every((r) => r.closed),
+    };
   }
   const localD = shapeToLocalPathD(n);
-  if (!localD) return { paths: [], closed: false };
+  if (!localD) return { rings: [], paths: [], closed: false };
 
   const src = svgpath(localD).abs().unshort().unarc();
   if (n.rotation) src.rotate(n.rotation, n.width / 2, n.height / 2);
   src.translate(n.x, n.y);
 
-  const rings: { pts: Pt[]; closed: boolean }[] = [];
+  const rawRings: { pts: Pt[]; closed: boolean }[] = [];
   let cur: Pt[] = [];
   let start: Pt = [0, 0];
 
   const flush = (closed: boolean) => {
-    if (cur.length >= 2) rings.push({ pts: cur, closed });
+    if (cur.length >= 2) rawRings.push({ pts: cur, closed });
     cur = [];
   };
 
@@ -170,13 +184,21 @@ export function sampleNodeContours(n: SceneNode): { paths: Clipper.Paths; closed
         break;
     }
   });
-  flush(n.type === 'path' ? Boolean(n.closed) : n.type !== 'line');
+  const implicitClose = n.type === 'path' ? (opts.strictPathClose ? false : Boolean(n.closed)) : n.type !== 'line';
+  flush(implicitClose);
 
+  const rings: SampleContourRing[] = rawRings.map((r) => ({
+    ring: r.pts.map(([px, py]) => ({ X: Math.round(px * SCALE), Y: Math.round(py * SCALE) })),
+    closed: r.closed,
+  }));
   const closedAll = rings.length > 0 && rings.every((r) => r.closed);
-  const paths: Clipper.Paths = rings.map((r) =>
-    r.pts.map(([px, py]) => ({ X: Math.round(px * SCALE), Y: Math.round(py * SCALE) })),
-  );
-  return { paths, closed: closedAll };
+  return { rings, paths: rings.map((r) => r.ring), closed: closedAll };
+}
+
+/** 采样节点轮廓为世界坐标下的 Clipper 路径列表 */
+export function sampleNodeContours(n: SceneNode): { paths: Clipper.Paths; closed: boolean } {
+  const { paths, closed } = sampleNodeContoursDetailed(n);
+  return { paths, closed };
 }
 
 function clipTypeFor(op: BoolOp): Clipper.ClipType {
@@ -186,7 +208,11 @@ function clipTypeFor(op: BoolOp): Clipper.ClipType {
   return Clipper.ClipType.ctXor;
 }
 
-export function combineNodesToClipper(nodes: SceneNode[], op: BoolOp): Clipper.Paths {
+export function combineNodesToClipper(
+  nodes: SceneNode[],
+  op: BoolOp,
+  fillType: Clipper.PolyFillType = Clipper.PolyFillType.pftNonZero,
+): Clipper.Paths {
   if (nodes.length === 0) return [];
   let acc = sampleNodeContours(nodes[0]).paths;
   for (let i = 1; i < nodes.length; i++) {
@@ -196,13 +222,8 @@ export function combineNodesToClipper(nodes: SceneNode[], op: BoolOp): Clipper.P
     clipper.AddPaths(acc, Clipper.PolyType.ptSubject, true);
     clipper.AddPaths(next, Clipper.PolyType.ptClip, true);
     const sol: Clipper.Paths = [];
-    clipper.Execute(
-      clipTypeFor(op),
-      sol,
-      Clipper.PolyFillType.pftNonZero,
-      Clipper.PolyFillType.pftNonZero,
-    );
-    acc = Clipper.Clipper.SimplifyPolygons(sol, Clipper.PolyFillType.pftNonZero);
+    clipper.Execute(clipTypeFor(op), sol, fillType, fillType);
+    acc = Clipper.Clipper.SimplifyPolygons(sol, fillType);
   }
   return acc;
 }

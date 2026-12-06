@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { validateDocument } from '../../src/shared/design-schema.ts';
+import { buildExternalLlmRequest } from '../../server/modules/ai.ts';
+import { readZip } from '../../server/modules/backup.ts';
 import { api, apiRaw, pngBuffer, startServer, stopServer, type ServerHandle } from './harness.ts';
 
 let server: ServerHandle;
@@ -102,4 +104,103 @@ test('开放平台 /api/openapi & /api/v1：密钥鉴权与吊销闭环', async 
 
   const afterRevoke = await fetch(`${server.base}/api/v1/status`, { headers: { 'X-API-Key': secret } });
   assert.equal(afterRevoke.status, 401);
+});
+
+test('路线 A：Gemini 网关请求构造、/api/ai/test 连通测试与 /api/ai/edit 多轮改稿', async () => {
+  const built = buildExternalLlmRequest(
+    { provider: 'gemini', endpoint: '', model: 'gemini-2.5-flash', api_key: 'test-gemini-key' },
+    'system',
+    'user prompt',
+  );
+  assert.ok(built.req);
+  assert.equal(built.req.format, 'gemini');
+  assert.ok(built.req.url.includes('generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'));
+  assert.equal(built.req.headers['x-goog-api-key'], 'test-gemini-key');
+
+  const noKey = buildExternalLlmRequest(
+    { provider: 'gemini', endpoint: '', model: '', api_key: '' },
+    'system',
+    'user',
+  );
+  assert.equal(noKey.req, null);
+  assert.ok(noKey.reason?.includes('Gemini'));
+
+  const ping = await api(server.base, 'POST', '/ai/test', { provider: 'offline' });
+  assert.equal(ping.status, 200);
+  assert.equal(ping.body.data.ok, true);
+
+  await api(server.base, 'PUT', '/ai/config', { provider: 'offline', endpoint: '', model: '' });
+  const gen = await api(server.base, 'POST', '/ai/generate', { prompt: '1080x1440 春季活动海报' });
+  assert.equal(gen.status, 200);
+
+  const edited = await api(server.base, 'POST', '/ai/edit', {
+    document: gen.body.data.document,
+    pageIndex: 0,
+    selectedIds: [],
+    instruction: '大促红橙 + 阴影',
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(validateDocument(edited.body.data.document).ok, true);
+  assert.ok(edited.body.data.summary.length > 0);
+});
+
+test('路线 A：OpenAPI /api/v1 Scope 权限隔离与写入自动化流水线', async () => {
+  const readKey = (await api(server.base, 'POST', '/openapi/keys', { name: '只读密钥', scopes: ['read'] })).body.data.secret as string;
+  const writeKey = (await api(server.base, 'POST', '/openapi/keys', { name: '全权密钥', scopes: ['read', 'write'] })).body.data.secret as string;
+
+  const tplRes = await fetch(`${server.base}/api/v1/templates`, { headers: { 'X-API-Key': readKey } });
+  assert.equal(tplRes.status, 200);
+  const tplList = ((await tplRes.json()) as { data: { id: string }[] }).data;
+  assert.ok(tplList.length > 0);
+  const templateId = tplList[0].id;
+
+  // 只读密钥调写接口必须 403
+  const forbidden = await fetch(`${server.base}/api/v1/designs/from-template`, {
+    method: 'POST',
+    headers: { 'X-API-Key': readKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ templateId, name: '应被拒绝' }),
+  });
+  assert.equal(forbidden.status, 403);
+
+  // 具备 write 权限的密钥可从模板派生与批量合并
+  const createdRes = await fetch(`${server.base}/api/v1/designs/from-template`, {
+    method: 'POST',
+    headers: { 'X-API-Key': writeKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ templateId, name: 'API 自动生成稿' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = ((await createdRes.json()) as { data: { id: string; pageCount: number } }).data;
+  assert.equal(created.pageCount, 1);
+
+  const detailRes = await fetch(`${server.base}/api/v1/designs/${created.id}`, { headers: { 'X-API-Key': readKey } });
+  assert.equal(detailRes.status, 200);
+
+  const batchRes = await fetch(`${server.base}/api/v1/batch/merge`, {
+    method: 'POST',
+    headers: { 'X-API-Key': writeKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      templateId,
+      name: 'API 批量 3 门店',
+      rows: [
+        { 门店: '城东店', 优惠: '8折' },
+        { 门店: '科技园店', 优惠: '75折' },
+        { 门店: '万象城店', 优惠: '立减50' },
+      ],
+    }),
+  });
+  assert.equal(batchRes.status, 201);
+  const batch = ((await batchRes.json()) as { data: { pageCount: number } }).data;
+  assert.equal(batch.pageCount, 3);
+});
+
+test('路线 A：备份包 /api/backup 完整包含 data/raster/ 像素图层', async () => {
+  const b64 = `data:image/png;base64,${pngBuffer().toString('base64')}`;
+  const put = await api(server.base, 'PUT', '/raster/backup_check_01', { dataUrl: b64 });
+  assert.equal(put.status, 200);
+
+  const bak = await apiRaw(server.base, 'GET', '/api/backup');
+  assert.equal(bak.status, 200);
+  const entries = readZip(bak.buffer);
+  assert.ok(entries.some((e) => e.name === 'artverse.db'), '备份包应含 artverse.db');
+  assert.ok(entries.some((e) => e.name === 'raster/backup_check_01.png'), '备份包应含 raster 像素图层');
 });

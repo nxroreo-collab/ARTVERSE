@@ -241,7 +241,29 @@ export const saveAiConfig = (input: {
 export const generateAiDesign = (input: {
   prompt: string;
   palette?: { primary?: string; secondary?: string; accent?: string; bg?: string; ink?: string; fontFamily?: string; name?: string };
-}) => request<{ spec: Record<string, unknown>; document: DesignDocument; source: string }>('/ai/generate', json(input));
+}) => request<{ spec: Record<string, unknown>; document: DesignDocument; source: string; fallbackReason?: string }>('/ai/generate', json(input));
+
+export const testAiConnection = (input?: {
+  provider?: AiConfigDto['provider'];
+  endpoint?: string;
+  model?: string;
+  apiKey?: string;
+}) =>
+  request<{ ok: boolean; provider: string; model: string; latencyMs: number; message?: string; error?: string }>(
+    '/ai/test',
+    json(input ?? {}),
+  );
+
+export const editAiDesign = (input: {
+  document: DesignDocument;
+  pageIndex: number;
+  selectedIds: string[];
+  instruction: string;
+}) =>
+  request<{ document: DesignDocument; summary: string; changes: number; source: string; fallbackReason?: string }>(
+    '/ai/edit',
+    json(input),
+  );
 
 /* ------------------------------------------------------------------ 像素绘图层存储 */
 

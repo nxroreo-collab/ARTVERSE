@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newOrder, previewOrder, parseTable, readRows, sample, orderState } from '../../src/production/order.ts';
-import { cutPath, contours, expandStroke, repeatGrid, checkCuts } from '../../src/production/geometry.ts';
+import { cutPath, contours, expandStroke, repeatGrid, checkCuts, cutPerimeter } from '../../src/production/geometry.ts';
 import { validateDocument } from '../../src/shared/design-schema.ts';
 const rows = () => readRows(parseTable(sample), [0, 1, 2, 3, 4, 5]);
 test('80 块三规格，二次改名保留实例字号与人工对象，保存重开幂等', () => {
@@ -66,4 +66,22 @@ test('实体差集保留内孔，正负偏移与重复走刀检查', () => {
   assert.equal(grid.length, 10);
   assert.equal(grid[0].x, 105);
   assert.equal(new Set(grid.map((n) => n.id)).size, grid.length);
+});
+
+test('统一几何内核支持四圆角 cornerRadii 与切割周长 cutPerimeter 计算', () => {
+  const roundedRect = {
+    type: 'rect' as const,
+    id: 'r4',
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 60,
+    cornerRadii: [10, 0, 10, 0] as [number, number, number, number],
+    fill: { kind: 'none' as const },
+  };
+  const cut = cutPath([roundedRect], 'union', 0);
+  assert.equal(contours(cut).length, 1);
+  const perim = cutPerimeter([cut]);
+  // 100x60 矩形周长 320，减掉两个 10mm 圆角：320 - 4*10 + pi*10 ≈ 311.42
+  assert.ok(perim > 308 && perim < 314, `四圆角切割周长应约 311.4mm，实际 ${perim}`);
 });

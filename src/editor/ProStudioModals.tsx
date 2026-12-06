@@ -9,7 +9,7 @@
  */
 import { useMemo, useState } from 'react';
 import type { DesignDocument, SceneNode } from '../shared/design-schema.ts';
-import type { BrandKitDto } from '../api.ts';
+import { editAiDesign, type BrandKitDto } from '../api.ts';
 import { applyAiInstructionToDoc, autoFixDesignLint, runDesignLint } from '../ai/compiler.ts';
 import { applyMagicResize, MAGIC_RESIZE_PRESETS } from '../ai/magic-resize.ts';
 import { createGridArray, createLinearArray, createRadialArray } from './array-ops.ts';
@@ -469,15 +469,40 @@ export function AiCopilotModal({
 }) {
   const [tab, setTab] = useState<'edit' | 'lint'>('edit');
   const [instruction, setInstruction] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<{ prompt: string; summary: string; source: string }[]>([]);
   const lintIssues = useMemo(() => runDesignLint(store.doc, pageIndex), [store.doc, pageIndex]);
 
-  function runEdit(cmdText?: string) {
+  async function runEdit(cmdText?: string) {
     const text = (cmdText ?? instruction).trim();
-    if (!text) return;
-    const res = applyAiInstructionToDoc(store.doc, pageIndex, selectedIds, text);
-    store.commit(() => res.doc, `AI 改稿：${text.slice(0, 12)}`);
-    onToast(res.summary, 'ok');
-    setInstruction('');
+    if (!text || busy) return;
+    setBusy(true);
+    try {
+      let nextDoc: DesignDocument;
+      let summary: string;
+      let source = 'offline-compiler';
+      try {
+        const res = await editAiDesign({
+          document: store.doc,
+          pageIndex,
+          selectedIds,
+          instruction: text,
+        });
+        nextDoc = res.document;
+        summary = res.fallbackReason ? `${res.summary}（${res.fallbackReason}）` : res.summary;
+        source = res.source;
+      } catch {
+        const local = applyAiInstructionToDoc(store.doc, pageIndex, selectedIds, text);
+        nextDoc = local.doc;
+        summary = local.summary;
+      }
+      store.commit(() => nextDoc, `AI 改稿：${text.slice(0, 12)}`);
+      setHistory((prev) => [{ prompt: text, summary, source }, ...prev].slice(0, 6));
+      onToast(summary, 'ok');
+      setInstruction('');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function runFixLint() {
@@ -508,22 +533,44 @@ export function AiCopilotModal({
               <input
                 className="input"
                 autoFocus
+                disabled={busy}
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && runEdit()}
+                onKeyDown={(e) => e.key === 'Enter' && void runEdit()}
                 placeholder="输入指令，例如：改成大促红橙配色并放大张力加白色描边、增加阴影和圆角…"
               />
-              <button className="btn btn-primary" disabled={!instruction.trim()} onClick={() => runEdit()}>
-                <Icon name="sparkles" size={14} /> 应用
+              <button className="btn btn-primary" disabled={busy || !instruction.trim()} onClick={() => void runEdit()}>
+                <Icon name="sparkles" size={14} /> {busy ? '改稿中…' : '应用'}
               </button>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {['大促红橙 + 白描边', '科技蓝紫渐变 + 阴影', '黑金高端质感', '放大张力 + 水平居中', '柔和圆角 + 立体投影'].map((preset) => (
-                <button key={preset} type="button" className="chip" style={{ cursor: 'pointer' }} onClick={() => runEdit(preset)}>
+                <button key={preset} type="button" className="chip" disabled={busy} style={{ cursor: 'pointer' }} onClick={() => void runEdit(preset)}>
                   {preset}
                 </button>
               ))}
             </div>
+            {history.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 160, overflowY: 'auto' }}>
+                {history.map((item, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 'var(--r-sm)',
+                      border: '1px solid var(--c-line)',
+                      background: 'var(--c-surface-2)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600 }}>指令：{item.prompt}</div>
+                    <div className="hint">
+                      {item.summary} · {item.source}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="hint">所有 AI 局部修改均直接写入文档并进入撤销栈，随时可按 Ctrl+Z 一键回退。</div>
           </>
         ) : (

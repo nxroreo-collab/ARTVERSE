@@ -1,8 +1,7 @@
-import { jsPDF } from 'jspdf';
-import { svg2pdf } from 'svg2pdf.js';
 import Papa from 'papaparse';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { inlineDocumentImages } from '../export/svg-file.ts';
+import { buildVectorPdfFromSvg } from '../export/vector-pdf.ts';
 import { createZip, type ZipEntryInput } from '../export/zip.ts';
 import { pageToSvgString, measureTextBlock, textWidth } from '../render/svg.ts';
 import type { DesignDocument, Page, SceneNode } from '../shared/design-schema.ts';
@@ -81,32 +80,14 @@ function physicalSvg(doc: DesignDocument, bleed: number) {
   );
 }
 async function vectorPdf(source: string, page: Page, bleed: number) {
-  const w = page.width + bleed * 2,
-    h = page.height + bleed * 2;
-  if ((Math.max(w, h) * 72) / 25.4 > 14400) throw Error('超过 PDF 单页输出尺寸');
-  const pdf = new jsPDF({
-    unit: 'mm',
-    format: [w, h],
-    orientation: w >= h ? 'landscape' : 'portrait',
-    putOnlyUsedFonts: true,
+  const { bytes } = await buildVectorPdfFromSvg({
+    svgString: source,
+    mmWidth: page.width + bleed * 2,
+    mmHeight: page.height + bleed * 2,
+    bleedMm: bleed,
+    strictSizeLimit: true,
   });
-  const info = (
-    pdf as unknown as { getCurrentPageInfo(): { pageContext: Record<string, unknown> } }
-  ).getCurrentPageInfo();
-  const box = (inset: number) => ({
-    bottomLeftX: (inset * 72) / 25.4,
-    bottomLeftY: (inset * 72) / 25.4,
-    topRightX: ((w - inset) * 72) / 25.4,
-    topRightY: ((h - inset) * 72) / 25.4,
-  });
-  info.pageContext.trimBox = box(bleed);
-  info.pageContext.bleedBox = box(0);
-  const svg = new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
-  if (svg.localName !== 'svg') throw Error('矢量图解析失败');
-  svg.setAttribute('width', String(w));
-  svg.setAttribute('height', String(h));
-  await svg2pdf(svg, pdf, { width: w, height: h });
-  return new Uint8Array(pdf.output('arraybuffer'));
+  return bytes;
 }
 export async function produce(doc: DesignDocument, item: DeliveryItem, index: number): Promise<Delivered> {
   if (doc.canvas.unit !== 'mm') throw Error('请使用毫米画板交付');

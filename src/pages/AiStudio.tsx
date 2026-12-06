@@ -9,6 +9,7 @@ import {
   listBrands,
   saveAiConfig,
   saveDesign,
+  testAiConnection,
   type AiConfigDto,
   type BrandKitDto,
 } from '../api.ts';
@@ -32,8 +33,9 @@ export function AiStudio() {
   const [configOpen, setConfigOpen] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<{ document: DesignDocument; source: string } | null>(null);
+  const [result, setResult] = useState<{ document: DesignDocument; source: string; fallbackReason?: string } | null>(null);
 
   useEffect(() => {
     listBrands().then(setBrands).catch(() => {});
@@ -58,8 +60,12 @@ export function AiStudio() {
           }
         : undefined;
       const res = await generateAiDesign({ prompt: prompt.trim(), palette });
-      setResult({ document: res.document, source: res.source });
-      toast('已生成可编辑设计稿，可直接进入编辑器精修', 'ok');
+      setResult({ document: res.document, source: res.source, fallbackReason: res.fallbackReason });
+      if (res.fallbackReason) {
+        toast(`已降级离线生成：${res.fallbackReason}`, 'info');
+      } else {
+        toast('已生成可编辑设计稿，可直接进入编辑器精修', 'ok');
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : '生成失败', 'error');
     } finally {
@@ -102,6 +108,38 @@ export function AiStudio() {
     } catch (err) {
       toast(err instanceof Error ? err.message : '保存配置失败', 'error');
     }
+  }
+
+  async function handleTestConnection() {
+    if (!config) return;
+    setTesting(true);
+    try {
+      const res = await testAiConnection({
+        provider: config.provider,
+        endpoint: config.endpoint,
+        model: config.model,
+        ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+      });
+      if (res.ok) {
+        toast(`${res.message || '连接成功'}（${res.model} · ${res.latencyMs}ms）`, 'ok');
+      } else {
+        toast(res.error || '连接失败，请检查地址与 API Key', 'error');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '连接测试失败', 'error');
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function applyGatewayPreset(preset: 'offline' | 'gemini' | 'deepseek' | 'ollama') {
+    if (!config) return;
+    if (preset === 'offline') setConfig({ ...config, provider: 'offline', endpoint: '', model: '' });
+    if (preset === 'gemini') setConfig({ ...config, provider: 'gemini', endpoint: '', model: 'gemini-2.5-flash' });
+    if (preset === 'deepseek')
+      setConfig({ ...config, provider: 'openai', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' });
+    if (preset === 'ollama')
+      setConfig({ ...config, provider: 'ollama', endpoint: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5' });
   }
 
   return (
@@ -159,9 +197,27 @@ export function AiStudio() {
               onChange={(e) => setApiKeyInput(e.target.value)}
             />
           </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <button className="btn btn-primary" onClick={() => void handleSaveConfig()}>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn" type="button" disabled={testing} onClick={() => void handleTestConnection()}>
+              {testing ? '测试中…' : '测试连接'}
+            </button>
+            <button className="btn btn-primary" type="button" onClick={() => void handleSaveConfig()}>
               保存配置
+            </button>
+          </div>
+          <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className="hint">快速预设：</span>
+            <button type="button" className="chip" style={{ cursor: 'pointer' }} onClick={() => applyGatewayPreset('offline')}>
+              离线编译
+            </button>
+            <button type="button" className="chip" style={{ cursor: 'pointer' }} onClick={() => applyGatewayPreset('gemini')}>
+              Gemini 2.5 Flash
+            </button>
+            <button type="button" className="chip" style={{ cursor: 'pointer' }} onClick={() => applyGatewayPreset('deepseek')}>
+              DeepSeek
+            </button>
+            <button type="button" className="chip" style={{ cursor: 'pointer' }} onClick={() => applyGatewayPreset('ollama')}>
+              本机 Ollama (Qwen2.5)
             </button>
           </div>
         </div>
@@ -224,7 +280,10 @@ export function AiStudio() {
                   {result.document.canvas.width} × {result.document.canvas.height} {result.document.canvas.unit}
                 </span>
                 <span className="chip">{result.document.pages[0].nodes.length} 个可编辑图层</span>
-                <span className="hint" style={{ marginLeft: 'auto' }}>来源：{result.source}</span>
+                <span className="hint" style={{ marginLeft: 'auto' }}>
+                  来源：{result.source}
+                  {result.fallbackReason ? `（${result.fallbackReason}）` : ''}
+                </span>
                 <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => void handleOpenInEditor()}>
                   {saving ? '创建中…' : '进入编辑器精修 →'}
                 </button>

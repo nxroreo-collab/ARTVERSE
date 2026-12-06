@@ -127,7 +127,11 @@ export function OpenApiPage() {
 
         <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ fontWeight: 600, fontSize: 15 }}>在线调试台（/api/v1）</div>
-          <div className="hint">可用端点：<code>GET /api/v1/status</code> · <code>GET /api/v1/designs</code> · <code>GET /api/v1/brands</code></div>
+          <div className="hint" style={{ lineHeight: 1.7 }}>
+            只读端点（<code>read</code>）：<code>GET /api/v1/status</code> · <code>GET /api/v1/designs</code> · <code>GET /api/v1/designs/:id</code> · <code>GET /api/v1/templates</code> · <code>GET /api/v1/brands</code>
+            <br />
+            写入自动化（<code>write</code>）：<code>POST /api/v1/designs/from-template</code> · <code>POST /api/v1/batch/merge</code>
+          </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               className="input"

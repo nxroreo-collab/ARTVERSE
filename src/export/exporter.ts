@@ -8,7 +8,7 @@ import { translateNode, unionBounds, walkNodes } from '../shared/design-schema.t
 import { pdfFromCanvas } from './pdf.ts';
 import type { PdfColorSpace } from './pdf.ts';
 import { buildDxfFromDocument } from './dxf.ts';
-import { buildVectorPdfFromSvg } from './vector-pdf.ts';
+import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { canvasToBlob, rasterizeSvg } from './raster.ts';
 import { buildExportSvg } from './svg-file.ts';
 import type { ExportArtifact, ExportFormat, ExportJob, ExportOptions, PlannedArtifact } from './types.ts';
@@ -198,6 +198,44 @@ export interface RenderExportExtras {
   vectorPdf?: boolean;
   /** 仅 DXF 有效：true 时仅输出刀版/专色层 */
   dxfCutOnly?: boolean;
+  /** 矢量 PDF / DXF 导出前自动在内存副本上执行文字转曲（不修改原稿），默认 true */
+  autoOutlineText?: boolean;
+}
+
+function pageHasText(doc: DesignDocument, pageIndex: number): boolean {
+  const page = doc.pages[clampPageIndex(doc, pageIndex)];
+  if (!page) return false;
+  let found = false;
+  walkNodes(page.nodes, (n) => {
+    if (n.type === 'text' && n.visible !== false && n.text.trim()) found = true;
+  });
+  return found;
+}
+
+async function maybeAutoOutlineForVectorExport(
+  doc: DesignDocument,
+  pageIndex: number,
+  enabled: boolean,
+): Promise<{ doc: DesignDocument; warnings: string[] }> {
+  if (!enabled || !pageHasText(doc, pageIndex)) return { doc, warnings: [] };
+  try {
+    const singlePageDoc: DesignDocument = { ...doc, pages: [doc.pages[clampPageIndex(doc, pageIndex)]] };
+    const res = await documentWithOutlinedText(singlePageDoc);
+    const warnings: string[] = [];
+    if (res.skipped > 0) {
+      warnings.push(`有 ${res.skipped} 处文字未能自动转曲，已保留原始文字节点。`);
+    }
+    if (res.outlined > 0) {
+      const nextPages = doc.pages.map((p, idx) => (idx === clampPageIndex(doc, pageIndex) ? res.doc.pages[0] : p));
+      return { doc: { ...doc, pages: nextPages }, warnings };
+    }
+    return { doc, warnings };
+  } catch (err) {
+    return {
+      doc,
+      warnings: [`自动文字转曲未执行（${err instanceof Error ? err.message : '字体服务不可用'}），将保留原始节点。`],
+    };
+  }
 }
 
 export async function renderExportJob(
@@ -206,8 +244,15 @@ export async function renderExportJob(
   reportProgress: ProgressReporter = () => {},
   extras: RenderExportExtras = {},
 ): Promise<ExportArtifact> {
-  const { doc, pageIndex } = effectiveDocForJob(job, options);
+  const effective = effectiveDocForJob(job, options);
+  const pageIndex = effective.pageIndex;
   const format: ExportFormat = options.format;
+  const shouldAutoOutline =
+    extras.autoOutlineText !== false &&
+    (format === 'dxf' || (format === 'pdf' && Boolean(extras.vectorPdf)));
+
+  const outlined = await maybeAutoOutlineForVectorExport(effective.doc, pageIndex, shouldAutoOutline);
+  const doc = outlined.doc;
   const transparentForSvg = options.transparent && (format === 'png' || format === 'svg');
 
   reportProgress(0.02);
@@ -221,7 +266,7 @@ export async function renderExportJob(
   });
   reportProgress(0.3);
 
-  const warnings = [...svgResult.warnings];
+  const warnings = [...outlined.warnings, ...svgResult.warnings];
   const filename = `${job.baseName}.${extensionFor(format)}`;
 
   if (format === 'svg') {
@@ -256,10 +301,11 @@ export async function renderExportJob(
     cropMarks: options.cropMarks,
   });
 
-  // PDF 真矢量模式（保留矢量路径与印前框）
+  // PDF 真矢量模式（保留矢量路径与印前框；按需动态加载 jsPDF + svg2pdf）
   if (extras.vectorPdf) {
     reportProgress(0.55);
     const bleedMm = size.withBleed ? size.mmWidth - (size.mmWidth - (size.bleed > 0 ? (size.bleed * size.mmWidth) / (size.pageWidth + size.bleed * 2) : 0) * 2) : 0;
+    const { buildVectorPdfFromSvg } = await import('./vector-pdf.ts');
     const vec = await buildVectorPdfFromSvg({
       svgString: svgResult.svg,
       mmWidth: size.mmWidth,

@@ -18,7 +18,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { DATA_DIR, UPLOAD_DIR, db } from '../db.ts';
+import { DATA_DIR, RASTER_DIR, UPLOAD_DIR, db } from '../db.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
 
 const DB_FILE = process.env.ARTVERSE_DB ?? path.join(DATA_DIR, 'artverse.db');
@@ -240,9 +240,9 @@ export function readZip(buf: Buffer): ReadZipEntry[] {
 
 /* ------------------------------------------------------------------ 数据目录扫描 / 备份 */
 
-function collectUploadEntries(): ZipEntry[] {
+function collectDirEntries(rootDir: string, prefix: string): ZipEntry[] {
   const out: ZipEntry[] = [];
-  const walk = (dir: string, prefix: string) => {
+  const walk = (dir: string, relPrefix: string) => {
     let items: fs.Dirent[];
     try {
       items = fs.readdirSync(dir, { withFileTypes: true });
@@ -251,20 +251,24 @@ function collectUploadEntries(): ZipEntry[] {
     }
     for (const item of items) {
       const abs = path.join(dir, item.name);
-      const rel = `${prefix}/${item.name}`;
+      const rel = `${relPrefix}/${item.name}`;
       if (item.isDirectory()) walk(abs, rel);
       else if (item.isFile()) {
         try {
           const stat = fs.statSync(abs);
           out.push({ name: rel, data: fs.readFileSync(abs), mtime: stat.mtime });
         } catch (e) {
-          console.warn(`[backup] 跳过无法读取的上传文件 ${rel}:`, e instanceof Error ? e.message : e);
+          console.warn(`[backup] 跳过无法读取的文件 ${rel}:`, e instanceof Error ? e.message : e);
         }
       }
     }
   };
-  walk(UPLOAD_DIR, 'uploads');
+  walk(rootDir, prefix);
   return out;
+}
+
+function collectUploadEntries(): ZipEntry[] {
+  return [...collectDirEntries(UPLOAD_DIR, 'uploads'), ...collectDirEntries(RASTER_DIR, 'raster')];
 }
 
 /** 把当前数据库与上传素材复制到 data/backup-<时间戳>/，返回目录路径 */
@@ -293,51 +297,68 @@ function createLocalBackup(): string {
   } catch (e) {
     console.warn('[backup] 复制 uploads 失败:', e instanceof Error ? e.message : e);
   }
+  try {
+    if (fs.existsSync(RASTER_DIR)) fs.cpSync(RASTER_DIR, path.join(dir, 'raster'), { recursive: true, force: true });
+  } catch (e) {
+    console.warn('[backup] 复制 raster 失败:', e instanceof Error ? e.message : e);
+  }
 
   return dir;
 }
 
 /* ------------------------------------------------------------------ 恢复用路径校验 */
 
-function resolveUploadTarget(rel: string): string {
+function resolveSafeTarget(baseDir: string, rel: string): string {
   const normalized = rel.replace(/\\/g, '/');
   const parts = normalized.split('/').filter((p) => p !== '' && p !== '.');
   if (parts.length === 0 || parts.some((p) => p === '..') || /^[a-zA-Z]:/.test(normalized) || normalized.startsWith('/')) {
     throw badRequest(`备份包中包含非法文件路径：${rel}`);
   }
-  const root = path.resolve(UPLOAD_DIR);
+  const root = path.resolve(baseDir);
   const target = path.resolve(root, ...parts);
   if (target !== root && !target.startsWith(root + path.sep)) throw badRequest(`备份包中包含非法文件路径：${rel}`);
   return target;
 }
 
-function clearUploads(): string[] {
+function clearDirectory(dir: string, label: string): string[] {
   const warnings: string[] = [];
   let items: fs.Dirent[];
   try {
-    items = fs.readdirSync(UPLOAD_DIR, { withFileTypes: true });
+    items = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
     return warnings;
   }
   for (const item of items) {
     try {
-      fs.rmSync(path.join(UPLOAD_DIR, item.name), { recursive: true, force: true });
+      fs.rmSync(path.join(dir, item.name), { recursive: true, force: true });
     } catch {
-      warnings.push(`无法删除旧素材：${item.name}`);
+      warnings.push(`无法删除旧${label}：${item.name}`);
     }
   }
   return warnings;
+}
+
+function clearUploads(): string[] {
+  return [...clearDirectory(UPLOAD_DIR, '素材'), ...clearDirectory(RASTER_DIR, '像素图层')];
 }
 
 /** Windows 上服务运行中数据库文件被占用时的退路：清空所有表（保留 schema） */
 function clearAllTables(): void {
   db.exec(
     `BEGIN;
+     DELETE FROM comments;
+     DELETE FROM share_links;
+     DELETE FROM reviews;
+     DELETE FROM activity_logs;
+     DELETE FROM deliverables;
      DELETE FROM design_versions;
      DELETE FROM designs;
      DELETE FROM projects;
      DELETE FROM templates;
      DELETE FROM assets;
+     DELETE FROM brands;
+     DELETE FROM ai_settings;
+     DELETE FROM api_keys;
      COMMIT;`,
   );
 }
@@ -425,7 +446,12 @@ backupRouter.post(
       .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
       .filter((e) => e.rel.startsWith('uploads/') && e.rel.length > 'uploads/'.length)
       .map((e) => ({ rel: e.rel.slice('uploads/'.length), data: e.data }));
-    const targets = uploadEntries.map((e) => resolveUploadTarget(e.rel));
+    const rasterEntries = entries
+      .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
+      .filter((e) => e.rel.startsWith('raster/') && e.rel.length > 'raster/'.length)
+      .map((e) => ({ rel: e.rel.slice('raster/'.length), data: e.data }));
+    const uploadTargets = uploadEntries.map((e) => resolveSafeTarget(UPLOAD_DIR, e.rel));
+    const rasterTargets = rasterEntries.map((e) => resolveSafeTarget(RASTER_DIR, e.rel));
 
     // 先备份当前数据，再动任何文件
     const preBackupDir = createLocalBackup();
@@ -450,12 +476,17 @@ backupRouter.post(
 
     warnings.push(...clearUploads());
     for (let i = 0; i < uploadEntries.length; i++) {
-      const dest = targets[i];
+      const dest = uploadTargets[i];
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, uploadEntries[i].data);
     }
+    for (let i = 0; i < rasterEntries.length; i++) {
+      const dest = rasterTargets[i];
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, rasterEntries[i].data);
+    }
 
-    console.log(`[backup] 从备份恢复：db ${dbEntry.data.length} 字节（${replace.method}），素材 ${uploadEntries.length} 个，恢复前备份 ${preBackupDir}`);
+    console.log(`[backup] 从备份恢复：db ${dbEntry.data.length} 字节（${replace.method}），素材 ${uploadEntries.length} 个，像素图层 ${rasterEntries.length} 个，恢复前备份 ${preBackupDir}`);
 
     ok(res, {
       restored: true,
@@ -464,9 +495,10 @@ backupRouter.post(
       dbBytes: dbEntry.data.length,
       dbReplaceMethod: replace.method,
       uploadsRestored: uploadEntries.length,
+      rastersRestored: rasterEntries.length,
       warnings,
       message:
-        `恢复完成（数据库 ${dbEntry.data.length} 字节、素材 ${uploadEntries.length} 个，恢复前数据已备份到 ${preBackupDir}）。` +
+        `恢复完成（数据库 ${dbEntry.data.length} 字节、素材 ${uploadEntries.length} 个、像素图层 ${rasterEntries.length} 个，恢复前数据已备份到 ${preBackupDir}）。` +
         '注意：当前服务里的数据库连接仍指向旧数据页缓存，必须重启服务（Ctrl+C 后重新 npm start）才会真正生效；' +
         '请在重启前不要再进行保存操作。',
     });
