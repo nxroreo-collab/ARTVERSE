@@ -5,8 +5,10 @@
  * - POST /api/ai/test：测试当前或临时模型网关连通性与耗时
  * - POST /api/ai/edit：多轮自然语言局部改稿（外接模型结构化补丁 + 本地编译器兜底，结果经 DesignDocument 校验保证合法）
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router } from 'express';
-import { db, nowIso } from '../db.ts';
+import { UPLOAD_DIR, db, nowIso } from '../db.ts';
 import { asRecord, badRequest, handler, ok, optionalString, requireString } from '../lib/http.ts';
 import {
   applyAiInstructionToDoc,
@@ -15,6 +17,11 @@ import {
   type AiBrandPalette,
   type DesignSpec,
 } from '../../src/ai/compiler.ts';
+import {
+  compileReplicaPlanToDocument,
+  sanitizeReplicaPlan,
+  type ReplicaPlan,
+} from '../../src/ai/replicator.ts';
 import { ensureDocumentDefaults, validateDocument, type DesignDocument, type SceneNode } from '../../src/shared/design-schema.ts';
 
 export interface AiSettingRow {
@@ -63,11 +70,18 @@ export interface ExternalLlmRequest {
   format: 'openai' | 'gemini';
 }
 
-/** 根据网关配置构建外部 LLM 请求（支持 OpenAI 兼容、Ollama、Google Gemini 原生 REST） */
+export interface ExternalLlmImage {
+  mimeType: string;
+  base64: string;
+  dataUrl: string;
+}
+
+/** 根据网关配置构建外部 LLM 请求（支持纯文本与多模态参考图输入：Gemini inlineData / OpenAI·Ollama image_url） */
 export function buildExternalLlmRequest(
   cfg: Pick<AiSettingRow, 'provider' | 'endpoint' | 'model' | 'api_key'>,
   systemPrompt: string,
   userPrompt: string,
+  image?: ExternalLlmImage,
 ): { req: ExternalLlmRequest | null; reason?: string } {
   if (cfg.provider === 'offline') return { req: null };
 
@@ -84,6 +98,10 @@ export function buildExternalLlmRequest(
       : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (cfg.api_key?.trim()) headers['x-goog-api-key'] = cfg.api_key.trim();
+    const userParts: Record<string, unknown>[] = [{ text: userPrompt }];
+    if (image) {
+      userParts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } });
+    }
     return {
       req: {
         url,
@@ -92,8 +110,8 @@ export function buildExternalLlmRequest(
         format: 'gemini',
         body: {
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.35, responseMimeType: 'application/json' },
+          contents: [{ role: 'user', parts: userParts }],
+          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
         },
       },
     };
@@ -112,6 +130,13 @@ export function buildExternalLlmRequest(
     return { req: null, reason: 'OpenAI 兼容网关未配置 API Key，已降级为离线引擎' };
   }
 
+  const userContent = image
+    ? [
+        { type: 'text', text: userPrompt },
+        { type: 'image_url', image_url: { url: image.dataUrl } },
+      ]
+    : userPrompt;
+
   return {
     req: {
       url,
@@ -123,10 +148,10 @@ export function buildExternalLlmRequest(
       },
       body: {
         model,
-        temperature: 0.35,
+        temperature: 0.3,
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
+          { role: 'user', content: userContent },
         ],
       },
     },
@@ -148,9 +173,10 @@ async function callExternalLlmJson(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs = 15000,
+  image?: ExternalLlmImage,
 ): Promise<{ parsed: Record<string, unknown> | null; source: string; fallbackReason?: string; latencyMs: number; model: string }> {
   const started = Date.now();
-  const built = buildExternalLlmRequest(cfg, systemPrompt, userPrompt);
+  const built = buildExternalLlmRequest(cfg, systemPrompt, userPrompt, image);
   if (!built.req) {
     return {
       parsed: null,
@@ -442,6 +468,133 @@ aiRouter.post(
       summary: local.summary,
       changes: local.doc === baseDoc ? 0 : 1,
       source: 'offline-compiler',
+    });
+  }),
+);
+
+function buildDefaultReplicaFallback(prompt: string, width: number, height: number, unit: 'px' | 'mm'): ReplicaPlan {
+  const title = prompt.trim().slice(0, 24) || '参考图复刻设计稿';
+  return {
+    title,
+    aspectRatio: Math.round((width / Math.max(1, height)) * 100) / 100,
+    suggestedWidth: width,
+    suggestedHeight: height,
+    unit,
+    background: '#f8fafc',
+    palette: { primary: '#2563eb', secondary: '#1e40af', accent: '#f59e0b', bg: '#f8fafc', ink: '#0f172a' },
+    elements: [
+      { kind: 'rect', name: '顶部横幅', x: 0, y: 0, w: 1, h: 0.22, gradient: { angle: 120, from: '#2563eb', to: '#1e40af' } },
+      { kind: 'text', name: '主标题', x: 0.06, y: 0.05, w: 0.88, h: 0.12, text: title, fontSizeRatio: 0.075, fontWeight: 800, align: 'center', color: '#ffffff' },
+      { kind: 'imageSlot', name: '核心视觉区', x: 0.08, y: 0.28, w: 0.84, h: 0.42 },
+      { kind: 'text', name: '补充文案', x: 0.08, y: 0.74, w: 0.84, h: 0.12, text: '双击编辑复刻文案，可在图层面板隐藏参考底图。', fontSizeRatio: 0.032, fontWeight: 500 as 400, align: 'center', color: '#0f172a' },
+    ],
+    notes: ['已生成可编辑骨架稿，可结合参考底图在编辑器内精细还原。'],
+  };
+}
+
+aiRouter.post(
+  '/replicate',
+  handler(async (req, res) => {
+    const body = asRecord(req.body);
+    const imageDataUrl = requireString(body, 'imageDataUrl', 18 * 1024 * 1024);
+    const match = imageDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/);
+    if (!match) {
+      throw badRequest('仅支持 base64 PNG / JPG / WebP 格式的参考图');
+    }
+
+    const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    const base64 = match[2].replace(/\s+/g, '');
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length > 12 * 1024 * 1024) {
+      throw badRequest('单张参考图大小不能超过 12MB');
+    }
+
+    const prompt = optionalString(body, 'prompt', 2000) ?? '';
+    const unit: 'px' | 'mm' = body.unit === 'mm' ? 'mm' : 'px';
+    const targetWidth =
+      typeof body.targetWidth === 'number' && Number.isFinite(body.targetWidth) && body.targetWidth >= 50
+        ? Math.round(body.targetWidth)
+        : undefined;
+    const targetHeight =
+      typeof body.targetHeight === 'number' && Number.isFinite(body.targetHeight) && body.targetHeight >= 50
+        ? Math.round(body.targetHeight)
+        : undefined;
+    const includeOverlay = body.includeOverlay !== false;
+
+    let referenceAssetId: string | undefined;
+    let referenceUrl: string | undefined;
+    if (includeOverlay) {
+      const ext = mimeType === 'image/webp' ? 'webp' : mimeType === 'image/jpeg' ? 'jpg' : 'png';
+      const id = `ast_ref_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const filename = `${id}.${ext}`;
+      fs.writeFileSync(path.join(UPLOAD_DIR, filename), buf);
+      db.prepare(
+        `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL)`,
+      ).run(id, `参考图-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`, '参考图', '["参考图复刻"]', mimeType, buf.length, filename, nowIso(), 'internal');
+      referenceAssetId = id;
+      referenceUrl = `/uploads/${filename}`;
+    }
+
+    const fallbackBase = buildDefaultReplicaFallback(prompt, targetWidth ?? 1080, targetHeight ?? 1440, unit);
+    const offlinePlan =
+      body.offlinePlan && typeof body.offlinePlan === 'object'
+        ? sanitizeReplicaPlan(body.offlinePlan, fallbackBase)
+        : fallbackBase;
+
+    const cfg = getAiRow();
+    let finalPlan = offlinePlan;
+    let source = 'offline-vision';
+    let fallbackReason: string | undefined;
+
+    if (cfg.provider !== 'offline') {
+      const systemPrompt =
+        '你是专业平面广告视觉拆解专家。请仔细观察用户上传的参考图，将其拆解为 100% 可编辑的矢量分层 JSON（严格 JSON 无 markdown）：' +
+        '{"title":"稿件名","aspectRatio":1.5,"suggestedWidth":1080,"suggestedHeight":720,"unit":"px","background":"#ffffff",' +
+        '"palette":{"primary":"#...","secondary":"#...","accent":"#...","bg":"#...","ink":"#..."},' +
+        '"elements":[{"kind":"rect|ellipse|line|text|imageSlot","name":"图层名","x":0.05,"y":0.05,"w":0.9,"h":0.15,' +
+        '"fill":"#...","gradient":{"angle":135,"from":"#...","to":"#..."},"stroke":{"color":"#...","widthPx":2},"cornerRadiusPx":8,' +
+        '"text":"完整识别出的文字","fontSizeRatio":0.06,"fontWeight":700,"align":"center","color":"#...","textStroke":{"color":"#ffffff","widthPx":3}}],' +
+        '"notes":["版式分析说明"]}。要求：所有坐标 x/y/w/h 必须归一化在 0~1 之间，从背景色块到前景文字按绘制顺序排列，尽量忠实还原多栏结构、配色与文字内容。';
+      const userPrompt = prompt
+        ? `请复刻这张参考图的版式、配色与全部文字层次，并满足用户附加要求：${prompt}`
+        : '请忠实复刻这张参考图的版式、配色、分栏卡片与全部文字内容，输出结构化矢量分层 JSON。';
+
+      const llm = await callExternalLlmJson(cfg, systemPrompt, userPrompt, 28_000, {
+        mimeType,
+        base64,
+        dataUrl: `data:${mimeType};base64,${base64}`,
+      });
+      if (llm.parsed) {
+        finalPlan = sanitizeReplicaPlan(llm.parsed, offlinePlan);
+        source = `${llm.source}-vision`;
+      } else {
+        source = 'offline-vision-fallback';
+        fallbackReason = llm.fallbackReason;
+      }
+    }
+
+    const compiled = compileReplicaPlanToDocument(finalPlan, {
+      width: targetWidth,
+      height: targetHeight,
+      unit,
+      autoFitText: true,
+      ...(includeOverlay && referenceAssetId && referenceUrl
+        ? { referenceImage: { src: referenceUrl, assetId: referenceAssetId, mimeType, opacity: 0.3 } }
+        : {}),
+    });
+
+    const checked = validateDocument(compiled);
+    if (!checked.ok) {
+      throw badRequest('复刻生成的文档未通过 Schema 校验：' + checked.errors.slice(0, 3).join('；'));
+    }
+
+    ok(res, {
+      plan: finalPlan,
+      document: checked.document,
+      source,
+      ...(fallbackReason ? { fallbackReason } : {}),
+      ...(referenceAssetId ? { referenceAssetId, referenceUrl } : {}),
     });
   }),
 );

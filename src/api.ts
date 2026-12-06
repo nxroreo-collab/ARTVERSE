@@ -265,6 +265,24 @@ export const editAiDesign = (input: {
     json(input),
   );
 
+export const replicateReferenceImage = (input: {
+  imageDataUrl: string;
+  prompt?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  unit?: 'px' | 'mm';
+  includeOverlay?: boolean;
+  offlinePlan?: Record<string, unknown>;
+}) =>
+  request<{
+    plan: Record<string, unknown>;
+    document: DesignDocument;
+    source: string;
+    fallbackReason?: string;
+    referenceAssetId?: string;
+    referenceUrl?: string;
+  }>('/ai/replicate', json(input));
+
 /* ------------------------------------------------------------------ 像素绘图层存储 */
 
 export const saveRasterLayer = (id: string, dataUrl: string) =>
@@ -292,4 +310,28 @@ export const listApiKeys = () => request<ApiKeyDto[]>('/openapi/keys');
 export const createApiKey = (name: string, scopes: string[] = ['read', 'write']) =>
   request<ApiKeyDto>('/openapi/keys', json({ name, scopes }));
 export const revokeApiKey = (id: string) => request<ApiKeyDto>(`/openapi/keys/${id}/revoke`, { method: 'POST' });
+
+/* ------------------------------------------------------------------ CAD 桥接 */
+
+export interface CadCapabilitiesDto {
+  dxfNative: boolean;
+  dwgConverterAvailable: boolean;
+  converterPath?: string;
+}
+
+export const getCadCapabilities = () => request<CadCapabilitiesDto>('/cad/capabilities');
+
+export async function convertDwgToDxf(file: File): Promise<{ dxf: string; dwgVersion: string; bytes: number }> {
+  const buf = await file.arrayBuffer();
+  const res = await fetch('/api/cad/convert-dwg', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: buf,
+  });
+  const payload = (await res.json()) as { data?: { dxf: string; dwgVersion: string; bytes: number }; error?: { code?: string; message?: string } };
+  if (!res.ok || !payload.data) {
+    throw new Error(payload.error?.message || `DWG 转换失败 (HTTP ${res.status})`);
+  }
+  return payload.data;
+}
 

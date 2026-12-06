@@ -19,6 +19,7 @@ import { fontsRouter } from './modules/fonts.ts';
 import { brandsRouter } from './modules/brands.ts';
 import { aiRouter } from './modules/ai.ts';
 import { rasterRouter } from './modules/raster.ts';
+import { cadRouter } from './modules/cad.ts';
 import { openapiManageRouter, v1Router } from './modules/openapi.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -52,6 +53,7 @@ app.use('/api/designs', designsRouter);
 app.use('/api/brands', brandsRouter);
 app.use('/api/ai', aiRouter);
 app.use('/api/raster', rasterRouter);
+app.use('/api/cad', cadRouter);
 app.use('/api/openapi', openapiManageRouter);
 app.use('/api/v1', v1Router);
 app.use('/api', collabRouter);

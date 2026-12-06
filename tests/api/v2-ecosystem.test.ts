@@ -204,3 +204,49 @@ test('路线 A：备份包 /api/backup 完整包含 data/raster/ 像素图层', 
   assert.ok(entries.some((e) => e.name === 'artverse.db'), '备份包应含 artverse.db');
   assert.ok(entries.some((e) => e.name === 'raster/backup_check_01.png'), '备份包应含 raster 像素图层');
 });
+
+test('CAD 桥接 /api/cad：能力探测、非法 DWG 头 400 拦截与缺失转换器友好响应', async () => {
+  const caps = await api(server.base, 'GET', '/cad/capabilities');
+  assert.equal(caps.status, 200);
+  assert.equal(caps.body.data.dxfNative, true);
+  assert.equal(typeof caps.body.data.dwgConverterAvailable, 'boolean');
+
+  const badRes = await fetch(`${server.base}/api/cad/convert-dwg`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: Buffer.from('NOT_A_DWG_FILE_CONTENT_123456'),
+  });
+  assert.equal(badRes.status, 400);
+
+  if (!caps.body.data.dwgConverterAvailable) {
+    const fakeDwg = Buffer.concat([Buffer.from('AC1032'), Buffer.alloc(32)]);
+    const missingRes = await fetch(`${server.base}/api/cad/convert-dwg`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: fakeDwg,
+    });
+    assert.equal(missingRes.status, 501);
+  }
+});
+
+test('参考图多模态复刻 /api/ai/replicate：离线复刻生成合法文档并落库对照参考底图', async () => {
+  await api(server.base, 'PUT', '/ai/config', { provider: 'offline', endpoint: '', model: '' });
+  const b64 = `data:image/png;base64,${pngBuffer().toString('base64')}`;
+  const rep = await api(server.base, 'POST', '/ai/replicate', {
+    imageDataUrl: b64,
+    prompt: '保留三栏结构，标题「测试复刻海报」',
+    targetWidth: 1200,
+    targetHeight: 800,
+    unit: 'mm',
+    includeOverlay: true,
+  });
+  assert.equal(rep.status, 200);
+  assert.ok(rep.body.data.referenceAssetId, '勾选对照底图时应将参考图落库为素材');
+  assert.ok(rep.body.data.referenceUrl?.startsWith('/uploads/'));
+
+  const doc = rep.body.data.document;
+  assert.equal(doc.canvas.width, 1200);
+  assert.equal(doc.canvas.height, 800);
+  assert.equal(doc.canvas.unit, 'mm');
+  assert.equal(validateDocument(doc).ok, true);
+});

@@ -25,6 +25,7 @@ import {
 } from './ProStudioModals.tsx';
 import { flattenBooleanToPath, outlineStrokeToPath, simplifyPathD } from './vector-engine.ts';
 import { importSvgToNodes } from '../import/svg-importer.ts';
+import { CadImportDialog } from '../import/CadImportDialog.tsx';
 import { traceImageUrlToPaths } from '../drawing/image-trace.ts';
 import { removeImageUrlBackground } from '../drawing/bg-remove.ts';
 import { DesignSearch, searchIndex, type SearchTarget } from './DesignSearch.tsx';
@@ -159,6 +160,7 @@ function EditorInner({ design }: { design: Design }) {
   const [arrayOpen, setArrayOpen] = useState(false);
   const [offsetOpen, setOffsetOpen] = useState(false);
   const [magicResizeOpen, setMagicResizeOpen] = useState(false);
+  const [cadImportOpen, setCadImportOpen] = useState(false);
   const [brands, setBrands] = useState<BrandKitDto[]>([]);
   const svgFileInputRef = useRef<HTMLInputElement>(null);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -1300,6 +1302,12 @@ function EditorInner({ design }: { design: Design }) {
           <button className="btn btn-sm" onClick={() => svgFileInputRef.current?.click()} title="导入外部 SVG 为可编辑矢量节点">
             <Icon name="upload" size={14} /> 导入 SVG
           </button>
+          <button className="btn btn-sm" onClick={() => setCadImportOpen(true)} title="导入 CAD 图纸（DXF / DWG）为可编辑矢量图层">
+            <Icon name="upload" size={14} /> 导入 CAD
+          </button>
+          <button className="btn btn-sm" onClick={() => navigate('/ai?mode=replicate')} title="上传参考图多模态复刻为可编辑矢量稿件">
+            <Icon name="sparkles" size={14} /> 参考图复刻
+          </button>
           <button className="btn btn-sm" onClick={handleInsertTable} title="插入原生数据表格">
             <Icon name="grid" size={14} /> 插入表格
           </button>
@@ -1590,6 +1598,30 @@ function EditorInner({ design }: { design: Design }) {
             setExportOpen(false);
             const target = searchIndex(doc).find(hit => !('nodes' in hit.object) && hit.object.id === nodeId);
             if(target) locate(target);
+          }}
+        />
+      )}
+
+      {cadImportOpen && (
+        <CadImportDialog
+          page={page}
+          docUnit={doc.canvas.unit}
+          onClose={() => setCadImportOpen(false)}
+          onCommit={({ fileName, nodes: importedNodes, resizePageTo }) => {
+            store.commit((d) => {
+              const nextPages = d.pages.map((p, idx) =>
+                idx === pageIndex
+                  ? {
+                      ...p,
+                      ...(resizePageTo ? { width: resizePageTo.width, height: resizePageTo.height } : {}),
+                      nodes: [...p.nodes, ...importedNodes],
+                    }
+                  : p,
+              );
+              return { ...d, pages: nextPages };
+            }, `导入 CAD (${fileName})`);
+            setSelectedIds(importedNodes.map((n) => n.id));
+            toast(`已导入 CAD 图纸「${fileName}」（${importedNodes.length} 个顶层对象/图层组）`, 'ok');
           }}
         />
       )}
