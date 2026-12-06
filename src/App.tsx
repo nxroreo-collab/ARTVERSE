@@ -1,23 +1,24 @@
 import { LogoLockup } from './components/Logo.tsx';
 import { NavLink, Outlet, Route, Routes } from 'react-router-dom';
-import { useEffect, useState } from 'react';
-import { Icon } from './components/ui.tsx';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import { Icon, Loading } from './components/ui.tsx';
 import { applyTheme, applyUiPrefs, loadPrefs, savePrefs } from './lib/prefs.ts';
 import type { ThemeMode } from './lib/prefs.ts';
-import { BatchPage } from './pages/BatchPage.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
-import { Projects } from './pages/Projects.tsx';
-import { ProjectDetail } from './pages/ProjectDetail.tsx';
-import { Templates } from './pages/Templates.tsx';
-import { Assets } from './pages/Assets.tsx';
 import { ComingSoon, NotFound } from './pages/ComingSoon.tsx';
-import { AiStudio } from './pages/AiStudio.tsx';
-import { BrandCenter } from './pages/BrandCenter.tsx';
-import { OpenApiPage } from './pages/OpenApiPage.tsx';
-import { Settings } from './pages/Settings.tsx';
-import { ShareView } from './pages/ShareView.tsx';
-import { ReviewPage } from './pages/ReviewPage.tsx';
-import { EditorPage } from './editor/EditorPage.tsx';
+
+const Projects = lazy(() => import('./pages/Projects.tsx').then((m) => ({ default: m.Projects })));
+const ProjectDetail = lazy(() => import('./pages/ProjectDetail.tsx').then((m) => ({ default: m.ProjectDetail })));
+const Templates = lazy(() => import('./pages/Templates.tsx').then((m) => ({ default: m.Templates })));
+const Assets = lazy(() => import('./pages/Assets.tsx').then((m) => ({ default: m.Assets })));
+const BatchPage = lazy(() => import('./pages/BatchPage.tsx').then((m) => ({ default: m.BatchPage })));
+const AiStudio = lazy(() => import('./pages/AiStudio.tsx').then((m) => ({ default: m.AiStudio })));
+const BrandCenter = lazy(() => import('./pages/BrandCenter.tsx').then((m) => ({ default: m.BrandCenter })));
+const OpenApiPage = lazy(() => import('./pages/OpenApiPage.tsx').then((m) => ({ default: m.OpenApiPage })));
+const Settings = lazy(() => import('./pages/Settings.tsx').then((m) => ({ default: m.Settings })));
+const ShareView = lazy(() => import('./pages/ShareView.tsx').then((m) => ({ default: m.ShareView })));
+const ReviewPage = lazy(() => import('./pages/ReviewPage.tsx').then((m) => ({ default: m.ReviewPage })));
+const EditorPage = lazy(() => import('./editor/EditorPage.tsx').then((m) => ({ default: m.EditorPage })));
 
 const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: string; soon?: boolean }[] }[] = [
   {
@@ -95,7 +96,9 @@ function Shell() {
       </aside>
 
       <main className="main">
-        <Outlet />
+        <Suspense fallback={<Loading text="正在加载模块…" />}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   );
@@ -114,24 +117,26 @@ export function App() {
   }, []);
 
   return (
-    <Routes>
-      <Route element={<Shell />}>
-        <Route index element={<Dashboard />} />
-        <Route path="projects" element={<Projects />} />
-        <Route path="projects/:projectId" element={<ProjectDetail />} />
-        <Route path="templates" element={<Templates />} />
-        <Route path="assets" element={<Assets />} />
-        <Route path="settings" element={<Settings />} />
-        <Route path="review/:designId" element={<ReviewPage />} />
-        <Route path="ai" element={<AiStudio />} />
-        <Route path="brand" element={<BrandCenter />} />
-        <Route path="batch" element={<BatchPage />} />
-        <Route path="openapi" element={<OpenApiPage />} />
-        <Route path="coming-soon" element={<ComingSoon module="ai" />} />
-        <Route path="*" element={<NotFound />} />
-      </Route>
-      <Route path="editor/:designId" element={<EditorPage />} />
-      <Route path="share/:token" element={<ShareView />} />
-    </Routes>
+    <Suspense fallback={<Loading text="正在加载界面…" />}>
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<Dashboard />} />
+          <Route path="projects" element={<Projects />} />
+          <Route path="projects/:projectId" element={<ProjectDetail />} />
+          <Route path="templates" element={<Templates />} />
+          <Route path="assets" element={<Assets />} />
+          <Route path="settings" element={<Settings />} />
+          <Route path="review/:designId" element={<ReviewPage />} />
+          <Route path="ai" element={<AiStudio />} />
+          <Route path="brand" element={<BrandCenter />} />
+          <Route path="batch" element={<BatchPage />} />
+          <Route path="openapi" element={<OpenApiPage />} />
+          <Route path="coming-soon" element={<ComingSoon module="ai" />} />
+          <Route path="*" element={<NotFound />} />
+        </Route>
+        <Route path="editor/:designId" element={<EditorPage />} />
+        <Route path="share/:token" element={<ShareView />} />
+      </Routes>
+    </Suspense>
   );
 }

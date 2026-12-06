@@ -4,10 +4,12 @@ import type { Guide, RasterNode, Rect, SceneNode } from '../shared/design-schema
 import { cloneNodeWithNewIds, newId, nodeBounds } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import { PageSvg } from '../components/SvgRenderer.tsx';
-import { Icon } from '../components/ui.tsx';
 import { saveRasterLayer } from '../api.ts';
 import { DirectHandles } from './DirectHandles.tsx';
 import { SpatialIndex } from './spatial-index.ts';
+import { CanvasRulers } from './canvas/CanvasRulers.tsx';
+import { ZoomDockBar } from './canvas/ZoomDockBar.tsx';
+import { filterVisibleNodes, filterVisiblePages } from './canvas/viewport.ts';
 import { applyShapeBuilder } from './vector-engine.ts';
 import { RopeStabilizer, type StrokeSample } from '../drawing/stroke-stabilizer.ts';
 import { samplesToBrushPathNode, samplesToPencilPathNode } from '../drawing/vector-brush.ts';
@@ -168,8 +170,18 @@ export function CanvasStage({
 
   const guides = useMemo(() => (doc.guides ?? []).filter((g) => !g.pageId || g.pageId === page?.id), [doc.guides, page?.id]);
 
-  // 节点较多时自动构建空间哈希索引加速框选/点选命中
+  // 节点较多时自动构建空间哈希索引加速框选/点选命中与视口剔除
   const spatialIndex = useMemo(() => (nodes.length >= 60 ? new SpatialIndex(nodes) : null), [nodes]);
+
+  // 多画板 / 千节点视口剔除：屏幕外画板仅渲染轻量占位，屏幕外节点跳过命中层绘制
+  const { visibleIds: visiblePageIds } = useMemo(
+    () => filterVisiblePages(doc.pages, pageIndex, view, area),
+    [doc.pages, pageIndex, view, area],
+  );
+  const visibleHitNodes = useMemo(
+    () => filterVisibleNodes(nodes, spatialIndex, selectedIds, view, area),
+    [nodes, spatialIndex, selectedIds, view, area],
+  );
 
   // 辅助绘图尺叠加参考线（对称轴 / 万花筒 / 透视灭点 / 2.5D 等距）
   const drawRulerOverlay = useMemo(() => {
@@ -1402,15 +1414,29 @@ export function CanvasStage({
               </g>
             ))}
 
-          {/* 内容（线框模式通过 .canvas-content-layer 生效） */}
+          {/* 内容（线框模式通过 .canvas-content-layer 生效；多画板时自动视口剔除屏幕外画板） */}
           <g className="canvas-content-layer">
-            {doc.pages.map((p) => (
-              <PageSvg key={p.id} page={p} doc={doc} idPrefix={`${p.id}_`} />
-            ))}
+            {doc.pages.map((p) =>
+              visiblePageIds.has(p.id) ? (
+                <PageSvg key={p.id} page={p} doc={doc} idPrefix={`${p.id}_`} />
+              ) : (
+                <rect
+                  key={p.id}
+                  x={p.x}
+                  y={p.y}
+                  width={p.width}
+                  height={p.height}
+                  fill="#ffffff"
+                  stroke="#e2e8f0"
+                  strokeWidth={1 / zoom}
+                  pointerEvents="none"
+                />
+              ),
+            )}
           </g>
 
-          {/* 命中层（仅当前画板） */}
-          {nodes.map((node) => {
+          {/* 命中层（仅当前画板，大画板自动视口剔除） */}
+          {visibleHitNodes.map((node) => {
             if (node.visible === false) return null;
             const b = nodeBounds(node);
             return (
@@ -2037,59 +2063,19 @@ export function CanvasStage({
 
       {/* 专业标尺（主/次刻度 + 选区投影高亮 + 实时游标指示 + 自定义零点原点） */}
       {prefs.showRulers && (
-        <>
-          <div className="ruler ruler-h" data-ruler="h" onPointerDown={(e) => startRulerDrag(e, 'y')}>
-            {selectionBounds && (
-              <div
-                className="ruler-sel-h"
-                style={{
-                  left: selectionBounds.x * zoom + view.x,
-                  width: Math.max(2, selectionBounds.width * zoom),
-                }}
-              />
-            )}
-            {rulerX.ticks.map((tk, idx) => (
-              <div
-                key={`rx-${idx}-${tk.value}`}
-                className={`ruler-tick${tk.major ? ' major' : ' minor'}`}
-                style={{ left: tk.world * zoom + view.x }}
-              >
-                {tk.major && <span>{round(tk.value * scaleRatio)}</span>}
-              </div>
-            ))}
-            {cursorScreen && <div className="ruler-cursor-h" style={{ left: cursorScreen.x }} />}
-          </div>
-          <div className="ruler ruler-v" data-ruler="v" onPointerDown={(e) => startRulerDrag(e, 'x')}>
-            {selectionBounds && (
-              <div
-                className="ruler-sel-v"
-                style={{
-                  top: selectionBounds.y * zoom + view.y,
-                  height: Math.max(2, selectionBounds.height * zoom),
-                }}
-              />
-            )}
-            {rulerY.ticks.map((tk, idx) => (
-              <div
-                key={`ry-${idx}-${tk.value}`}
-                className={`ruler-tick${tk.major ? ' major' : ' minor'}`}
-                style={{ top: tk.world * zoom + view.y }}
-              >
-                {tk.major && <span>{round(tk.value * scaleRatio)}</span>}
-              </div>
-            ))}
-            {cursorScreen && <div className="ruler-cursor-v" style={{ top: cursorScreen.y }} />}
-          </div>
-          <div
-            className={`ruler-corner${originOffset.x !== 0 || originOffset.y !== 0 ? ' custom-origin' : ''}`}
-            data-ruler-origin="1"
-            title="拖拽可重设标尺零点 (0,0)，双击复位到画板左上角"
-            onPointerDown={startOriginDrag}
-            onDoubleClick={() => setOriginOffset({ x: 0, y: 0 })}
-          >
-            {unit}
-          </div>
-        </>
+        <CanvasRulers
+          unit={unit}
+          view={view}
+          scaleRatio={scaleRatio}
+          selectionBounds={selectionBounds}
+          rulerXTicks={rulerX.ticks}
+          rulerYTicks={rulerY.ticks}
+          cursorScreen={cursorScreen}
+          originOffset={originOffset}
+          onStartRulerDrag={startRulerDrag}
+          onStartOriginDrag={startOriginDrag}
+          onResetOrigin={() => setOriginOffset({ x: 0, y: 0 })}
+        />
       )}
 
       {/* 参考线 / 原点拖拽坐标气泡 */}
@@ -2150,61 +2136,14 @@ export function CanvasStage({
 
       {zoomDock &&
         createPortal(
-          <div className="zoom-bar">
-            <button className="btn btn-ghost btn-icon" title="缩小" onClick={() => zoomBy(1 / 1.25)}>
-              <Icon name="zoom-out" size={15} />
-            </button>
-            <button
-              className="btn btn-ghost zoom-value"
-              title="回到 100%"
-              onClick={() => {
-                const cx = area.w / 2;
-                const cy = area.h / 2;
-                setView({ x: cx - ((cx - view.x) / zoom) * 1, y: cy - ((cy - view.y) / zoom) * 1, zoom: 1 });
-              }}
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button className="btn btn-ghost btn-icon" title="放大" onClick={() => zoomBy(1.25)}>
-              <Icon name="zoom-in" size={15} />
-            </button>
-            <div className="zoom-sep" />
-            {[0.25, 0.5, 1, 2, 4].map((z) => (
-              <button
-                key={z}
-                className="btn btn-ghost btn-icon zoom-step"
-                title={`缩放到 ${Math.round(z * 100)}%`}
-                onClick={() => {
-                  const cx = area.w / 2;
-                  const cy = area.h / 2;
-                  setView({ x: cx - ((cx - view.x) / zoom) * z, y: cy - ((cy - view.y) / zoom) * z, zoom: z });
-                }}
-              >
-                {Math.round(z * 100)}
-              </button>
-            ))}
-            <div className="zoom-sep" />
-            <button className="btn btn-ghost btn-icon" title="适应画板 (Ctrl+0)" onClick={fitPage}>
-              <Icon name="fit" size={15} />
-            </button>
-            <button
-              className="btn btn-ghost btn-icon"
-              title="缩放到选中"
-              disabled={!selectionBounds}
-              onClick={() => {
-                if (!selectionBounds) return;
-                const pad = 120;
-                const z = Math.max(0.02, Math.min((area.w - pad) / Math.max(1, selectionBounds.width), (area.h - pad) / Math.max(1, selectionBounds.height)));
-                setView({
-                  x: (area.w - selectionBounds.width * z) / 2 - selectionBounds.x * z,
-                  y: (area.h - selectionBounds.height * z) / 2 - selectionBounds.y * z,
-                  zoom: z,
-                });
-              }}
-            >
-              <Icon name="search" size={15} />
-            </button>
-          </div>,
+          <ZoomDockBar
+            view={view}
+            area={area}
+            selectionBounds={selectionBounds}
+            onZoomBy={zoomBy}
+            onSetView={setView}
+            onFitPage={fitPage}
+          />,
           zoomDock,
         )}
     </div>

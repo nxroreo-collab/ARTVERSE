@@ -18,5 +18,19 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('react-dom') || id.includes('react-router') || id.includes('/react/')) return 'vendor-react';
+          if (id.includes('jspdf') || id.includes('svg2pdf') || id.includes('html2canvas') || id.includes('dompurify') || id.includes('canvg')) {
+            return 'vendor-pdf';
+          }
+          if (id.includes('clipper-lib') || id.includes('svgpath')) return 'vendor-geometry';
+          if (id.includes('papaparse') || id.includes('zod')) return 'vendor-data';
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -30,18 +30,30 @@ type Action =
 
 const MAX_HISTORY = 100;
 
-function reducer(state: EditorState, action: Action): EditorState {
+/** 根据文档画板数与节点规模动态调整历史步数上限，防止 80+ 画板批量订单内存膨胀 */
+export function maxHistoryForDoc(doc: DesignDocument): number {
+  const pageCount = doc.pages.length;
+  let approxNodes = 0;
+  for (const p of doc.pages) approxNodes += p.nodes.length;
+  if (pageCount >= 60 || approxNodes >= 1500) return 30;
+  if (pageCount >= 20 || approxNodes >= 500) return 60;
+  return MAX_HISTORY;
+}
+
+export function editorReducer(state: EditorState, action: Action): EditorState {
   switch (action.type) {
     case 'commit': {
       const next = action.fn(state.doc);
       if (next === state.doc) return state;
+      const flowed = reflowAutoLayouts(next);
+      const cap = maxHistoryForDoc(flowed);
       // 提交后统一执行自动布局，保证「开着布局的编组」始终成立
       const entry: HistoryEntry = { doc: state.doc, label: state.currentLabel, at: state.currentAt };
       return {
-        doc: reflowAutoLayouts(next),
+        doc: flowed,
         currentLabel: action.label ?? '编辑画布',
         currentAt: Date.now(),
-        past: [...state.past, entry].slice(-MAX_HISTORY),
+        past: [...state.past, entry].slice(-cap),
         future: [],
         saved: state.saved,
       };
@@ -49,12 +61,13 @@ function reducer(state: EditorState, action: Action): EditorState {
     case 'live':
       return { ...state, doc: reflowAutoLayouts(action.fn(state.doc)) };
     case 'push': {
+      const cap = maxHistoryForDoc(state.doc);
       const entry: HistoryEntry = { doc: action.snapshot, label: action.label ?? '画布变换', at: Date.now() };
       return {
         ...state,
         currentLabel: action.label ?? '画布变换',
         currentAt: Date.now(),
-        past: [...state.past, entry].slice(-MAX_HISTORY),
+        past: [...state.past, entry].slice(-cap),
         future: [],
       };
     }
@@ -75,11 +88,12 @@ function reducer(state: EditorState, action: Action): EditorState {
       if (state.future.length === 0) return state;
       const next = state.future[0];
       const currentEntry: HistoryEntry = { doc: state.doc, label: state.currentLabel, at: state.currentAt };
+      const cap = maxHistoryForDoc(next.doc);
       return {
         doc: next.doc,
         currentLabel: next.label,
         currentAt: next.at,
-        past: [...state.past, currentEntry].slice(-MAX_HISTORY),
+        past: [...state.past, currentEntry].slice(-cap),
         future: state.future.slice(1),
         saved: state.saved,
       };
@@ -120,7 +134,7 @@ function reducer(state: EditorState, action: Action): EditorState {
 }
 
 export function useEditorStore(initial: DesignDocument) {
-  const [state, dispatch] = useReducer(reducer, {
+  const [state, dispatch] = useReducer(editorReducer, {
     doc: initial,
     currentLabel: '打开文档',
     currentAt: Date.now(),
