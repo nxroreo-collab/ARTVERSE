@@ -6,6 +6,7 @@ import { ToastProvider } from './components/ui.tsx';
 // 设计令牌必须先于样式加载（styles.css 与 editor.css 都只消费变量）
 import './tokens.css';
 import './styles.css';
+import './glass.css';
 
 const container = document.getElementById('root');
 if (!container) throw new Error('找不到 #root 挂载点');

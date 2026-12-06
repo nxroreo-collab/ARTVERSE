@@ -16,6 +16,10 @@ import { workbenchRouter } from './modules/workbench.ts';
 import { collabRouter } from './modules/collab.ts';
 import { backupRouter } from './modules/backup.ts';
 import { fontsRouter } from './modules/fonts.ts';
+import { brandsRouter } from './modules/brands.ts';
+import { aiRouter } from './modules/ai.ts';
+import { rasterRouter } from './modules/raster.ts';
+import { openapiManageRouter, v1Router } from './modules/openapi.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? '127.0.0.1';
@@ -37,7 +41,7 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '20mb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ data: { ok: true, version: '0.7.0', dataDir: DATA_DIR } });
+  res.json({ data: { ok: true, version: '2.0.0', dataDir: DATA_DIR } });
 });
 
 app.use('/api/workbench', workbenchRouter);
@@ -45,6 +49,11 @@ app.use('/api/projects', projectsRouter);
 app.use('/api/templates', templatesRouter);
 app.use('/api/assets', assetsRouter);
 app.use('/api/designs', designsRouter);
+app.use('/api/brands', brandsRouter);
+app.use('/api/ai', aiRouter);
+app.use('/api/raster', rasterRouter);
+app.use('/api/openapi', openapiManageRouter);
+app.use('/api/v1', v1Router);
 app.use('/api', collabRouter);
 app.use('/api', backupRouter);
 app.use('/api', fontsRouter);

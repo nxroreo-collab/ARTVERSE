@@ -5,10 +5,11 @@
  *   ExportDialog(props: { doc, designName, selectedNodes?, onClose, onLocate?, batchDesigns? })
  *
  * 说明：
- * - 「当前画板」用弹窗内的画板下拉选择，不依赖外部当前页状态（签名里没有 currentPageIndex）
+ * - 「当前画板」用弹窗内的画板下拉选择，不依赖外部外部切页；打开时从 initialPageIndex 开始
  * - PDF 为图像型（整页栅格化嵌入），UI 上明确标注；PDF 额外提供色彩空间：RGB（默认）或 CMYK（无 ICC 的 DeviceCMYK）
  * - 批量导出逐项串行，失败项可在队列里单独重试
  */
+import { pageToSvgString } from '../render/svg.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import type { DesignDocument, SceneNode } from '../shared/design-schema.ts';
@@ -16,6 +17,7 @@ import {
   buildSelectionDocument,
   collectExportJobs,
   describeJobs,
+  effectiveDocForJob,
   downloadArtifact,
   packageArtifacts,
   renderExportJob,
@@ -28,6 +30,7 @@ import type { ExportTaskState } from '../export/queue.ts';
 import type { ExportArtifact, ExportFormat, ExportOptions, ExportPreset, ExportRange } from '../export/types.ts';
 import type { PdfColorSpace } from '../export/pdf.ts';
 import { documentWithOutlinedText, findNodesByIds } from '../fonts/outline.ts';
+import { loadPrefs as loadAppPrefs } from '../lib/prefs.ts';
 import {
   DPI_MAX,
   DPI_MIN,
@@ -98,7 +101,7 @@ function CheckRow({
 function ProgressBar({ value }: { value: number }) {
   const percent = Math.max(0, Math.min(100, Math.round(value * 100)));
   return (
-    <div style={{ height: 5, background: '#eef0f3', borderRadius: 999, overflow: 'hidden' }}>
+    <div style={{ height: 5, background: 'var(--c-surface-3)', borderRadius: 999, overflow: 'hidden' }}>
       <div style={{ width: `${percent}%`, height: '100%', background: 'var(--brand)', transition: 'width 0.18s ease' }} />
     </div>
   );
@@ -121,6 +124,7 @@ function StatusDot({ status }: { status: ExportTaskState['status'] }) {
 export function ExportDialog(props: {
   doc: DesignDocument;
   designName: string;
+  initialPageIndex?: number;
   selectedNodes?: SceneNode[];
   onClose: () => void;
   onLocate?: (nodeId: string) => void;
@@ -132,23 +136,28 @@ export function ExportDialog(props: {
   // px 稿的 1x 就应该是文档像素本身：DPI 只影响位图密度，默认按 96 换算；
   // mm 稿才用文档 DPI（印刷场景）。之前 px 稿沿用文档 DPI=300，导致 1x 被放大 3.1 倍。
   const isPxDoc = doc.canvas.unit === 'px';
-  const initialDpi = clampDpi(isPxDoc ? 96 : doc.canvas.dpi || 300);
+  const savedExport = useMemo(() => loadAppPrefs().exportDefaults, []);
+  const initialDpi = clampDpi(isPxDoc ? 96 : doc.canvas.dpi || savedExport.dpi || 300);
 
   const [options, setOptions] = useState<ExportOptions>(() => ({
-    format: 'png',
+    format: savedExport.format,
     range: 'page',
-    pageIndex: 0,
-    scale: 1,
+    pageIndex: props.initialPageIndex ?? 0,
+    scale: savedExport.scale,
     dpi: initialDpi,
-    withBleed: false,
+    withBleed: savedExport.withBleed,
     cropMarks: false,
-    transparent: false,
+    transparent: savedExport.transparent && (savedExport.format === 'png' || savedExport.format === 'svg'),
   }));
   const [dpiText, setDpiText] = useState(String(initialDpi));
   /** PDF 专用：位图色彩空间（RGB 默认；CMYK 为无 ICC 的 DeviceCMYK） */
-  const [pdfColorSpace, setPdfColorSpace] = useState<PdfColorSpace>('rgb');
+  const [pdfColorSpace, setPdfColorSpace] = useState<PdfColorSpace>(() => (savedExport.pdfMode === 'cmyk' ? 'cmyk' : 'rgb'));
+  /** PDF 专用：真矢量 PDF 模式（使用 svg2pdf 保留路径与 TrimBox/BleedBox） */
+  const [vectorPdf, setVectorPdf] = useState(() => savedExport.pdfMode === 'vector');
+  /** DXF 专用：仅导出刀版/专色层 */
+  const [dxfCutOnly, setDxfCutOnly] = useState(false);
   /** 导出前把文字转曲（PDF / SVG 有效）；默认关闭 */
-  const [outlineEnabled, setOutlineEnabled] = useState(false);
+  const [outlineEnabled, setOutlineEnabled] = useState(() => savedExport.outlineText);
   const [outlineProgress, setOutlineProgress] = useState<{ done: number; total: number } | null>(null);
   const [batchEnabled, setBatchEnabled] = useState(false);
   const [presets, setPresets] = useState<ExportPreset[]>([]);
@@ -256,6 +265,18 @@ export function ExportDialog(props: {
     }
   }, [doc, designName, options, selectedNodes, batchDesigns, batchEnabled]);
 
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const previewJob = jobsPreview[Math.min(previewIndex, jobsPreview.length - 1)];
+  const output = useMemo(() => previewJob ? effectiveDocForJob(previewJob,options) : null, [previewJob,options]);
+  const previewPage = output?.doc.pages[output.pageIndex];
+  const previewSvg = useMemo(() => {
+    if (!output) return '';
+    const { doc: original, pageIndex: i } = output;
+    const preview = options.transparent && (options.format === 'png' || options.format === 'svg')
+      ? {...original, pages: original.pages.map((p,j) => j===i ? {...p,background:{kind:'none' as const}} : p)}
+      : original;
+    return pageToSvgString(preview, { pageIndex:i, withBleed:options.withBleed || options.cropMarks, cropMarks:options.cropMarks });
+  }, [output, options.transparent, options.format, options.withBleed, options.cropMarks]);
   const planned = useMemo(() => {
     try {
       return describeJobs(jobsPreview, options);
@@ -303,8 +324,12 @@ export function ExportDialog(props: {
       // JPG/PDF 不支持透明，切换格式时归一化，避免 UI 状态与产物不一致
       transparent: prev.transparent && (format === 'png' || format === 'svg'),
     }));
-    // 色彩空间只对 PDF 有意义；切到其它格式时回到默认 RGB，避免隐藏状态
-    if (format !== 'pdf') setPdfColorSpace('rgb');
+    // 色彩空间与矢量模式只对 PDF 有意义；切到其它格式时复位
+    if (format !== 'pdf') {
+      setPdfColorSpace('rgb');
+      setVectorPdf(false);
+    }
+    if (format !== 'dxf') setDxfCutOnly(false);
     // 文字转曲只对 PDF / SVG 有效，切到其它格式时关掉开关
     if (format !== 'pdf' && format !== 'svg') setOutlineEnabled(false);
   };
@@ -427,7 +452,12 @@ export function ExportDialog(props: {
       jobs.map((job) => ({
         id: job.id,
         label: job.label,
-        run: (reportProgress) => renderExportJob(job, runOptions, reportProgress, { colorSpace: runColorSpace }),
+        run: (reportProgress) =>
+          renderExportJob(job, runOptions, reportProgress, {
+            colorSpace: runColorSpace,
+            vectorPdf: options.format === 'pdf' && vectorPdf,
+            dxfCutOnly: options.format === 'dxf' && dxfCutOnly,
+          }),
       })),
     );
     queueRef.current = queue;
@@ -542,11 +572,17 @@ export function ExportDialog(props: {
             取消
           </button>
           <button className="btn btn-primary" onClick={() => void startExport()} disabled={!canExport}>
-            {busy ? '导出中…' : '开始导出'}
+            {busy ? '导出中…' : `导出 ${jobsPreview.length > 1 ? jobsPreview.length+' 项' : previewJob?.pageName ?? '当前画板'} · ${options.format.toUpperCase()}`}
           </button>
         </>
       }
     >
+      <div className="delivery-layout"><aside className="delivery-preview"><h3>制作预览</h3>
+        {jobsPreview.length > 1 && <select aria-label="预览输出项" value={Math.min(previewIndex,jobsPreview.length-1)} onChange={e=>setPreviewIndex(Number(e.target.value))}>{jobsPreview.map((job,i)=><option key={job.id} value={i}>{job.label}</option>)}</select>}
+        <div className="delivery-sheet" dangerouslySetInnerHTML={{__html:previewSvg}}/>
+        {previewPage && <><strong>{previewJob.pageName}</strong><span>成品尺寸 · {previewPage.width} × {previewPage.height} {previewJob.doc.canvas.unit}</span>
+        <span>出血 · {options.withBleed || options.cropMarks ? previewJob.doc.canvas.bleed : 0} {previewJob.doc.canvas.unit}</span></>}
+      </aside>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         <div className="form-grid cols-2">
           {/* 格式 */}
@@ -563,27 +599,47 @@ export function ExportDialog(props: {
             {options.format === 'pdf' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="chip active">图像型 PDF（非矢量文字）</span>
-                  <span className="chip">{pdfColorSpace === 'cmyk' ? 'DeviceCMYK · 无 ICC' : 'DeviceRGB · 无 ICC'}</span>
+                  <span className="chip active">{vectorPdf ? '真矢量 PDF（保留缩放路径 + 印前框）' : '图像型 PDF（非矢量文字）'}</span>
+                  <span className="chip">{pdfColorSpace === 'cmyk' && !vectorPdf ? 'DeviceCMYK · 无 ICC' : 'DeviceRGB · 无 ICC'}</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span className="hint">色彩空间</span>
-                  <Seg
-                    value={pdfColorSpace}
-                    options={[
-                      { value: 'rgb' as PdfColorSpace, label: 'RGB（屏幕/数码印刷）' },
-                      { value: 'cmyk' as PdfColorSpace, label: 'CMYK（胶印，无 ICC）' },
-                    ]}
-                    onChange={setPdfColorSpace}
-                  />
-                </div>
-                {pdfColorSpace === 'cmyk' ? (
-                  <div className="hint" style={{ color: 'var(--warn)' }}>
-                    DeviceCMYK 直接输出，未嵌入 ICC 色彩配置，不同印刷厂的显色可能不一致；需要色彩管理请走 ICC 流程。
-                  </div>
-                ) : (
-                  <div className="hint">DeviceRGB 输出，屏幕/数码印刷直接可用；不嵌入 ICC 色彩配置。</div>
+                <CheckRow
+                  checked={vectorPdf}
+                  onChange={setVectorPdf}
+                  label="启用真矢量 PDF 输出"
+                  hint="保留可无限缩放的矢量路径与 TrimBox/BleedBox；搭配「文字转曲」即可直接发印刷厂。"
+                />
+                {!vectorPdf && (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="hint">色彩空间</span>
+                      <Seg
+                        value={pdfColorSpace}
+                        options={[
+                          { value: 'rgb' as PdfColorSpace, label: 'RGB（屏幕/数码印刷）' },
+                          { value: 'cmyk' as PdfColorSpace, label: 'CMYK（胶印，无 ICC）' },
+                        ]}
+                        onChange={setPdfColorSpace}
+                      />
+                    </div>
+                    {pdfColorSpace === 'cmyk' ? (
+                      <div className="hint" style={{ color: 'var(--warn)' }}>
+                        DeviceCMYK 直接输出，未嵌入 ICC 色彩配置，不同印刷厂的显色可能不一致；需要色彩管理请走 ICC 流程。
+                      </div>
+                    ) : (
+                      <div className="hint">DeviceRGB 输出，屏幕/数码印刷直接可用；不嵌入 ICC 色彩配置。</div>
+                    )}
+                  </>
                 )}
+              </div>
+            )}
+            {options.format === 'dxf' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <CheckRow
+                  checked={dxfCutOnly}
+                  onChange={setDxfCutOnly}
+                  label="仅导出刀版 / 专色轮廓层"
+                  hint="只输出名称含「刀线/CutContour」或带专色标记的路径，方便直接发激光切割/雕刻机。"
+                />
               </div>
             )}
             {options.format === 'jpg' && <div className="hint">JPG 为有损压缩（质量 92%），透明区域自动填白。</div>}
@@ -638,7 +694,7 @@ export function ExportDialog(props: {
               <div
                 style={{
                   border: '1px solid var(--line)',
-                  background: '#f9fafb',
+                  background: 'var(--glass)',
                   borderRadius: 8,
                   padding: '9px 11px',
                   display: 'flex',
@@ -900,6 +956,7 @@ export function ExportDialog(props: {
             )}
           </Section>
         )}
+      </div>
       </div>
     </Modal>
   );

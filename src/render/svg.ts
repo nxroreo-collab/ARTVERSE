@@ -46,7 +46,9 @@ export function textWidth(text: string, fontSize: number, fontWeight: number, fo
   return (ctx.measureText(text).width / 100) * fontSize;
 }
 
-/** 按宽度断行：CJK 逐字断，拉丁按空格优先，超长单词硬断 */
+const NO_LINE_START = /^[，。、；：！？》）】」』”’.,;:!?)\]]$/;
+
+/** 按宽度断行：CJK 逐字断 + 中文行首避头标点禁则，拉丁按空格优先，超长单词硬断 */
 export function wrapLines(text: string, maxWidth: number, fontSize: number, fontWeight: number, fontFamily: string): string[] {
   const hard = text.split('\n');
   const out: string[] = [];
@@ -65,6 +67,22 @@ export function wrapLines(text: string, maxWidth: number, fontSize: number, font
     for (const ch of paragraph) {
       const w = textWidth(ch, fontSize, fontWeight, fontFamily);
       if (lineW + w > maxWidth && line !== '') {
+        // 中文避头标点禁则：标点不单独落在下一行行首
+        if (NO_LINE_START.test(ch)) {
+          if (lineW + w <= maxWidth + fontSize * 0.65) {
+            line += ch;
+            flush();
+            continue;
+          }
+          const chars = Array.from(line);
+          if (chars.length >= 2) {
+            const carried = chars.pop()!;
+            out.push(chars.join(''));
+            line = carried + ch;
+            lineW = textWidth(line, fontSize, fontWeight, fontFamily);
+            continue;
+          }
+        }
         // 拉丁词优先在空格处断
         const lastSpace = line.lastIndexOf(' ');
         if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch)) {
@@ -222,6 +240,47 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
     return `<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
   }
 
+  // 原生竖排文字（自上而下、从右向左分列，精确逐字定位，100% 兼容 SVG/PNG/PDF 导出）
+  if (node.direction === 'vertical') {
+    const stepY = node.fontSize * node.lineHeight + (node.letterSpacing ?? 0);
+    const colW = node.fontSize * 1.25;
+    const wrap = node.wrap !== false;
+    const maxPerCol = wrap && node.height > stepY ? Math.max(1, Math.floor(node.height / stepY)) : Infinity;
+    const cols: string[][] = [];
+    for (const para of node.text.split('\n')) {
+      const chars = Array.from(para);
+      if (chars.length === 0) {
+        cols.push([' ']);
+        continue;
+      }
+      for (let i = 0; i < chars.length; i += maxPerCol) {
+        cols.push(chars.slice(i, i + maxPerCol));
+      }
+    }
+    const totalCols = Math.max(1, cols.length);
+    const startRightX =
+      node.align === 'center'
+        ? node.x + node.width / 2 + ((totalCols - 1) * colW) / 2
+        : node.align === 'left'
+          ? node.x + colW / 2 + (totalCols - 1) * colW
+          : node.x + node.width - colW / 2;
+    const vSpans: string[] = [];
+    cols.forEach((col, ci) => {
+      const cx = startRightX - ci * colW;
+      col.forEach((ch, ri) => {
+        const cy = node.y + node.fontSize * 0.88 + ri * stepY;
+        vSpans.push(`<tspan x="${num(cx)}" y="${num(cy)}">${escapeXml(ch)}</tspan>`);
+      });
+    });
+    const fill = node.outlineOnly ? 'none' : escapeXml(node.color);
+    const strokeAttr = node.outlineOnly
+      ? ` stroke="${escapeXml(node.color)}" stroke-width="${num(node.fontSize * 0.05)}"`
+      : node.stroke
+        ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
+        : '';
+    return `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}" text-anchor="middle" xml:space="preserve">${vSpans.join('')}</text>`;
+  }
+
   const wrap = node.wrap !== false;
   const lines = wrap ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
   const lineH = node.fontSize * node.lineHeight;
@@ -273,6 +332,13 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
  * 用于「文字溢出文本框」检测与「按内容调整高度」。
  */
 export function measureTextBlock(node: TextNode): { lines: number; height: number; overflow: number } {
+  if (node.direction === 'vertical') {
+    const stepY = node.fontSize * node.lineHeight + (node.letterSpacing ?? 0);
+    const paras = node.text.split('\n');
+    const maxLen = Math.max(1, ...paras.map((p) => Array.from(p).length));
+    const height = Math.ceil(maxLen * stepY);
+    return { lines: paras.length, height, overflow: height - node.height };
+  }
   const wrap = node.wrap !== false;
   const lines = wrap
     ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily)
@@ -286,18 +352,23 @@ export function measureTextBlock(node: TextNode): { lines: number; height: numbe
 /* ------------------------------------------------------------------ 节点 */
 
 function nodeTransform(node: SceneNode): string {
-  if (!node.rotation) return '';
+  const ops: string[] = [];
   const b = nodeBounds(node);
-  return ` transform="rotate(${num(node.rotation)} ${num(b.x + b.width / 2)} ${num(b.y + b.height / 2)})"`;
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  if (node.rotation) ops.push(`rotate(${num(node.rotation)} ${num(cx)} ${num(cy)})`);
+  if (node.skewX) ops.push(`translate(${num(cx)} ${num(cy)}) skewX(${num(node.skewX)}) translate(${num(-cx)} ${num(-cy)})`);
+  if (node.skewY) ops.push(`translate(${num(cx)} ${num(cy)}) skewY(${num(node.skewY)}) translate(${num(-cx)} ${num(-cy)})`);
+  return ops.length ? ` transform="${ops.join(' ')}"` : '';
 }
 
-function nodeCommonAttrs(node: SceneNode, ctx: RenderCtx): string {
+function nodeCommonAttrs(node: SceneNode, ctx: RenderCtx, includeRotation = true): string {
   const parts: string[] = [];
   if (node.opacity !== undefined && node.opacity !== 1) parts.push(`opacity="${num(node.opacity)}"`);
   if (node.blendMode && node.blendMode !== 'normal') parts.push(`style="mix-blend-mode:${node.blendMode}"`);
   const fx = effectsMarkup(node, ctx);
   if (fx) parts.push(`filter="${fx}"`);
-  parts.push(nodeTransform(node));
+  if (includeRotation) parts.push(nodeTransform(node));
   return parts.filter(Boolean).join(' ');
 }
 
@@ -322,7 +393,32 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
   switch (node.type) {
     case 'rect': {
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
-      return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(Math.max(0, node.width))}" height="${num(Math.max(0, node.height))}" rx="${num(node.cornerRadius ?? 0)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+      const w = Math.max(0, node.width);
+      const h = Math.max(0, node.height);
+      const radii = node.cornerRadii;
+      if (radii && radii.some((r) => r !== radii[0])) {
+        const maxR = Math.min(w, h) / 2;
+        const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(maxR, r)));
+        const x = node.x;
+        const y = node.y;
+        const d = [
+          `M ${num(x + tl)} ${num(y)}`,
+          `H ${num(x + w - tr)}`,
+          tr > 0 ? `A ${num(tr)} ${num(tr)} 0 0 1 ${num(x + w)} ${num(y + tr)}` : '',
+          `V ${num(y + h - br)}`,
+          br > 0 ? `A ${num(br)} ${num(br)} 0 0 1 ${num(x + w - br)} ${num(y + h)}` : '',
+          `H ${num(x + bl)}`,
+          bl > 0 ? `A ${num(bl)} ${num(bl)} 0 0 1 ${num(x)} ${num(y + h - bl)}` : '',
+          `V ${num(y + tl)}`,
+          tl > 0 ? `A ${num(tl)} ${num(tl)} 0 0 1 ${num(x + tl)} ${num(y)}` : '',
+          'Z',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `<path d="${d}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+      }
+      const rx = radii ? radii[0] : (node.cornerRadius ?? 0);
+      return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(w)}" height="${num(h)}" rx="${num(rx)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
     }
     case 'ellipse': {
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
@@ -355,7 +451,76 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
       // 路径记录在自身坐标系里，通过 translate 落到页面位置。
       // id 必须输出：沿路径文字用 `href="#<pathId>"` 引用它，缺 id 会导致引用断链。
-      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}${node.opacity !== undefined && node.opacity !== 1 ? ` opacity="${num(node.opacity)}"` : ''}/>`;
+      const skew = `${node.skewX ? ` skewX(${num(node.skewX)})` : ''}${node.skewY ? ` skewY(${num(node.skewY)})` : ''}`;
+      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}${skew}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx, false)}/>`;
+    }
+    case 'brushPath': {
+      const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
+      const drawD = node.outlineD || node.d;
+      const skew = `${node.skewX ? ` skewX(${num(node.skewX)})` : ''}${node.skewY ? ` skewY(${num(node.skewY)})` : ''}`;
+      const tf = `translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}${skew}`;
+      if (node.outlineD) {
+        return `<path id="${escapeXml(node.id)}" d="${escapeXml(drawD)}" transform="${tf}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx, false)}/>`;
+      }
+      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="${tf}" fill="none" stroke="${fill}" stroke-width="${num(node.baseWidth)}" stroke-linecap="round" stroke-linejoin="round" ${nodeCommonAttrs(node, ctx, false)}/>`;
+    }
+    case 'raster': {
+      if (!node.src) {
+        return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" fill="none" stroke="#94a3b8" stroke-dasharray="4 4" ${nodeCommonAttrs(node, ctx)}/>`;
+      }
+      const adj = node.adjustments;
+      const filterStyle = adj
+        ? ` style="filter:${[
+            adj.brightness !== undefined ? `brightness(${num(adj.brightness)})` : '',
+            adj.contrast !== undefined ? `contrast(${num(adj.contrast)})` : '',
+            adj.saturation !== undefined ? `saturate(${num(adj.saturation)})` : '',
+            adj.blur !== undefined ? `blur(${num(adj.blur)})` : '',
+            adj.tint !== undefined ? `hue-rotate(${num(adj.tint)}deg)` : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}"`
+        : '';
+      return `<g ${nodeCommonAttrs(node, ctx)}><image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${escapeXml(node.src)}" preserveAspectRatio="none"${filterStyle}/></g>`;
+    }
+    case 'table': {
+      const colWidths = node.colWidths;
+      const rowHeights = node.rowHeights;
+      const borderColor = escapeXml(node.borderColor ?? '#cbd5e1');
+      const borderWidth = node.borderWidth ?? 1;
+      const fontSize = node.fontSize ?? 14;
+      const fontFamily = escapeXml(node.fontFamily ?? 'sans-serif');
+      const headerFill = escapeXml(node.headerFill ?? '#1e293b');
+      const headerColor = escapeXml(node.headerColor ?? '#ffffff');
+      const cellColor = escapeXml(node.cellColor ?? '#0f172a');
+      const parts: string[] = [];
+      let cy = node.y;
+      rowHeights.forEach((rh, rIdx) => {
+        let cx = node.x;
+        const isHeader = Boolean(node.headerRow && rIdx === 0);
+        const isStripe = Boolean(node.striped && !isHeader && rIdx % 2 === 0);
+        colWidths.forEach((cw, cIdx) => {
+          const cell = node.cells[rIdx]?.[cIdx] ?? { text: '' };
+          const bg = cell.fill ? escapeXml(cell.fill) : isHeader ? headerFill : isStripe ? '#f8fafc' : '#ffffff';
+          const tc = cell.color ? escapeXml(cell.color) : isHeader ? headerColor : cellColor;
+          parts.push(
+            `<rect x="${num(cx)}" y="${num(cy)}" width="${num(cw)}" height="${num(rh)}" fill="${bg}"${borderWidth > 0 ? ` stroke="${borderColor}" stroke-width="${num(borderWidth)}"` : ''}/>`,
+          );
+          if (cell.text) {
+            const align = cell.align ?? (isHeader ? 'center' : 'left');
+            const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
+            const pad = Math.min(cw * 0.12, fontSize * 0.6);
+            const tx = align === 'center' ? cx + cw / 2 : align === 'right' ? cx + cw - pad : cx + pad;
+            const ty = cy + rh / 2 + fontSize * 0.35;
+            const fw = cell.bold || isHeader ? 700 : 400;
+            parts.push(
+              `<text x="${num(tx)}" y="${num(ty)}" fill="${tc}" font-size="${num(fontSize)}" font-family="${fontFamily}" font-weight="${fw}" text-anchor="${anchor}">${escapeXml(cell.text)}</text>`,
+            );
+          }
+          cx += cw;
+        });
+        cy += rh;
+      });
+      return `<g ${nodeCommonAttrs(node, ctx)}>${parts.join('')}</g>`;
     }
     case 'bool': {
       const kids = node.children.map((c) => renderNode(c, ctx)).join('');
@@ -419,8 +584,20 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       return `<g ${nodeCommonAttrs(node, ctx)}><g clip-path="url(#${clipId})">${imageMarkup}</g></g>`;
     }
     case 'group': {
-      const inner = node.children.map((c) => renderNode(c, ctx)).join('');
       let clip = '';
+      if (node.clip && node.children.length >= 2) {
+        // 专业剪贴蒙版（对齐 CDR PowerClip / AI Clipping Mask）：以底层容器节点（children[0]）精确裁剪上层内容
+        const clipId = nextId(ctx, 'gc');
+        const maskNode = node.children[0];
+        ctx.defs.push(`<clipPath id="${clipId}">${renderNode(maskNode, ctx)}</clipPath>`);
+        const baseMarkup = renderNode(maskNode, ctx);
+        const clippedKids = node.children
+          .slice(1)
+          .map((c) => renderNode(c, ctx))
+          .join('');
+        return `<g ${nodeCommonAttrs(node, ctx)}>${baseMarkup}<g clip-path="url(#${clipId})">${clippedKids}</g></g>`;
+      }
+      const inner = node.children.map((c) => renderNode(c, ctx)).join('');
       if (node.clip) {
         const clipId = nextId(ctx, 'gc');
         const b = nodeBounds(node);

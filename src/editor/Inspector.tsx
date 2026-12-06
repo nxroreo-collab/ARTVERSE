@@ -1,18 +1,22 @@
 import { useMemo, useState } from 'react';
 import type { Asset } from '../shared/api-types.ts';
-import type { BoolOp, Effect, Paint, SceneNode, Stroke, TextNode } from '../shared/design-schema.ts';
-import { nodeBounds, unionBounds } from '../shared/design-schema.ts';
+import type { BoolOp, Effect, Paint, SceneNode, Stroke, TextNode, Unit } from '../shared/design-schema.ts';
+import { findNode, nodeBounds, unionBounds } from '../shared/design-schema.ts';
 import type { BlendMode } from '../shared/design-schema.ts';
 import { Icon, Modal } from '../components/ui.tsx';
-import { setAssetFavorite } from '../api.ts';
+import type { LeftTab } from './LeftPanel.tsx';
 import {
+  addGuidesBatchCommand,
   alignCommand,
   booleanCommand,
+  clearGuidesCommand,
+  clipMaskCommand,
   copyStyleCommand,
   createComponentCommand,
   deleteCommand,
   distributeCommand,
   duplicateCommand,
+  flipCommand,
   groupCommand,
   hasStyleClipboard,
   moveToCommand,
@@ -22,12 +26,17 @@ import {
   replaceColorCommand,
   replaceTextCommand,
   resizeCommand,
+  rotateByCommand,
   setLayoutCommand,
   setNoteCommand,
+  stepRepeatCommand,
+  toggleGuideLockCommand,
   ungroupCommand,
 } from './commands.ts';
+import { generateGuidePresets, resizeRectByAnchor } from './geometry-aids.ts';
+import { AnchorMatrix } from './WorkspaceTools.tsx';
 import type { AlignKind } from './ops.ts';
-import { withPageNodes } from './ops.ts';
+import { patchTree, registerImageAsset, withPageNodes } from './ops.ts';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { buildTextStack } from './batch-text.ts';
 import { measureTextBlock } from '../render/svg.ts';
@@ -35,10 +44,6 @@ import type { EditorStore } from './store.ts';
 import type { EditorPrefs } from './types.ts';
 import { ColorField, Group, NumField, Row, SelectField, TextArea, Toggle } from './inspector/controls.tsx';
 import { BlendEditor, EffectsEditor, PaintEditor, StrokeEditor, TokenManager } from './inspector/style.tsx';
-import { ComponentsPanel, PagesPanel } from './inspector/panels.tsx';
-import { LayersPanel } from './inspector/LayersPanel.tsx';
-
-type Tab = 'props' | 'layers' | 'pages' | 'components' | 'assets';
 
 const TYPE_LABEL: Record<string, string> = {
   rect: '矩形',
@@ -68,7 +73,7 @@ function AlignIcon({ kind }: { kind: string }) {
     case 'dv': body = [bar(4, 2, 8, 2.4), bar(4, 6.8, 8, 2.4), bar(4, 11.6, 8, 2.4)]; break;
   }
   return (
-    <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
       {body}
     </svg>
   );
@@ -87,29 +92,28 @@ const FONT_STACKS = [
 interface Props {
   store: EditorStore;
   pageIndex: number;
-  onPageSelect: (i: number) => void;
   selectedIds: string[];
   onSelect: (ids: string[]) => void;
   assets: Asset[];
-  onInsertAsset: (a: Asset) => void;
-  onUpload: () => void;
-  onInsertShape: (kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'text') => void;
   prefs: EditorPrefs;
   setPrefs: (p: EditorPrefs) => void;
+  onSwitchLeftTab?: (tab: LeftTab) => void;
 }
 
-export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelect, assets, onInsertAsset, onUpload, onInsertShape, prefs, setPrefs }: Props) {
-  const [tab, setTab] = useState<Tab>('props');
+export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, prefs, setPrefs, onSwitchLeftTab }: Props) {
   const [replaceFrom, setReplaceFrom] = useState('');
   const [replaceTo, setReplaceTo] = useState('#3b82f6');
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [styleName, setStyleName] = useState('');
+  const [repeatCount, setRepeatCount] = useState(3);
+  const [repeatDx, setRepeatDx] = useState(20);
+  const [repeatDy, setRepeatDy] = useState(0);
 
   const doc = store.doc;
   const nodes = doc.pages[pageIndex]?.nodes ?? [];
   const selected = useMemo(
-    () => selectedIds.map((id) => nodes.find((n) => n.id === id)).filter((n): n is SceneNode => Boolean(n)),
+    () => selectedIds.map((id) => findNode(nodes,id)).filter((n): n is SceneNode => Boolean(n)),
     [selectedIds, nodes],
   );
   const single: SceneNode | null = selected.length === 1 ? selected[0] : null;
@@ -138,81 +142,21 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
     if (selectedIds.length >= 2) onSelect(booleanCommand(store, selectedIds, op, pageIndex));
   };
 
+  const headerTitle = single
+    ? `${TYPE_LABEL[single.type] ?? single.type} · ${single.name || '未命名'}`
+    : selected.length > 1
+      ? `多选（${selected.length} 个对象）`
+      : `画板 · ${page?.name || '画板'}`;
+
   return (
-    <div className="panel">
-      <div className="panel-tabs">
-        {([
-          ['props', '属性'],
-          ['layers', '图层'],
-          ['pages', '画板'],
-          ['components', '组件'],
-          ['assets', '素材'],
-        ] as [Tab, string][]).map(([k, label]) => (
-          <button key={k} className={`panel-tab ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
-            {label}
-            {k === 'layers' && nodes.length > 0 ? ` ${nodes.length}` : ''}
-            {k === 'pages' && doc.pages.length > 1 ? ` ${doc.pages.length}` : ''}
-          </button>
-        ))}
+    <div className="panel" aria-label="属性检查器">
+      <div className="inspector-head">
+        <span className="inspector-title">{headerTitle}</span>
       </div>
 
       <div className="panel-body">
-        {/* ---------------- 图层 ---------------- */}
-        {tab === 'layers' && <LayersPanel store={store} pageIndex={pageIndex} selectedIds={selectedIds} onSelect={onSelect} />}
-
-        {/* ---------------- 画板 ---------------- */}
-        {tab === 'pages' && <PagesPanel store={store} pageIndex={pageIndex} onPageSelect={onPageSelect} />}
-
-        {/* ---------------- 组件 ---------------- */}
-        {tab === 'components' && <ComponentsPanel store={store} pageIndex={pageIndex} selectedIds={selectedIds} onSelect={onSelect} />}
-
-        {/* ---------------- 素材 ---------------- */}
-        {tab === 'assets' && (
-          <div style={{ padding: 10 }}>
-            <div className="inline" style={{ marginBottom: 8 }}>
-              <span className="hint" style={{ fontSize: 11.5 }}>点击插入，或拖到画布落点</span>
-              <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={onUpload}>
-                <Icon name="upload" size={12} /> 上传
-              </button>
-            </div>
-            {assets.length === 0 ? (
-              <div className="hint" style={{ fontSize: 11.5 }}>素材库是空的，先上传一张图片。</div>
-            ) : (
-              <div className="asset-grid">
-                {assets.map((a) => (
-                  <div
-                    key={a.id}
-                    className="asset-cell"
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-artverse-asset', a.id);
-                      e.dataTransfer.effectAllowed = 'copy';
-                    }}
-                    title={`${a.name}${a.license ? ' · ' + a.license : ''}${a.tags?.length ? ' · ' + a.tags.join(' ') : ''}`}
-                    style={{ position: 'relative' }}
-                  >
-                    <img src={a.url} alt={a.name} onClick={() => onInsertAsset(a)} style={{ cursor: 'pointer' }} draggable={false} />
-                    <button
-                      className="asset-fav"
-                      title={a.favorite ? '取消收藏' : '收藏'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void setAssetFavorite(a.id, !a.favorite);
-                      }}
-                    >
-                      {a.favorite ? '★' : '☆'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ---------------- 属性 ---------------- */}
-        {tab === 'props' && (
-          <div className="props-pane">
-            {/* 无选中：画板 + 辅助 + 形状库 + Token */}
+        <div className="props-pane">
+            {/* 无选中：画板 + 辅助 + 批量文案 + Token */}
             {selected.length === 0 && (
               <>
                 <Group title="画板">
@@ -221,75 +165,173 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                     <NumField label="高" value={page?.height ?? doc.canvas.height} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, height: v } : p)) }))} />
                   </Row>
                   <div style={{ marginTop: 6 }}>
+                    <Row>
+                      <SelectField<Unit>
+                        label="文档单位"
+                        value={doc.canvas.unit}
+                        options={[
+                          { value: 'mm', label: '毫米 (mm)' },
+                          { value: 'cm', label: '厘米 (cm)' },
+                          { value: 'm', label: '米 (m)' },
+                          { value: 'px', label: '像素 (px)' },
+                        ]}
+                        onCommit={(unit) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, unit } }), `切换单位为 ${unit}`)}
+                      />
+                      <SelectField
+                        label="工程比例尺"
+                        value={String(doc.canvas.scaleRatio ?? 1)}
+                        options={[
+                          { value: '1', label: '1 : 1（实尺）' },
+                          { value: '2', label: '1 : 2' },
+                          { value: '5', label: '1 : 5' },
+                          { value: '10', label: '1 : 10（大牌）' },
+                          { value: '20', label: '1 : 20' },
+                          { value: '50', label: '1 : 50' },
+                          { value: '100', label: '1 : 100' },
+                        ]}
+                        onCommit={(v) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, scaleRatio: Number(v) || 1 } }), `比例尺 1:${v}`)}
+                      />
+                    </Row>
+                  </div>
+                  <div style={{ marginTop: 6 }}>
                     <Toggle label="显示画板边框" checked={doc.canvas.showArtboard} onChange={(v) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, showArtboard: v } }))} />
                   </div>
                 </Group>
 
-                <Group title="形状库">
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 6 }}>
-                    {([
-                      ['rect', '矩形'],
-                      ['ellipse', '椭圆'],
-                      ['polygon', '多边形'],
-                      ['star', '星形'],
-                      ['line', '直线'],
-                      ['text', '文字'],
-                    ] as const).map(([k, label]) => (
-                      <button key={k} className="btn btn-sm" onClick={() => onInsertShape(k)}>
-                        {label}
-                      </button>
-                    ))}
+                <Group title="文案工具">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setBatchOpen(true)}>
+                      <Icon name="plus" size={14} /> 批量导入文案（每行一个文本框）
+                    </button>
+                    <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setReplaceOpen(true)}>
+                      <Icon name="search" size={14} /> 批量替换文本
+                    </button>
                   </div>
-                  <button className="btn btn-sm" style={{ width: '100%', marginTop: 6 }} onClick={() => setBatchOpen(true)}>
-                    <Icon name="plus" size={12} /> 批量导入文案（每行一个文本框）
-                  </button>
-                  <div className="hint" style={{ fontSize: 10.5, marginTop: 3 }}>
-                    粘贴多行文字，一次生成多个纵向排列的文本框，并按内容自动定高。
+                  <div className="hint" style={{ fontSize: 11.5, marginTop: 6 }}>
+                    支持多行批量生成文本框，或一次替换当前画板 / 整份文档内的文字。
                   </div>
                 </Group>
 
-                <Group title="辅助">
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <Toggle label="吸附对齐" checked={prefs.snap} onChange={(v) => setPrefs({ ...prefs, snap: v })} />
-                    <Toggle label="显示网格" checked={prefs.showGrid} onChange={(v) => setPrefs({ ...prefs, showGrid: v })} />
+                <Group title="画布辅助">
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <Toggle label="智能吸附对齐" checked={prefs.snap} onChange={(v) => setPrefs({ ...prefs, snap: v })} />
+                    <Toggle label="吸附到参考线" checked={prefs.snapGuides} onChange={(v) => setPrefs({ ...prefs, snapGuides: v })} />
                     <Toggle label="吸附到网格" checked={prefs.snapGrid} onChange={(v) => setPrefs({ ...prefs, snapGrid: v })} />
-                    <Toggle label="显示标尺" checked={prefs.showRulers} onChange={(v) => setPrefs({ ...prefs, showRulers: v })} />
-                    <Toggle label="显示参考线" checked={prefs.showGuides} onChange={(v) => setPrefs({ ...prefs, showGuides: v })} />
+                    <Toggle label="显示标尺 (Ctrl+R)" checked={prefs.showRulers} onChange={(v) => setPrefs({ ...prefs, showRulers: v })} />
+                    <Toggle label="显示参考线 (Ctrl+;)" checked={prefs.showGuides} onChange={(v) => setPrefs({ ...prefs, showGuides: v })} />
+                    <Toggle label="锁定全部参考线" checked={prefs.lockGuides} onChange={(v) => setPrefs({ ...prefs, lockGuides: v })} />
+                    <Toggle label="显示网格 (Ctrl+')" checked={prefs.showGrid} onChange={(v) => setPrefs({ ...prefs, showGrid: v })} />
+                    <Toggle label="显示出血线" checked={prefs.showBleed} onChange={(v) => setPrefs({ ...prefs, showBleed: v })} />
+                    <Toggle label="轮廓线框视图 (Ctrl+Shift+O)" checked={prefs.outlineMode} onChange={(v) => setPrefs({ ...prefs, outlineMode: v })} />
                     <Toggle label="深色画布" checked={prefs.canvasDark} onChange={(v) => setPrefs({ ...prefs, canvasDark: v })} />
-                    <NumField label="网格尺寸" value={prefs.grid} min={1} onCommit={(v) => setPrefs({ ...prefs, grid: v })} />
+                    <Row>
+                      <NumField label="网格间距" value={prefs.grid} min={1} onCommit={(v) => setPrefs({ ...prefs, grid: v })} />
+                      <NumField label="细分数" value={prefs.gridSubdivisions} min={1} max={20} onCommit={(v) => setPrefs({ ...prefs, gridSubdivisions: Math.max(1, Math.round(v)) })} />
+                    </Row>
+                    <SelectField
+                      label="网格样式"
+                      value={prefs.gridStyle}
+                      options={[
+                        { value: 'line', label: '主次线条网格' },
+                        { value: 'dot', label: '点阵网格' },
+                      ]}
+                      onCommit={(v) => setPrefs({ ...prefs, gridStyle: v })}
+                    />
                   </div>
                 </Group>
 
                 <Group
-                  title={`参考线 ${(doc.guides ?? []).length}`}
+                  title={`参考线 ${(doc.guides ?? []).filter((g) => !g.pageId || g.pageId === page?.id).length}`}
+                  collapsible
+                  defaultOpen={true}
                   right={
-                    (doc.guides ?? []).length > 0 ? (
-                      <button className="btn btn-sm" style={{ height: 20, fontSize: 10.5 }} onClick={() => store.commit((d) => ({ ...d, guides: [] }))}>
+                    (doc.guides ?? []).filter((g) => !g.pageId || g.pageId === page?.id).length > 0 ? (
+                      <button className="btn btn-xs" onClick={() => clearGuidesCommand(store, page?.id)}>
                         清空
                       </button>
                     ) : undefined
                   }
                 >
-                  <div className="hint" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
-                    从标尺拖出参考线；拖动可移动，按住 Alt 松手即删除。
+                  <div className="hint" style={{ fontSize: 12, lineHeight: 1.55 }}>
+                    从标尺拖出参考线；拖回标尺或按住 Alt 松手删除；按住 Shift 吸附刻度；右键参考线可快捷管理。
                   </div>
-                  {(doc.guides ?? []).length > 0 && (
-                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {(doc.guides ?? []).map((g) => (
-                        <div key={g.id} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5 }}>
-                          <span style={{ color: 'var(--muted)' }}>{g.axis === 'x' ? '竖' : '横'}</span>
-                          <NumField label="" value={Math.round(g.position)} onCommit={(v) => store.commit((d) => ({ ...d, guides: (d.guides ?? []).map((x) => (x.id === g.id ? { ...x, position: v } : x)) }))} />
-                          <button className="btn btn-ghost btn-icon" style={{ width: 20, height: 24 }} onClick={() => store.commit((d) => ({ ...d, guides: (d.guides ?? []).filter((x) => x.id !== g.id) }))}>
-                            <Icon name="x" size={11} />
-                          </button>
-                        </div>
-                      ))}
+                  {page && (
+                    <div className="guide-presets" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => addGuidesBatchCommand(store, generateGuidePresets(page, 'center'))}
+                      >
+                        ＋ 中心十字
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => addGuidesBatchCommand(store, generateGuidePresets(page, 'thirds'))}
+                      >
+                        ＋ 三分九宫格
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => addGuidesBatchCommand(store, generateGuidePresets(page, 'margins', { margin: doc.canvas.safeArea > 0 ? doc.canvas.safeArea : undefined }))}
+                      >
+                        ＋ 安全边距
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => addGuidesBatchCommand(store, generateGuidePresets(page, 'grid', { cols: 4, rows: 4 }))}
+                      >
+                        ＋ 4×4 网格
+                      </button>
+                    </div>
+                  )}
+                  {(doc.guides ?? []).filter((g) => !g.pageId || g.pageId === page?.id).length > 0 && (
+                    <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {(doc.guides ?? [])
+                        .filter((g) => !g.pageId || g.pageId === page?.id)
+                        .map((g) => (
+                          <div key={g.id} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                            <span style={{ color: 'var(--muted)', minWidth: 16 }}>{g.axis === 'x' ? '竖' : '横'}</span>
+                            <NumField
+                              label=""
+                              disabled={Boolean(g.locked || prefs.lockGuides)}
+                              value={Math.round((g.position - (g.axis === 'x' ? (page?.x ?? 0) : (page?.y ?? 0))) * 100) / 100}
+                              onCommit={(v) => {
+                                const offset = g.axis === 'x' ? (page?.x ?? 0) : (page?.y ?? 0);
+                                store.commit((d) => ({ ...d, guides: (d.guides ?? []).map((x) => (x.id === g.id ? { ...x, position: v + offset } : x)) }));
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon"
+                              title={g.locked ? '解锁参考线' : '锁定参考线'}
+                              aria-pressed={Boolean(g.locked)}
+                              style={{ width: 26, height: 28, opacity: g.locked ? 1 : 0.6 }}
+                              onClick={() => toggleGuideLockCommand(store, g.id)}
+                            >
+                              <Icon name={g.locked ? 'lock' : 'unlock'} size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon"
+                              title="删除参考线"
+                              style={{ width: 26, height: 28 }}
+                              onClick={() => store.commit((d) => ({ ...d, guides: (d.guides ?? []).filter((x) => x.id !== g.id) }))}
+                            >
+                              <Icon name="x" size={13} />
+                            </button>
+                          </div>
+                        ))}
                     </div>
                   )}
                 </Group>
 
                 <TokenManager
                   doc={doc}
+                  collapsible
+                  defaultOpen={Object.keys(doc.styles.colors).length > 0}
                   onAdd={(name, color) => store.commit((d) => ({ ...d, styles: { ...d.styles, colors: { ...d.styles.colors, [name]: color } } }))}
                   onUpdate={(name, color) => store.commit((d) => ({ ...d, styles: { ...d.styles, colors: { ...d.styles.colors, [name]: color } } }))}
                   onRemove={(name) =>
@@ -301,14 +343,14 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                   }
                 />
 
-                <Group title="全局替换颜色">
-                  <div style={{ display: 'flex', gap: 5, alignItems: 'flex-end' }}>
+                <Group title="全局替换颜色" collapsible defaultOpen={false}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
                     <ColorField label="原色" value={replaceFrom || '#000000'} onLive={setReplaceFrom} onCommit={setReplaceFrom} />
                     <ColorField label="新色" value={replaceTo} onLive={setReplaceTo} onCommit={setReplaceTo} />
                   </div>
                   <button
                     className="btn btn-sm"
-                    style={{ marginTop: 6, width: '100%' }}
+                    style={{ marginTop: 8, width: '100%' }}
                     onClick={() => {
                       const n = replaceColorCommand(store, replaceFrom || '#000000', replaceTo);
                       window.alert(n > 0 ? `已替换 ${n} 处颜色` : '没有找到这个颜色');
@@ -316,23 +358,6 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                   >
                     执行替换
                   </button>
-                </Group>
-
-
-
-                <Group title="快捷键">
-                  <table className="shortcut-table">
-                    <tbody>
-                      <tr><td>选择 / 框选</td><td><kbd>V</kbd></td></tr>
-                      <tr><td>钢笔 / 吸管</td><td><kbd>P</kbd> / <kbd>K</kbd></td></tr>
-                      <tr><td>平移画布</td><td><kbd>空格</kbd>+拖拽</td></tr>
-                      <tr><td>缩放</td><td><kbd>Ctrl</kbd>+滚轮</td></tr>
-                      <tr><td>编组 / 布尔</td><td><kbd>Ctrl</kbd>+<kbd>G</kbd> / <kbd>Shift</kbd>+<kbd>B</kbd></td></tr>
-                      <tr><td>样式 / 粘贴样式</td><td><kbd>Alt</kbd>+<kbd>K</kbd> / <kbd>Alt</kbd>+<kbd>V</kbd></td></tr>
-                      <tr><td>适应画板 / 100%</td><td><kbd>Ctrl</kbd>+<kbd>0</kbd> / <kbd>1</kbd></td></tr>
-                      <tr><td>导出</td><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td></tr>
-                    </tbody>
-                  </table>
                 </Group>
               </>
             )}
@@ -369,6 +394,9 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
                     <button className="btn btn-sm" onClick={() => onSelect(groupCommand(store, selectedIds, pageIndex))}>
                       <Icon name="layers" size={12} /> 编组
+                    </button>
+                    <button className="btn btn-sm" title="以底层对象形状裁剪其余对象 (Ctrl+7)" onClick={() => onSelect(clipMaskCommand(store, selectedIds, pageIndex))}>
+                      <Icon name="crop" size={12} /> 剪贴蒙版
                     </button>
                     <button className="btn btn-sm" onClick={() => onSelect(duplicateCommand(store, selectedIds, pageIndex))}>
                       <Icon name="copy" size={12} /> 复制
@@ -413,8 +441,8 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                 <Group
                   title={`${TYPE_LABEL[single.type] ?? single.type}${single.type === 'group' ? `（${(single as { children: SceneNode[] }).children.length} 个子对象）` : '对象'}`}
                   right={
-                    <button className="btn btn-sm" style={{ height: 20, fontSize: 10.5 }} onClick={() => setTab('layers')}>
-                      图层
+                    <button className="btn btn-xs" onClick={() => onSwitchLeftTab?.('layers')}>
+                      在图层中查看
                     </button>
                   }
                 >
@@ -427,13 +455,13 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                         label="宽"
                         value={Math.round(nodeBounds(single).width * 10) / 10}
                         min={0.5}
-                        onCommit={(v) => resizeCommand(store, single.id, { ...nodeBounds(single), width: v }, pageIndex)}
+                        onCommit={(v) => resizeCommand(store, single.id, resizeRectByAnchor(nodeBounds(single), v, nodeBounds(single).height, prefs.refAnchor), pageIndex)}
                       />
                       <NumField
                         label="高"
                         value={Math.round(nodeBounds(single).height * 10) / 10}
                         min={0.5}
-                        onCommit={(v) => resizeCommand(store, single.id, { ...nodeBounds(single), height: v }, pageIndex)}
+                        onCommit={(v) => resizeCommand(store, single.id, resizeRectByAnchor(nodeBounds(single), nodeBounds(single).width, v, prefs.refAnchor), pageIndex)}
                       />
                       <NumField label="旋转°" value={single.rotation ?? 0} step={5} onCommit={(v) => patch({ rotation: v })} />
                       <NumField label="不透明%" value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
@@ -442,6 +470,23 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                 </Group>
 
                 <Group title="变换">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                    <AnchorMatrix value={prefs.refAnchor} onChange={(refAnchor) => setPrefs({ ...prefs, refAnchor })} />
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, flex: 1 }}>
+                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'h', pageIndex)}>
+                        水平翻转
+                      </button>
+                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'v', pageIndex)}>
+                        垂直翻转
+                      </button>
+                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], -90, pageIndex)}>
+                        逆转 90°
+                      </button>
+                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], 90, pageIndex)}>
+                        顺转 90°
+                      </button>
+                    </div>
+                  </div>
                   <SelectField
                     label="对齐基准"
                     value={prefs.alignBase}
@@ -512,11 +557,66 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                   <StrokeEditor stroke={(single as { stroke?: Stroke }).stroke} onChange={(s) => patch({ stroke: s } as Partial<SceneNode>)} />
                 )}
 
-                {single.type === 'rect' && (
-                  <Group title="圆角">
-                    <NumField label="半径" value={single.cornerRadius ?? 0} min={0} onCommit={(v) => patch({ cornerRadius: v })} />
-                  </Group>
-                )}
+                {single.type === 'rect' && (() => {
+                  const baseR = single.cornerRadius ?? 0;
+                  const indep = Boolean(single.cornerRadii);
+                  const radii: [number, number, number, number] = single.cornerRadii ?? [baseR, baseR, baseR, baseR];
+                  const updateCorner = (idx: number, val: number) => {
+                    const next: [number, number, number, number] = [...radii] as [number, number, number, number];
+                    next[idx] = Math.max(0, val);
+                    patch({ cornerRadii: next, cornerRadius: next[0] } as Partial<SceneNode>);
+                  };
+                  return (
+                    <Group
+                      title="圆角"
+                      right={
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          aria-pressed={indep}
+                          onClick={() =>
+                            patch(
+                              indep
+                                ? ({ cornerRadii: undefined, cornerRadius: radii[0] } as Partial<SceneNode>)
+                                : ({ cornerRadii: [baseR, baseR, baseR, baseR] } as Partial<SceneNode>),
+                            )
+                          }
+                        >
+                          {indep ? '独立四角' : '统一圆角'}
+                        </button>
+                      }
+                    >
+                      {!indep ? (
+                        <NumField label="半径" value={baseR} min={0} onCommit={(v) => patch({ cornerRadius: v, cornerRadii: undefined } as Partial<SceneNode>)} />
+                      ) : (
+                        <Row>
+                          <NumField label="左上" value={radii[0]} min={0} onCommit={(v) => updateCorner(0, v)} />
+                          <NumField label="右上" value={radii[1]} min={0} onCommit={(v) => updateCorner(1, v)} />
+                          <NumField label="右下" value={radii[2]} min={0} onCommit={(v) => updateCorner(2, v)} />
+                          <NumField label="左下" value={radii[3]} min={0} onCommit={(v) => updateCorner(3, v)} />
+                        </Row>
+                      )}
+                      <div className="hint" style={{ fontSize: 10.5, marginTop: 4 }}>画布内拖拽角部圆点可调圆角，按住 Alt 拖单个角可独立调节。</div>
+                    </Group>
+                  );
+                })()}
+
+                <Group title="步进与重复（阵列）" collapsible defaultOpen={false}>
+                  <Row cols={3}>
+                    <NumField label="份数" value={repeatCount} min={1} max={100} onCommit={(v) => setRepeatCount(Math.max(1, Math.round(v)))} />
+                    <NumField label="步距 ΔX" value={repeatDx} onCommit={setRepeatDx} />
+                    <NumField label="步距 ΔY" value={repeatDy} onCommit={setRepeatDy} />
+                  </Row>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ width: '100%', marginTop: 6 }}
+                    disabled={single.locked}
+                    onClick={() => onSelect(stepRepeatCommand(store, [single.id], repeatCount, repeatDx, repeatDy, pageIndex))}
+                  >
+                    生成 {repeatCount} 个等距副本
+                  </button>
+                </Group>
 
                 {single.type === 'polygon' && (
                   <Group title="多边形">
@@ -565,7 +665,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                   <Group
                     title="智能布局"
                     right={
-                      <button className="btn btn-sm" style={{ height: 20, fontSize: 10.5 }} onClick={() => setLayoutCommand(store, single.id, single.layout ? undefined : { direction: 'row', gap: 12, padding: 8, align: 'center' }, pageIndex)}>
+                      <button className="btn btn-xs" onClick={() => setLayoutCommand(store, single.id, single.layout ? undefined : { direction: 'row', gap: 12, padding: 8, align: 'center' }, pageIndex)}>
                         {single.layout ? '关闭' : '启用'}
                       </button>
                     }
@@ -619,6 +719,18 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                 {single.type === 'image' && (
                   <Group title="图片">
                     <SelectField
+                      label="原位替换图片"
+                      value=""
+                      options={[{value: '', label: '选择素材库图片'}, ...assets.filter(a => a.mimeType.startsWith('image/')).map(a => ({value: a.id, label: a.name}))]}
+                      onCommit={(id) => {
+                        const asset = assets.find(a => a.id === id);
+                        if (!asset) return;
+                        store.commit(d => withPageNodes(registerImageAsset(d, asset),
+                          patchTree(d.pages[pageIndex].nodes, new Set([single.id]), n =>
+                            n.type === 'image' ? { ...n, assetId: asset.id, src: asset.url } : n), pageIndex));
+                      }}
+                    />
+                    <SelectField
                       label="填充方式"
                       value={single.fit}
                       options={[
@@ -649,11 +761,110 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                         <NumField label="模糊" value={single.adjustments?.blur ?? 0} min={0} max={20} step={1} onCommit={(v) => patch({ adjustments: { ...single.adjustments, blur: v } } as Partial<SceneNode>)} />
                       </Row>
                     </div>
-                    <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={() => setTab('assets')}>
+                    <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={() => onSwitchLeftTab?.('assets')}>
                       <Icon name="image" size={12} /> 换一张素材
                     </button>
                   </Group>
                 )}
+
+                {single.type === 'table' && (
+                  <Group title="数据表格">
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginBottom: 6 }}>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const nextRows = [...single.rowHeights, single.rowHeights[single.rowHeights.length - 1] ?? 36];
+                          const newRow = single.colWidths.map(() => ({ text: '' }));
+                          patch({
+                            rowHeights: nextRows,
+                            cells: [...single.cells, newRow],
+                            height: nextRows.reduce((a, b) => a + b, 0),
+                          } as Partial<SceneNode>);
+                        }}
+                      >
+                        + 添加行
+                      </button>
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const nextCols = [...single.colWidths, single.colWidths[single.colWidths.length - 1] ?? 100];
+                          patch({
+                            colWidths: nextCols,
+                            cells: single.cells.map((r) => [...r, { text: '' }]),
+                            width: nextCols.reduce((a, b) => a + b, 0),
+                          } as Partial<SceneNode>);
+                        }}
+                      >
+                        + 添加列
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+                      <Toggle label="首行作为表头" checked={single.headerRow !== false} onChange={(v) => patch({ headerRow: v } as Partial<SceneNode>)} />
+                      <Toggle label="隔行斑马纹" checked={single.striped !== false} onChange={(v) => patch({ striped: v } as Partial<SceneNode>)} />
+                    </div>
+                    <NumField label="表内字号" value={single.fontSize ?? 14} min={4} max={200} onCommit={(v) => patch({ fontSize: v } as Partial<SceneNode>)} />
+                    <div style={{ marginTop: 6 }}>
+                      <TextArea
+                        label="表格内容（每行一条，逗号或 Tab 分列）"
+                        rows={4}
+                        value={single.cells.map((r) => r.map((c) => c.text).join(', ')).join('\n')}
+                        onCommit={(txt) => {
+                          const lines = txt.split('\n').filter((l) => l.trim() !== '');
+                          if (lines.length === 0) return;
+                          const parsed = lines.map((l) => l.split(/[,\t]/).map((s) => ({ text: s.trim() })));
+                          const maxC = Math.max(1, ...parsed.map((r) => r.length));
+                          const normalized = parsed.map((r) =>
+                            Array.from({ length: maxC }, (_, i) => r[i] ?? { text: '' }),
+                          );
+                          const colW = single.colWidths[0] ?? 110;
+                          const rowH = single.rowHeights[0] ?? 36;
+                          const colWidths = Array.from({ length: maxC }, (_, i) => single.colWidths[i] ?? colW);
+                          const rowHeights = Array.from({ length: normalized.length }, (_, i) => single.rowHeights[i] ?? rowH);
+                          patch({
+                            cells: normalized,
+                            colWidths,
+                            rowHeights,
+                            width: colWidths.reduce((a, b) => a + b, 0),
+                            height: rowHeights.reduce((a, b) => a + b, 0),
+                          } as Partial<SceneNode>);
+                        }}
+                      />
+                    </div>
+                  </Group>
+                )}
+
+                <Group title="倾斜 / 专色刀版 / 变量绑定" collapsible defaultOpen={false}>
+                  <Row>
+                    <NumField label="水平倾斜°" value={single.skewX ?? 0} min={-60} max={60} onCommit={(v) => patch({ skewX: v || undefined })} />
+                    <NumField label="垂直倾斜°" value={single.skewY ?? 0} min={-60} max={60} onCommit={(v) => patch({ skewY: v || undefined })} />
+                  </Row>
+                  <div style={{ marginTop: 6 }}>
+                    <SelectField
+                      label="工艺专色层（DXF 分层）"
+                      value={single.spotColor ?? ''}
+                      options={[
+                        { value: '', label: '常规印刷层 (ARTWORK)' },
+                        { value: 'CutContour', label: '切割刀版层 (CutContour)' },
+                        { value: 'GoldFoil', label: '烫金专色层 (GoldFoil)' },
+                        { value: 'SpotUV', label: '局部 UV 层 (SpotUV)' },
+                      ]}
+                      onCommit={(v) => patch({ spotColor: v || undefined })}
+                    />
+                  </div>
+                  <div style={{ marginTop: 6 }}>
+                    <label className="field" style={{ gap: 3 }}>
+                      <span className="hint" style={{ fontSize: 11 }}>数据合并变量键（可选）</span>
+                      <input
+                        className="input"
+                        style={{ height: 28, fontSize: 12 }}
+                        defaultValue={single.bindingKey ?? ''}
+                        key={`bk-${single.id}-${single.bindingKey ?? ''}`}
+                        placeholder="例如：门店名称 / 优惠价"
+                        onBlur={(e) => patch({ bindingKey: e.target.value.trim() || undefined })}
+                      />
+                    </label>
+                  </div>
+                </Group>
 
                 <EffectsEditor effects={single.effects} onChange={(e: Effect[]) => patch({ effects: e })} />
                 <BlendEditor value={single.blendMode as BlendMode | undefined} onChange={(v) => patch({ blendMode: v })} />
@@ -694,15 +905,7 @@ export function Inspector({ store, pageIndex, onPageSelect, selectedIds, onSelec
                 </Group>
               </>
             )}
-          {/* 文档级动作放最后：属性面板首屏应留给当前选中对象 */}
-          <Group title="批量替换文本">
-            <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>一次替换当前画板或整份文档里的文字，避免逐个改。</div>
-            <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => setReplaceOpen(true)}>
-              <Icon name="search" size={12} /> 打开替换面板
-            </button>
-          </Group>
         </div>
-        )}
       </div>
 
       {batchOpen && <BatchTextDialog store={store} pageIndex={pageIndex} onClose={() => setBatchOpen(false)} onSelect={onSelect} />}
@@ -886,8 +1089,8 @@ function AlignBar({ store, pageIndex, ids, multi, canGroup, onSelect, base }: { 
         </button>
       </div>
       {canGroup && (
-        <button className="btn btn-sm" style={{ marginTop: 5, width: '100%' }} onClick={() => onSelect(groupCommand(store, ids, pageIndex))}>
-          <Icon name="layers" size={12} /> 编组 (Ctrl+G)
+        <button className="btn btn-sm" style={{ marginTop: 8, width: '100%' }} onClick={() => onSelect(groupCommand(store, ids, pageIndex))}>
+          <Icon name="layers" size={14} /> 编组 (Ctrl+G)
         </button>
       )}
     </>
@@ -1070,6 +1273,15 @@ function TextEditor({
               onCommit={(v) => onPatch({ align: v } as Partial<SceneNode>)}
             />
             <SelectField
+              label="方向"
+              value={node.direction ?? 'horizontal'}
+              options={[
+                { value: 'horizontal', label: '横排' },
+                { value: 'vertical', label: '竖排（自上而下）' },
+              ]}
+              onCommit={(v) => onPatch({ direction: v as 'horizontal' | 'vertical' } as Partial<SceneNode>)}
+            />
+            <SelectField
               label="沿路径"
               value={node.pathId ?? ''}
               options={[{ value: '', label: '不绑定' }, ...pathNodes.map((p) => ({ value: p.id, label: p.name || '路径' }))]}
@@ -1111,8 +1323,8 @@ function TextEditor({
               runs[i] = { ...r, style: { ...r.style, fontSize: v } };
               onPatch({ runs } as Partial<SceneNode>);
             }} />
-            <button className="btn btn-ghost btn-icon" style={{ width: 20, height: 28 }} onClick={() => onPatch({ runs: (node.runs ?? []).filter((_, j) => j !== i) } as Partial<SceneNode>)}>
-              <Icon name="x" size={11} />
+            <button className="btn btn-ghost btn-icon" style={{ width: 26, height: 32 }} onClick={() => onPatch({ runs: (node.runs ?? []).filter((_, j) => j !== i) } as Partial<SceneNode>)}>
+              <Icon name="x" size={13} />
             </button>
           </div>
         ))}
@@ -1121,7 +1333,7 @@ function TextEditor({
           style={{ width: '100%' }}
           onClick={() => onPatch({ runs: [...(node.runs ?? []), { start: 0, end: Math.min(2, node.text.length), style: { color: '#ef4444', fontWeight: 900 } }] } as Partial<SceneNode>)}
         >
-          <Icon name="plus" size={12} /> 添加分段
+          <Icon name="plus" size={14} /> 添加分段
         </button>
       </Group>
 
@@ -1136,7 +1348,7 @@ function TextEditor({
               <span className="hint" style={{ fontSize: 10.5 }}>{s.fontSize ?? node.fontSize}</span>
               <button
                 className="btn btn-ghost btn-icon"
-                style={{ width: 20, height: 22 }}
+                style={{ width: 26, height: 26 }}
                 onClick={() =>
                   store.commit((d) => {
                     const next = { ...(d.textStyles ?? {}) };
@@ -1145,7 +1357,7 @@ function TextEditor({
                   })
                 }
               >
-                <Icon name="x" size={10} />
+                <Icon name="x" size={13} />
               </button>
             </div>
           ))}

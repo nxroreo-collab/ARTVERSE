@@ -69,7 +69,7 @@ test('切到 PNG 时隐藏 CMYK 选项（避免无效状态）', step(page, 'PNG
 
 test('导出 PNG：真实下载、字节头与尺寸都正确（px 稿默认 1:1）', step(page, '导出 PNG', async () => {
   const downloadDir = await page.enableDownloads();
-  await page.clickText('开始导出');
+  await page.clickSelector('.modal-foot .btn-primary');
   const file = await page.waitForDownload(downloadDir, { extension: '.png', timeout: 60000 });
   const buffer = fs.readFileSync(file);
   assert.ok(buffer.length > 5000, `PNG 应有一定体积，实际 ${buffer.length} 字节`);
@@ -87,7 +87,7 @@ test('导出全部画板为 ZIP', step(page, '导出 ZIP', async () => {
   await page.waitFor(`!!document.querySelector('.modal')`, { label: '重新打开导出弹窗' });
   await page.clickText('全部画板');
   const downloadDir = await page.enableDownloads();
-  await page.clickText('开始导出');
+  await page.clickSelector('.modal-foot .btn-primary');
   const file = await page.waitForDownload(downloadDir, { extension: '.zip', timeout: 60000 });
   const buffer = fs.readFileSync(file);
   assert.equal(buffer.subarray(0, 2).toString('ascii'), 'PK', 'ZIP 应以 PK 开头');

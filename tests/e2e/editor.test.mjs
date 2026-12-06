@@ -128,27 +128,18 @@ test('智能布局：开启后子对象按规则排列并落库', step(page, '�
 }));
 
 test('组件变体：同族两个变体写入文档', step(page, '组件变体', async () => {
-  // 上一步编组仍在选中态，直接去组件页签创建组件
-  await page.eval(`(() => {
-    const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.textContent.trim() === '组件');
-    tab?.click();
-    return true;
-  })()`);
+  await page.clickText('组件', { scope: '.left-panel .panel-tab' });
   await page.waitFor(`document.body.innerText.includes('创建组件')`, { label: '组件面板' });
 
-  await page.fill('.panel input.input', '测试组件');
-  await page.clickText('创建');
-  await page.waitFor(`[...document.querySelectorAll('.panel input')].some((el) => String(el.value).includes('测试组件'))`, {
+  await page.fill('.left-panel input[placeholder*="组件名"]', '测试组件');
+  await page.clickText('创建', { scope: '.left-panel button' });
+  await page.waitFor(`[...document.querySelectorAll('.left-panel input')].some((el) => String(el.value).includes('测试组件'))`, {
     label: '组件族出现',
   });
 
-  await page.eval(`(() => {
-    const button = [...document.querySelectorAll('.panel button')].find((el) => el.textContent.trim().includes('变体'));
-    button?.click();
-    return true;
-  })()`);
-  await page.fill('.panel input[placeholder*="变体名"]', '大号');
-  await page.clickText('用当前选区创建');
+  await page.clickText('变体', { scope: '.left-panel button' });
+  await page.fill('.left-panel input[placeholder*="变体名"]', '大号');
+  await page.clickText('用当前选区创建', { scope: '.left-panel button' });
 
   await page.clickText('保存');
   await page.waitFor(`document.body.innerText.includes('已保存')`, { label: '保存完成', timeout: 20000 });

@@ -7,6 +7,8 @@ import type { DesignDocument, Page, SceneNode } from '../shared/design-schema.ts
 import { translateNode, unionBounds, walkNodes } from '../shared/design-schema.ts';
 import { pdfFromCanvas } from './pdf.ts';
 import type { PdfColorSpace } from './pdf.ts';
+import { buildDxfFromDocument } from './dxf.ts';
+import { buildVectorPdfFromSvg } from './vector-pdf.ts';
 import { canvasToBlob, rasterizeSvg } from './raster.ts';
 import { buildExportSvg } from './svg-file.ts';
 import type { ExportArtifact, ExportFormat, ExportJob, ExportOptions, PlannedArtifact } from './types.ts';
@@ -179,7 +181,7 @@ export function describeJobs(jobs: ExportJob[], options: ExportOptions): Planned
 
 /* ------------------------------------------------------------------ 渲染单个任务 */
 
-function effectiveDocForJob(job: ExportJob, options: ExportOptions): { doc: DesignDocument; pageIndex: number } {
+export function effectiveDocForJob(job: ExportJob, options: ExportOptions): { doc: DesignDocument; pageIndex: number } {
   if (job.range === 'selection' && job.selectionNodes && job.selectionNodes.length > 0) {
     return { doc: buildSelectionDocument(job.doc, job.pageIndex, job.selectionNodes, options.transparent), pageIndex: 0 };
   }
@@ -188,10 +190,14 @@ function effectiveDocForJob(job: ExportJob, options: ExportOptions): { doc: Desi
 
 export type ProgressReporter = (progress: number) => void;
 
-/** renderExportJob 的附加选项（不影响既有调用方；目前只有 PDF 色彩空间） */
+/** renderExportJob 的附加选项（不影响既有调用方） */
 export interface RenderExportExtras {
   /** 仅 PDF 有效：'rgb'（默认，历史行为）或 'cmyk'（无 ICC 的 DeviceCMYK） */
   colorSpace?: PdfColorSpace;
+  /** 仅 PDF 有效：true 时使用 svg2pdf 导出真矢量 PDF，保留缩放路径与 TrimBox/BleedBox */
+  vectorPdf?: boolean;
+  /** 仅 DXF 有效：true 时仅输出刀版/专色层 */
+  dxfCutOnly?: boolean;
 }
 
 export async function renderExportJob(
@@ -224,6 +230,14 @@ export async function renderExportJob(
     return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: svgResult.width, height: svgResult.height, warnings };
   }
 
+  if (format === 'dxf') {
+    const dxfOut = buildDxfFromDocument(doc, { pageIndex, cutOnly: extras.dxfCutOnly });
+    warnings.push(...dxfOut.warnings);
+    const blob = new Blob([dxfOut.dxf], { type: mimeFor(format) });
+    reportProgress(1);
+    return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: svgResult.width, height: svgResult.height, warnings };
+  }
+
   if (format === 'png' || format === 'jpg') {
     const raster = await rasterizeSvg(svgResult.svg, svgResult.width, svgResult.height, {
       background: format === 'jpg' ? '#ffffff' : transparentForSvg ? null : '#ffffff',
@@ -235,16 +249,34 @@ export async function renderExportJob(
     return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: raster.width, height: raster.height, warnings };
   }
 
-  // PDF：图像型，整页栅格化后按物理尺寸（pt）嵌入
-  const raster = await rasterizeSvg(svgResult.svg, svgResult.width, svgResult.height, { background: '#ffffff' });
-  warnings.push(...raster.warnings);
-  reportProgress(0.6);
   const size = computeExportSize(doc, pageIndex, {
     dpi: options.dpi,
     scale: options.scale,
     withBleed: options.withBleed || options.cropMarks,
     cropMarks: options.cropMarks,
   });
+
+  // PDF 真矢量模式（保留矢量路径与印前框）
+  if (extras.vectorPdf) {
+    reportProgress(0.55);
+    const bleedMm = size.withBleed ? size.mmWidth - (size.mmWidth - (size.bleed > 0 ? (size.bleed * size.mmWidth) / (size.pageWidth + size.bleed * 2) : 0) * 2) : 0;
+    const vec = await buildVectorPdfFromSvg({
+      svgString: svgResult.svg,
+      mmWidth: size.mmWidth,
+      mmHeight: size.mmHeight,
+      bleedMm: bleedMm / 2,
+    });
+    warnings.push(...vec.warnings);
+    reportProgress(0.95);
+    const blob = bytesToBlob(vec.bytes, mimeFor(format));
+    reportProgress(1);
+    return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: size.width, height: size.height, warnings };
+  }
+
+  // PDF：图像型，整页栅格化后按物理尺寸（pt）嵌入
+  const raster = await rasterizeSvg(svgResult.svg, svgResult.width, svgResult.height, { background: '#ffffff' });
+  warnings.push(...raster.warnings);
+  reportProgress(0.6);
   const pdf = await pdfFromCanvas(raster.canvas, size.widthPt, size.heightPt, { colorSpace: extras.colorSpace });
   warnings.push(...pdf.warnings);
   reportProgress(0.95);

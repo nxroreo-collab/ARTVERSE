@@ -12,6 +12,10 @@ docs/screenshots/
 /* 测试产物 */
 coverage/
 
+/* 品牌标识的中间产物：候选稿、第三方 wheel、栅格化临时目录
+   （成品在 brand/svg、brand/png、brand/preview.png，需要入库） */
+brand/out/
+
 /* 本地环境与密钥（当前仓库没有，防御性忽略） */
 .env
 .env.*
@@ -23,3 +27,10 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+
+# 临时验证、导出与大体积示例产物
+tmp/
+output/
+examples/**/*.zip
+examples/**/*.pdf
+examples/**/*.png

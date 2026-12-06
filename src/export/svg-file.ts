@@ -48,7 +48,10 @@ async function fetchAsDataUrl(src: string): Promise<string | null> {
 function inlineSrc(src: string): Promise<string | null> {
   let pending = inlineCache.get(src);
   if (!pending) {
-    pending = fetchAsDataUrl(src);
+    pending = fetchAsDataUrl(src).then(result => {
+      if (!result) inlineCache.delete(src);
+      return result;
+    });
     inlineCache.set(src, pending);
   }
   return pending;

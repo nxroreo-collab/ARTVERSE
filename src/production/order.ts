@@ -1,0 +1,271 @@
+import Papa from 'papaparse';
+import { createEmptyDocument, translateNode } from '../shared/design-schema.ts';
+import type { DesignDocument, Page, SceneNode, TextNode } from '../shared/design-schema.ts';
+import { measureTextBlock, textWidth } from '../render/svg.ts';
+
+export const columns = ['编号', '中文', '英文', '规格', '方向', '数量'] as const;
+export const sizes = { S: [200, 80], M: [300, 120], L: [400, 160] } as const;
+export type OrderRow = {
+  key: string;
+  cn: string;
+  en: string;
+  size: keyof typeof sizes;
+  arrow: string;
+  quantity: number;
+};
+interface Binding {
+  row: OrderRow;
+  baseline: Page;
+}
+interface OrderState {
+  items: Binding[];
+  revision: number;
+  logo?: string;
+}
+export function orderState(doc: DesignDocument): OrderState | undefined {
+  return doc.metadata.doorOrder as OrderState | undefined;
+}
+export const sample = Papa.unparse([
+  Array.from(columns),
+  ...Array.from({ length: 80 }, (_, i) => [
+    String(101 + i),
+    ['会议室', '设计部', '档案室'][i % 3],
+    ['Meeting room', 'Design office', 'Archives'][i % 3],
+    ['S', 'M', 'L'][i % 3],
+    ['左', '右', ''][i % 3],
+    1,
+  ]),
+]);
+export function parseTable(csv: string) {
+  const parsed = Papa.parse<string[]>(csv.replace(/^\uFEFF/, ''), { skipEmptyLines: 'greedy' });
+  if (parsed.errors.length) throw Error(parsed.errors[0].message);
+  return parsed.data;
+}
+export function readRows(table: string[][], mapping: number[]): OrderRow[] {
+  if (!table[1]) throw Error('请提供表头及至少一条记录');
+  if (mapping.slice(0, 4).some((i) => i < 0)) throw Error('请映射编号、中文、英文和规格列');
+  const keys = new Set<string>();
+  return table.slice(1).map((cells, i) => {
+    const [key, cn, en, size, arrow, qty] = mapping.map((index) => cells[index]?.trim() || '');
+    const fail = (message: string): never => {
+      throw Error('第 ' + (i + 2) + ' 行（' + key + '）：' + message);
+    };
+    if (!key || !cn || !en) fail('缺少编号或名称');
+    if (keys.has(key)) fail('重复编号');
+    keys.add(key);
+    if (!Object.hasOwn(sizes, size)) fail('规格应为 S、M 或 L');
+    if (!['', '左', '右', '上', '下', '←', '→', '↑', '↓'].includes(arrow)) fail('无法识别方向');
+    const quantity = Number(qty || 1);
+    if (!Number.isSafeInteger(quantity) || quantity < 1) fail('数量必须为正整数');
+    return { key, cn, en, size: size as keyof typeof sizes, arrow, quantity };
+  });
+}
+const masterId = (size: string) => 'door-master-' + size;
+function makeMaster(size: keyof typeof sizes, index: number): Page {
+  const [w, h] = sizes[size],
+    x = index * 440;
+  function field(key: string, text: string, left: number, top: number, width: number, fontSize: number): TextNode {
+    return {
+      type: 'text',
+      id: size + '-' + key,
+      name: key,
+      x: x + left * w,
+      y: top * h,
+      width: w * width,
+      height: fontSize * 1.5,
+      text,
+      fontSize,
+      fontFamily: 'Microsoft YaHei',
+      fontWeight: 400,
+      align: 'left',
+      lineHeight: 1.15,
+      color: '#12324a',
+      wrap: false,
+    };
+  }
+  return {
+    id: masterId(size),
+    name: '母版 ' + size,
+    x,
+    y: 0,
+    width: w,
+    height: h,
+    background: { kind: 'solid', color: '#ffffff' },
+    nodes: [
+      {
+        type: 'rect',
+        id: size + '-brand',
+        name: '品牌色带',
+        x,
+        y: 0,
+        width: w * 0.045,
+        height: h,
+        fill: { kind: 'solid', color: '#176575' },
+      },
+      field('房号', '{{编号}}', 0.09, 0.09, 0.65, h * 0.16),
+      field('中文名称', '{{中文}}', 0.09, 0.36, 0.77, h * 0.24),
+      field('英文名称', '{{英文}}', 0.09, 0.74, 0.82, h * 0.12),
+      field('箭头', '{{方向}}', 0.85, 0.34, 0.14, h * 0.22),
+      {
+        type: 'path',
+        id: size + '-cut',
+        name: '刀线',
+        x,
+        y: 0,
+        width: w,
+        height: h,
+        d: `M0 0 H${w} V${h} H0 Z`,
+        closed: true,
+        fill: { kind: 'none' },
+        stroke: { width: 0.1, color: '#ec008c' },
+      },
+    ],
+  };
+}
+export function newOrder(name: string): DesignDocument {
+  const doc = createEmptyDocument({ width: 300, height: 120, unit: 'mm', title: name });
+  doc.pages = (Object.keys(sizes) as (keyof typeof sizes)[]).map(makeMaster);
+  doc.canvas.bleed = 3;
+  doc.metadata.doorOrder = { revision: 0, items: [] };
+  return doc;
+}
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) =>
+    same(Reflect.get(a, key), Reflect.get(b, key)),
+  );
+}
+function mergeNodes(old: SceneNode[], current: SceneNode[], next: SceneNode[]): SceneNode[] {
+  if (same(old, current)) return next;
+  const result: SceneNode[] = [];
+  for (const live of current) {
+    const base = old.find((n) => n.id === live.id),
+      target = next.find((n) => n.id === live.id);
+    if (!base) {
+      result.push(live);
+      continue;
+    }
+    if (!target) {
+      if (!same(live, base)) result.push(live);
+      continue;
+    }
+    if (same(base, live)) {
+      result.push(target);
+      continue;
+    }
+    const merged = { ...target };
+    for (const key of new Set([...Object.keys(base), ...Object.keys(live)])) {
+      if (key === 'children') continue;
+      const value = Reflect.get(live, key);
+      if (!same(value, Reflect.get(base, key))) Reflect.set(merged, key, value);
+    }
+    if ('children' in merged && 'children' in base && 'children' in live && 'children' in target)
+      merged.children = mergeNodes(base.children, live.children, target.children);
+    result.push(merged);
+  }
+  for (const node of next) if (!old.some((n) => n.id === node.id)) result.push(node);
+  return result;
+}
+function instance(master: Page, row: OrderRow, x: number, y: number, logo?: string): Page {
+  const id = 'plate-' + encodeURIComponent(row.key);
+  const fields: Record<string, string> = {
+    编号: row.key,
+    中文: row.cn,
+    英文: row.en,
+    方向: ({ 左: '←', 右: '→', 上: '↑', 下: '↓' } as Record<string, string>)[row.arrow] ?? row.arrow,
+  };
+  const childId = (key: string) => id + '-' + key.replace(/^[SML]-/, '');
+  function bind(n: SceneNode): SceneNode {
+    let node = { ...n, id: childId(n.id) };
+    if (node.type === 'text')
+      node = {
+        ...node,
+        text: node.text.replace(/\{\{(编号|中文|英文|方向)\}\}/g, (_, k: string) => fields[k]),
+        pathId: node.pathId && childId(node.pathId),
+      };
+    if ('children' in node) node = { ...node, children: node.children.map(bind) };
+    return node;
+  }
+  const nodes = master.nodes.map((n) => bind(translateNode(n, x - master.x, y - master.y)));
+  if (logo)
+    nodes.push({
+      type: 'image',
+      id: id + '-order-logo',
+      name: '订单标志',
+      x: x + master.width * 0.78,
+      y: y + master.height * 0.05,
+      width: master.width * 0.17,
+      height: master.height * 0.22,
+      src: logo,
+      assetId: '',
+      fit: 'contain',
+    });
+  return { ...master, id, name: row.key + ' ' + row.cn, x, y, nodes };
+}
+export function previewOrder(doc: DesignDocument, rows: OrderRow[], logo?: string) {
+  const state = orderState(doc);
+  if (!state) throw Error('请从批量设计新建门牌订单');
+  const pages = [...doc.pages],
+    items = [...state.items],
+    changes: string[] = [],
+    warnings: string[] = [];
+  const byKey = new Map(items.map((item, i) => [item.row.key, i]));
+  // Missing rows are retained; a partial update must never erase other plates.
+  const updates = new Map(rows.map((row) => [row.key, row]));
+  for (const old of items) if (!updates.has(old.row.key)) updates.set(old.row.key, old.row);
+  for (const row of updates.values()) {
+    const master = pages.find((p) => p.id === masterId(row.size));
+    if (!master) throw Error('缺少母版 ' + row.size);
+    const i = byKey.get(row.key),
+      old = i === undefined ? undefined : items[i];
+    const pageIndex = old ? pages.findIndex((p) => p.id === old.baseline.id) : -1;
+    const live = pages[pageIndex];
+    const slot = i ?? items.length;
+    const next = instance(
+      master,
+      row,
+      live?.x ?? (slot % 10) * 440,
+      live?.y ?? 220 + Math.floor(slot / 10) * 200,
+      logo,
+    );
+    const changed = !old || !live || !same(old.row, row) || !same(old.baseline, next);
+    let page = next;
+    if (live && old)
+      page = {
+        ...next,
+        name: live.name === old.baseline.name ? next.name : live.name,
+        background: same(live.background, old.baseline.background) ? next.background : live.background,
+        nodes: mergeNodes(old.baseline.nodes, live.nodes, next.nodes),
+      };
+    if (changed) {
+      changes.push(row.key);
+      if (pageIndex < 0) pages.push(page);
+      else pages[pageIndex] = page;
+      if (i === undefined) items.push({ row, baseline: next });
+      else items[i] = { row, baseline: next };
+    }
+    for (const n of page.nodes)
+      if (n.type === 'text' && (measureTextBlock(n).overflow > 0 || (n.wrap === false && textTooWide(n))))
+        warnings.push(row.key + ' · ' + n.name + ' 溢出');
+  }
+  return {
+    changes,
+    warnings,
+    doc: changes.length
+      ? { ...doc, pages, metadata: { ...doc.metadata, doorOrder: { revision: state.revision + 1, items, logo } } }
+      : doc,
+  };
+}
+
+function textTooWide(n: TextNode) {
+  return n.text
+    .split('\n')
+    .some(
+      (line) =>
+        textWidth(line, n.fontSize, n.fontWeight, n.fontFamily) +
+          Math.max(0, line.length - 1) * (n.letterSpacing ?? 0) >
+        n.width + 0.01,
+    );
+}

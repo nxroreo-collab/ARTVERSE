@@ -175,12 +175,99 @@ export const deleteAsset = (id: string) => request<void>(`/assets/${id}`, { meth
 
 /* ------------------------------------------------------------------ 设计 */
 
+export const listDoorOrders = () => request<Pick<Design,'id'|'name'>[]>('/designs/door-orders');
 export const listDesigns = (params: { project_id?: string; limit?: number } = {}) => request<Design[]>(`/designs${qs(params)}`);
 export const getDesign = (id: string) => request<Design>(`/designs/${id}`);
-export const createDesign = (input: { name: string; projectId?: string | null; templateId?: string | null; width?: number; height?: number; unit?: 'mm' | 'px' }) =>
+export const createDesign = (input: { name: string; kind?: 'door-order' | 'free' | 'poster' | 'boards'; projectId?: string | null; templateId?: string | null; width?: number; height?: number; unit?: 'mm' | 'cm' | 'm' | 'px' }) =>
   request<Design>('/designs', json(input));
 export const saveDesign = (id: string, input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string }) =>
   request<Design>(`/designs/${id}`, patch(input));
 export const deleteDesign = (id: string) => request<void>(`/designs/${id}`, { method: 'DELETE' });
 export const listDesignVersions = (id: string) => request<DesignVersion[]>(`/designs/${id}/versions`);
 export const snapshotDesign = (id: string, message: string) => request<Design>(`/designs/${id}/versions`, json({ message }));
+
+/* ------------------------------------------------------------------ 品牌中心 */
+
+export interface BrandColorItem {
+  name: string;
+  hex: string;
+  role: 'primary' | 'secondary' | 'accent' | 'bg' | 'ink';
+}
+
+export interface BrandKitDto {
+  id: string;
+  name: string;
+  description: string;
+  colors: BrandColorItem[];
+  fonts: string[];
+  logoAssetId: string | null;
+  logoSrc: string | null;
+  safeMargin: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const listBrands = () => request<BrandKitDto[]>('/brands');
+export const createBrand = (input: {
+  name: string;
+  description?: string;
+  colors: BrandColorItem[];
+  fonts: string[];
+  logoAssetId?: string | null;
+  logoSrc?: string | null;
+  safeMargin?: number;
+}) => request<BrandKitDto>('/brands', json(input));
+export const updateBrand = (id: string, input: Partial<BrandKitDto>) => request<BrandKitDto>(`/brands/${id}`, patch(input));
+export const deleteBrand = (id: string) => request<{ deleted: boolean; id: string }>(`/brands/${id}`, { method: 'DELETE' });
+
+/* ------------------------------------------------------------------ AI 副驾网关 */
+
+export interface AiConfigDto {
+  provider: 'offline' | 'openai' | 'gemini' | 'ollama';
+  endpoint: string;
+  model: string;
+  hasApiKey: boolean;
+  updatedAt: string;
+}
+
+export const getAiConfig = () => request<AiConfigDto>('/ai/config');
+export const saveAiConfig = (input: {
+  provider: AiConfigDto['provider'];
+  endpoint?: string;
+  model?: string;
+  apiKey?: string;
+}) => request<AiConfigDto>('/ai/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+
+export const generateAiDesign = (input: {
+  prompt: string;
+  palette?: { primary?: string; secondary?: string; accent?: string; bg?: string; ink?: string; fontFamily?: string; name?: string };
+}) => request<{ spec: Record<string, unknown>; document: DesignDocument; source: string }>('/ai/generate', json(input));
+
+/* ------------------------------------------------------------------ 像素绘图层存储 */
+
+export const saveRasterLayer = (id: string, dataUrl: string) =>
+  request<{ id: string; src: string; bytes: number }>(`/raster/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dataUrl }),
+  });
+
+/* ------------------------------------------------------------------ 开放平台 */
+
+export interface ApiKeyDto {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  active: boolean;
+  secret?: string;
+}
+
+export const listApiKeys = () => request<ApiKeyDto[]>('/openapi/keys');
+export const createApiKey = (name: string, scopes: string[] = ['read', 'write']) =>
+  request<ApiKeyDto>('/openapi/keys', json({ name, scopes }));
+export const revokeApiKey = (id: string) => request<ApiKeyDto>(`/openapi/keys/${id}/revoke`, { method: 'POST' });
+

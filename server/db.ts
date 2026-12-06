@@ -15,8 +15,9 @@ const ROOT = process.cwd();
 // 允许测试把数据目录指向临时路径（cwd 仍需留在仓库根，才能找到 dist/）
 export const DATA_DIR = process.env.ARTVERSE_DATA_DIR ? path.resolve(process.env.ARTVERSE_DATA_DIR) : path.join(ROOT, 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+export const RASTER_DIR = path.join(DATA_DIR, 'raster');
 
-for (const dir of [DATA_DIR, UPLOAD_DIR]) {
+for (const dir of [DATA_DIR, UPLOAD_DIR, RASTER_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -168,6 +169,42 @@ CREATE INDEX IF NOT EXISTS idx_share_design ON share_links(design_id, created_at
 CREATE INDEX IF NOT EXISTS idx_reviews_design ON reviews(design_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_design ON activity_logs(design_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_deliverables_design ON deliverables(design_id, created_at DESC);
+
+/* ---------------------------------------------------------- 品牌中心 / AI / 开放平台 */
+
+CREATE TABLE IF NOT EXISTS brands (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  description  TEXT NOT NULL DEFAULT '',
+  colors       TEXT NOT NULL DEFAULT '[]',
+  fonts        TEXT NOT NULL DEFAULT '[]',
+  logo_asset_id TEXT,
+  logo_src     TEXT,
+  safe_margin  REAL NOT NULL DEFAULT 10,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+  id          TEXT PRIMARY KEY,
+  provider    TEXT NOT NULL DEFAULT 'offline',
+  endpoint    TEXT NOT NULL DEFAULT '',
+  model       TEXT NOT NULL DEFAULT '',
+  api_key     TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  key_hash     TEXT NOT NULL,
+  key_prefix   TEXT NOT NULL,
+  scopes       TEXT NOT NULL DEFAULT '["read","write"]',
+  created_at   TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 `);
 
 /* ------------------------------------------------------------------ 迁移 */

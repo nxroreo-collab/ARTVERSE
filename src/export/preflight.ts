@@ -179,7 +179,16 @@ function nodeLabel(node: SceneNode, fallback: string): string {
 }
 
 function docUnitToInch(value: number, unit: DesignDocument['canvas']['unit']): number {
-  return unit === 'mm' ? value / 25.4 : value / 96;
+  switch (unit) {
+    case 'mm':
+      return value / 25.4;
+    case 'cm':
+      return (value * 10) / 25.4;
+    case 'm':
+      return (value * 1000) / 25.4;
+    case 'px':
+      return value / 96;
+  }
 }
 
 interface CheckContext {

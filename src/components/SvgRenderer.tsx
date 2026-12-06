@@ -2,7 +2,7 @@
  * 屏幕渲染层：直接复用 src/render/svg.ts 的序列化结果。
  * 这样编辑器、缩略图、导出三者永远一致。
  */
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import type { DesignDocument, Page } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
 import { pageToSvgInner } from '../render/svg.ts';
@@ -31,8 +31,9 @@ export function AllPagesSvg({ doc }: { doc: DesignDocument }) {
 
 /** 单画板缩略图（页面导航用） */
 export function PageThumb({ doc, pageIndex }: { doc: DesignDocument; pageIndex: number }) {
+  const prefix = useId().replace(/[^a-z0-9_-]/gi, '');
   const page = doc.pages[pageIndex];
-  const part = useMemo(() => (page ? pageToSvgInner(page, doc, 'screen', `t${pageIndex}_`) : null), [page, doc, pageIndex]);
+  const part = useMemo(() => (page ? pageToSvgInner(page, doc, 'screen', `thumb_${prefix}_`) : null), [page, doc, prefix]);
   if (!page || !part) return <div className="thumb" />;
   return (
     <svg viewBox={`${page.x} ${page.y} ${page.width} ${page.height}`} preserveAspectRatio="xMidYMid meet" style={{ width: '100%', height: '100%', display: 'block' }}>

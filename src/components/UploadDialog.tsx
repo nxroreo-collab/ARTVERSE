@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
 import { computeAssetSignature, uploadAsset } from '../api.ts';
@@ -11,7 +11,7 @@ export function UploadDialog({
 }: {
   defaultCategory?: string;
   onClose: () => void;
-  onUploaded: (asset: Asset) => void;
+  onUploaded: (asset: Asset, aspect?: number) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -23,12 +23,40 @@ export function UploadDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [cropping, setCropping] = useState(false);
+  const [region, setRegion] = useState<{x:number;y:number;w:number;h:number} | null>(null);
+  const startPoint = useRef<{x:number;y:number}|null>(null);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+
+  function point(e: React.PointerEvent<HTMLImageElement>) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const clamp = (n:number) => Math.max(0,Math.min(1,n));
+    return {x:clamp((e.clientX-r.left)/r.width),y:clamp((e.clientY-r.top)/r.height)};
+  }
+
+  async function extract(source: File) {
+    if (!cropping || !region || !imageRef.current) return source;
+    const img = imageRef.current;
+    const x = Math.round(region.x*img.naturalWidth), y = Math.round(region.y*img.naturalHeight);
+    const w = Math.round(region.w*img.naturalWidth), h = Math.round(region.h*img.naturalHeight);
+    if (!w || !h) throw new Error('请重新框选素材范围');
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('浏览器无法读取框选区域');
+    ctx.drawImage(img,x,y,w,h,0,0,w,h);
+    const blob = await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png'));
+    if (!blob) throw new Error('无法生成选区图片');
+    return new File([blob],name+'.png',{type:'image/png'});
+  }
+
   function pick(f: File | undefined) {
     if (!f) return;
     setFile(f);
     setName(f.name.replace(/\.[^.]+$/, ''));
     setError(null);
-    if (preview) URL.revokeObjectURL(preview);
+    setCropping(false); setRegion(null); startPoint.current=null;
     setPreview(f.type.startsWith('image/') ? URL.createObjectURL(f) : null);
   }
 
@@ -41,15 +69,20 @@ export function UploadDialog({
     setError(null);
     try {
       // 上传前先在浏览器里算颜色签名（3 段主色 + 宽高比），供「以图搜图」用；SVG 等可能算失败，允许 null
-      const signature = await computeAssetSignature(file);
-      const asset = await uploadAsset(file, {
+      const selectedFile = await extract(file);
+      const signature = await computeAssetSignature(selectedFile);
+      const asset = await uploadAsset(selectedFile, {
         name: name.trim() || file.name,
         category,
         tags: tags.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean),
         license,
         signature,
       });
-      onUploaded(asset);
+      const image = imageRef.current;
+      const aspect = image?.naturalHeight
+        ? image.naturalWidth * (cropping && region ? region.w : 1) / (image.naturalHeight * (cropping && region ? region.h : 1))
+        : undefined;
+      onUploaded(asset, aspect);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : '上传失败');
@@ -60,6 +93,7 @@ export function UploadDialog({
 
   return (
     <Modal
+      wide={cropping}
       title="上传素材"
       onClose={onClose}
       footer={
@@ -67,15 +101,17 @@ export function UploadDialog({
           <button className="btn" onClick={onClose} disabled={busy}>
             取消
           </button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy || !file}>
+          <button className="btn btn-primary" onClick={submit} disabled={busy || !file || (cropping && (!region?.w || !region?.h))}>
             {busy ? '上传中…' : '上传'}
           </button>
         </>
       }
     >
       <div className="form-grid">
+        {preview && <button type="button" className="btn btn-sm" aria-pressed={cropping} onClick={()=>setCropping(!cropping)}>{cropping?'取消框选':'框选图片区域'}</button>}
+        {cropping && <span className="hint">在预览上拖出矩形，只上传框内图像。</span>}
         <div
-          onClick={() => fileRef.current?.click()}
+          onClick={() => { if (!cropping) fileRef.current?.click(); }}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
@@ -94,7 +130,14 @@ export function UploadDialog({
           }}
         >
           {preview ? (
-            <img src={preview} alt="预览" style={{ maxWidth: '100%', maxHeight: 200, objectFit: 'contain' }} />
+            <div style={{position:'relative',maxWidth:'100%',lineHeight:0}}>
+              <img ref={imageRef} src={preview} alt="预览" draggable={false}
+                style={{display:'block',maxWidth:'100%',maxHeight:cropping?'45vh':200,touchAction:'none',cursor:cropping?'crosshair':'pointer'}}
+                onPointerDown={e=>{if(!cropping)return; const start=point(e);startPoint.current=start;setRegion({...start,w:0,h:0});e.currentTarget.setPointerCapture(e.pointerId);}}
+                onPointerMove={e=>{const start=startPoint.current;if(!start)return;const end=point(e);setRegion({x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),w:Math.abs(end.x-start.x),h:Math.abs(end.y-start.y)});}}
+                onPointerUp={()=>{startPoint.current=null;}} onPointerCancel={()=>{startPoint.current=null;}}/>
+              {cropping && region && <span style={{position:'absolute',pointerEvents:'none',border:'2px solid #126beb',background:'#126beb22',left:region.x*100+'%',top:region.y*100+'%',width:region.w*100+'%',height:region.h*100+'%'}}/>}
+            </div>
           ) : (
             <>
               <Icon name="upload" size={22} />

@@ -12,7 +12,7 @@
 import { z } from 'zod';
 
 export const SCHEMA_VERSION = 3 as const;
-export type Unit = 'mm' | 'px';
+export type Unit = 'mm' | 'cm' | 'm' | 'px';
 
 export interface Rect {
   x: number;
@@ -116,6 +116,15 @@ interface BaseNode {
   note?: string;
   /** 只允许按网格步长移动（逐对象网格锁定） */
   gridLock?: boolean;
+  /** 水平/垂直倾斜角（度） */
+  skewX?: number;
+  skewY?: number;
+  /** 专色 / 工艺刀版图层标识（如 CutContour / GoldFoil / UV） */
+  spotColor?: string;
+  /** 万能数据合并变量绑定键（如 title / price / avatar） */
+  bindingKey?: string;
+  /** 语义角色（供 Magic Resize 智能延展与 AI 副驾使用） */
+  semanticRole?: 'title' | 'subtitle' | 'body' | 'hero' | 'logo' | 'badge' | 'cta' | 'bg' | 'footer';
 }
 
 /** 编组自动布局 */
@@ -145,6 +154,8 @@ export interface RectNode extends BaseNode {
   fill: Paint;
   stroke?: Stroke;
   cornerRadius?: number;
+  /** 独立四角圆角 [左上, 右上, 右下, 左下] */
+  cornerRadii?: [number, number, number, number];
 }
 
 export interface EllipseNode extends BaseNode {
@@ -222,6 +233,8 @@ export interface TextNode extends BaseNode {
   pathOffset?: number;
   /** 文字本身作为填补（忽略 fill） */
   outlineOnly?: boolean;
+  /** 文字排版方向：横排或竖排 */
+  direction?: 'horizontal' | 'vertical';
   /** 文字描边（paint-order: stroke fill，先描边后填充） */
   stroke?: { color: string; width: number };
 }
@@ -234,7 +247,79 @@ export interface ImageNode extends BaseNode {
   cornerRadius?: number;
   /** 归一化裁剪框 0~1 */
   crop?: { x: number; y: number; width: number; height: number };
-  adjustments?: { brightness?: number; contrast?: number; saturation?: number; blur?: number };
+  adjustments?: {
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    blur?: number;
+    temperature?: number;
+    tint?: number;
+  };
+}
+
+export interface WidthSample {
+  /** 沿路径归一化位置 0~1 */
+  t: number;
+  /** 该位置的笔触总宽度 */
+  width: number;
+}
+
+/** 压感变宽矢量笔刷路径：保留中心骨架 d 与变宽外轮廓 outlineD */
+export interface BrushPathNode extends BaseNode {
+  type: 'brushPath';
+  /** 中心骨架路径（局部坐标） */
+  d: string;
+  /** 变宽笔触包络外轮廓路径（局部坐标，渲染与转曲/DXF 导出唯一真相） */
+  outlineD: string;
+  brushPreset: 'round' | 'calligraphy' | 'dry' | 'marker';
+  baseWidth: number;
+  widthProfile?: WidthSample[];
+  fill: Paint;
+  stroke?: Stroke;
+  closed?: boolean;
+}
+
+/** Affinity 式原生像素绘图层：与矢量节点任意穿插叠放、支持蒙版/混合模式 */
+export interface RasterNode extends BaseNode {
+  type: 'raster';
+  rasterId: string;
+  /** 指向 /api/raster/:id 或 data:image/png;base64,... */
+  src: string;
+  pixelWidth: number;
+  pixelHeight: number;
+  adjustments?: {
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    blur?: number;
+    temperature?: number;
+    tint?: number;
+  };
+}
+
+export interface TableCell {
+  text: string;
+  fill?: string;
+  color?: string;
+  align?: 'left' | 'center' | 'right';
+  bold?: boolean;
+}
+
+/** 原生表格节点：支持行列宽、表头样式、斑马纹与 CSV 粘贴 */
+export interface TableNode extends BaseNode {
+  type: 'table';
+  colWidths: number[];
+  rowHeights: number[];
+  cells: TableCell[][];
+  headerRow?: boolean;
+  striped?: boolean;
+  borderColor?: string;
+  borderWidth?: number;
+  fontSize?: number;
+  fontFamily?: string;
+  headerFill?: string;
+  headerColor?: string;
+  cellColor?: string;
 }
 
 export type SceneNode =
@@ -244,6 +329,9 @@ export type SceneNode =
   | LineNode
   | PolygonNode
   | PathNode
+  | BrushPathNode
+  | RasterNode
+  | TableNode
   | BoolNode
   | TextNode
   | ImageNode;
@@ -285,6 +373,8 @@ export interface CanvasSettings {
   safeArea: number;
   background: string;
   showArtboard: boolean;
+  /** 工程比例尺分母（如 1 表示 1:1，10 表示 1:10） */
+  scaleRatio?: number;
 }
 
 export interface ComponentDef {
@@ -377,6 +467,11 @@ const base = {
   effects: z.array(effectSchema).optional(),
   note: z.string().optional(),
   gridLock: z.boolean().optional(),
+  skewX: z.number().optional(),
+  skewY: z.number().optional(),
+  spotColor: z.string().optional(),
+  bindingKey: z.string().optional(),
+  semanticRole: z.enum(['title', 'subtitle', 'body', 'hero', 'logo', 'badge', 'cta', 'bg', 'footer']).optional(),
 };
 
 const runSchema = z.object({
@@ -393,7 +488,14 @@ const runSchema = z.object({
 
 export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
   z.union([
-    z.object({ ...base, type: z.literal('rect'), fill: paintSchema, stroke: strokeSchema.optional(), cornerRadius: z.number().min(0).optional() }),
+    z.object({
+      ...base,
+      type: z.literal('rect'),
+      fill: paintSchema,
+      stroke: strokeSchema.optional(),
+      cornerRadius: z.number().min(0).optional(),
+      cornerRadii: z.tuple([z.number().min(0), z.number().min(0), z.number().min(0), z.number().min(0)]).optional(),
+    }),
     z.object({ ...base, type: z.literal('ellipse'), fill: paintSchema, stroke: strokeSchema.optional() }),
     z.object({ ...base, type: z.literal('line'), stroke: strokeSchema, dir: z.enum(['tlbr', 'trbl']).optional() }),
     z.object({
@@ -433,6 +535,7 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       pathId: z.string().optional(),
       pathOffset: z.number().optional(),
       outlineOnly: z.boolean().optional(),
+      direction: z.enum(['horizontal', 'vertical']).optional(),
       stroke: z.object({ color: z.string(), width: z.number().positive() }).optional(),
     }),
     z.object({
@@ -444,8 +547,71 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       cornerRadius: z.number().min(0).optional(),
       crop: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional(),
       adjustments: z
-        .object({ brightness: z.number().optional(), contrast: z.number().optional(), saturation: z.number().optional(), blur: z.number().optional() })
+        .object({
+          brightness: z.number().optional(),
+          contrast: z.number().optional(),
+          saturation: z.number().optional(),
+          blur: z.number().optional(),
+          temperature: z.number().optional(),
+          tint: z.number().optional(),
+        })
         .optional(),
+    }),
+    z.object({
+      ...base,
+      type: z.literal('brushPath'),
+      d: z.string(),
+      outlineD: z.string(),
+      brushPreset: z.enum(['round', 'calligraphy', 'dry', 'marker']),
+      baseWidth: z.number().positive(),
+      widthProfile: z.array(z.object({ t: z.number(), width: z.number().min(0) })).optional(),
+      fill: paintSchema,
+      stroke: strokeSchema.optional(),
+      closed: z.boolean().optional(),
+    }),
+    z.object({
+      ...base,
+      type: z.literal('raster'),
+      rasterId: z.string(),
+      src: z.string(),
+      pixelWidth: z.number().positive(),
+      pixelHeight: z.number().positive(),
+      adjustments: z
+        .object({
+          brightness: z.number().optional(),
+          contrast: z.number().optional(),
+          saturation: z.number().optional(),
+          blur: z.number().optional(),
+          temperature: z.number().optional(),
+          tint: z.number().optional(),
+        })
+        .optional(),
+    }),
+    z.object({
+      ...base,
+      type: z.literal('table'),
+      colWidths: z.array(z.number().positive()).min(1),
+      rowHeights: z.array(z.number().positive()).min(1),
+      cells: z.array(
+        z.array(
+          z.object({
+            text: z.string(),
+            fill: z.string().optional(),
+            color: z.string().optional(),
+            align: z.enum(['left', 'center', 'right']).optional(),
+            bold: z.boolean().optional(),
+          }),
+        ),
+      ),
+      headerRow: z.boolean().optional(),
+      striped: z.boolean().optional(),
+      borderColor: z.string().optional(),
+      borderWidth: z.number().min(0).optional(),
+      fontSize: z.number().positive().optional(),
+      fontFamily: z.string().optional(),
+      headerFill: z.string().optional(),
+      headerColor: z.string().optional(),
+      cellColor: z.string().optional(),
     }),
     z
       .object({
@@ -468,11 +634,22 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
   ]),
 );
 
+const pageSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  width: z.number().positive().optional(),
+  height: z.number().positive().optional(),
+  background: paintSchema,
+  nodes: z.array(sceneNodeSchema),
+});
+
 export const designDocumentSchema = z.object({
   schema: z.literal('artverse.design'),
   schemaVersion: z.number(),
   canvas: z.object({
-    unit: z.enum(['mm', 'px']),
+    unit: z.enum(['mm', 'cm', 'm', 'px']),
     width: z.number().positive(),
     height: z.number().positive(),
     dpi: z.number().positive(),
@@ -480,27 +657,24 @@ export const designDocumentSchema = z.object({
     safeArea: z.number().min(0),
     background: z.string(),
     showArtboard: z.boolean().optional().default(true),
+    scaleRatio: z.number().positive().optional(),
   }),
-  pages: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        name: z.string(),
-        x: z.number().optional(),
-        y: z.number().optional(),
-        width: z.number().positive().optional(),
-        height: z.number().positive().optional(),
-        background: paintSchema,
-        nodes: z.array(sceneNodeSchema),
-      }),
-    )
-    .min(1),
+  pages: z.array(pageSchema).min(1),
   styles: z.object({ colors: z.record(z.string(), z.string()) }),
   textStyles: z.record(z.string(), z.any()).optional(),
   assets: z.array(z.object({ id: z.string(), kind: z.literal('image'), src: z.string(), mimeType: z.string(), name: z.string().optional() })),
   guides: z.array(z.object({ id: z.string(), axis: z.enum(['x', 'y']), position: z.number(), color: z.string().optional(), locked: z.boolean().optional(), pageId: z.string().nullish() })).optional(),
   components: z.array(z.object({ id: z.string(), name: z.string(), node: sceneNodeSchema, family: z.string().optional(), variant: z.string().optional(), createdAt: z.string().optional() })).optional(),
-  metadata: z.object({ title: z.string().optional(), projectId: z.string().nullish(), sizeLabel: z.string().optional() }).passthrough(),
+  metadata: z.object({
+    doorOrder: z.object({
+      revision: z.number().int().nonnegative(),
+      logo: z.string().optional(),
+      items: z.array(z.object({
+        row: z.object({key:z.string().min(1),cn:z.string(),en:z.string(),size:z.enum(['S','M','L']),arrow:z.string(),quantity:z.number().int().positive()}),
+        baseline: pageSchema.extend({x:z.number(),y:z.number(),width:z.number().positive(),height:z.number().positive()})
+      }))
+    }).optional(),
+    title: z.string().optional(), projectId: z.string().nullish(), sizeLabel: z.string().optional() }).passthrough(),
 });
 
 export type ValidationResult = { ok: true; document: DesignDocument } | { ok: false; errors: string[] };
@@ -722,9 +896,16 @@ export function scaleNode(node: SceneNode, origin: { x: number; y: number }, sx:
     const avg = (Math.abs(sx) + Math.abs(sy)) / 2;
     return { ...scaled, fontSize: Math.max(0.5, scaled.fontSize * avg) };
   }
-  if (scaled.type === 'path') {
+  if (scaled.type === 'path' || scaled.type === 'brushPath') {
     // 路径按包围盒缩放不可行，改用 transform 近似：保留原 d，缩放交给外层 transform
     return scaled;
+  }
+  if (scaled.type === 'table') {
+    return {
+      ...scaled,
+      colWidths: scaled.colWidths.map((w) => Math.max(4, Math.round(w * sx * 100) / 100)),
+      rowHeights: scaled.rowHeights.map((h) => Math.max(4, Math.round(h * sy * 100) / 100)),
+    };
   }
   return scaled;
 }
@@ -831,6 +1012,59 @@ export function createNode(
         src: '',
         fit: 'cover',
       };
+    case 'brushPath':
+      return {
+        ...base,
+        type: 'brushPath',
+        name: '压感笔触',
+        width: init.width ?? (isPx ? 160 : 40),
+        height: init.height ?? (isPx ? 80 : 20),
+        d: isPx ? 'M 0 40 Q 80 0 160 40' : 'M 0 10 Q 20 0 40 10',
+        outlineD: isPx ? 'M 0 36 Q 80 -6 160 38 L 160 42 Q 80 8 0 44 Z' : 'M 0 9 Q 20 -2 40 9 L 40 11 Q 20 2 0 11 Z',
+        brushPreset: 'round',
+        baseWidth: isPx ? 8 : 2,
+        fill: { kind: 'solid', color: '#0f172a' },
+        closed: false,
+      };
+    case 'raster':
+      return {
+        ...base,
+        type: 'raster',
+        name: '像素绘图层',
+        width: init.width ?? (isPx ? 600 : 150),
+        height: init.height ?? (isPx ? 400 : 100),
+        rasterId: newId('ras'),
+        src: '',
+        pixelWidth: Math.max(64, Math.round(init.width ?? (isPx ? 600 : 300))),
+        pixelHeight: Math.max(64, Math.round(init.height ?? (isPx ? 400 : 200))),
+      };
+    case 'table': {
+      const colW = isPx ? 120 : 36;
+      const rowH = isPx ? 38 : 12;
+      return {
+        ...base,
+        type: 'table',
+        name: '数据表格',
+        width: colW * 3,
+        height: rowH * 3,
+        colWidths: [colW, colW, colW],
+        rowHeights: [rowH, rowH, rowH],
+        cells: [
+          [{ text: '项目', bold: true }, { text: '规格', bold: true }, { text: '备注', bold: true }],
+          [{ text: '示例 A' }, { text: '60×90cm' }, { text: '高清喷绘' }],
+          [{ text: '示例 B' }, { text: '80×200cm' }, { text: '易拉宝' }],
+        ],
+        headerRow: true,
+        striped: true,
+        borderColor: '#cbd5e1',
+        borderWidth: isPx ? 1 : 0.4,
+        fontSize: isPx ? 14 : 4.5,
+        fontFamily: '"Microsoft YaHei", "PingFang SC", sans-serif',
+        headerFill: '#1e293b',
+        headerColor: '#ffffff',
+        cellColor: '#0f172a',
+      };
+    }
   }
 }
 
@@ -878,7 +1112,16 @@ export function unitToScreenPx(unit: Unit): number {
 
 /** 文档单位 → 目标 dpi 下的像素比（导出用） */
 export function unitToPxAtDpi(unit: Unit, dpi: number): number {
-  return unit === 'mm' ? dpi / 25.4 : dpi / 96;
+  switch (unit) {
+    case 'mm':
+      return dpi / 25.4;
+    case 'cm':
+      return (dpi * 10) / 25.4;
+    case 'm':
+      return (dpi * 1000) / 25.4;
+    case 'px':
+      return dpi / 96;
+  }
 }
 
 export function countNodes(doc: DesignDocument): number {

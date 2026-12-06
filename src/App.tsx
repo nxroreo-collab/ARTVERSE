@@ -1,13 +1,19 @@
+import { LogoLockup } from './components/Logo.tsx';
 import { NavLink, Outlet, Route, Routes } from 'react-router-dom';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from './components/ui.tsx';
-import { applyTheme, loadPrefs } from './lib/prefs.ts';
+import { applyTheme, applyUiPrefs, loadPrefs, savePrefs } from './lib/prefs.ts';
+import type { ThemeMode } from './lib/prefs.ts';
+import { BatchPage } from './pages/BatchPage.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { Projects } from './pages/Projects.tsx';
 import { ProjectDetail } from './pages/ProjectDetail.tsx';
 import { Templates } from './pages/Templates.tsx';
 import { Assets } from './pages/Assets.tsx';
 import { ComingSoon, NotFound } from './pages/ComingSoon.tsx';
+import { AiStudio } from './pages/AiStudio.tsx';
+import { BrandCenter } from './pages/BrandCenter.tsx';
+import { OpenApiPage } from './pages/OpenApiPage.tsx';
 import { Settings } from './pages/Settings.tsx';
 import { ShareView } from './pages/ShareView.tsx';
 import { ReviewPage } from './pages/ReviewPage.tsx';
@@ -20,16 +26,16 @@ const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: str
       { to: '/', label: '工作台', icon: 'home' },
       { to: '/projects', label: '项目管理', icon: 'folder' },
       { to: '/templates', label: '模板库', icon: 'layout' },
+      { to: '/batch', label: '批量设计', icon: 'grid' },
       { to: '/assets', label: '素材库', icon: 'image' },
     ],
   },
   {
-    group: '后续版本',
+    group: '智能与生态',
     items: [
-      { to: '/ai', label: 'AI 设计', icon: 'sparkles', soon: true },
-      { to: '/brand', label: '品牌中心', icon: 'palette', soon: true },
-      { to: '/batch', label: '批量设计', icon: 'grid', soon: true },
-      { to: '/openapi', label: '开放平台', icon: 'plug', soon: true },
+      { to: '/ai', label: 'AI 设计', icon: 'sparkles' },
+      { to: '/brand', label: '品牌中心', icon: 'palette' },
+      { to: '/openapi', label: '开放平台', icon: 'plug' },
     ],
   },
   {
@@ -38,16 +44,25 @@ const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: str
   },
 ];
 
+const THEME_LABEL: Record<ThemeMode, string> = { light: '浅色外观', dark: '深色外观', system: '跟随系统' };
+
 function Shell() {
+  const [theme, setTheme] = useState<ThemeMode>(() => loadPrefs().theme);
+
+  function cycleTheme() {
+    const order: ThemeMode[] = ['light', 'dark', 'system'];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    const prefs = loadPrefs();
+    savePrefs({ ...prefs, theme: next });
+    applyTheme(next);
+    setTheme(next);
+  }
+
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">绘</div>
-          <div className="brand-text">
-            <div className="brand-name">绘界 ARTVERSE</div>
-            <div className="brand-sub">LOCAL EDITION</div>
-          </div>
+          <LogoLockup size={40} />
         </div>
 
         <nav className="nav">
@@ -68,8 +83,12 @@ function Shell() {
         </nav>
 
         <div className="sidebar-foot">
+          <button type="button" className="theme-switch-btn" onClick={cycleTheme} title="切换界面外观">
+            <span>{THEME_LABEL[theme]}</span>
+            <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={14} />
+          </button>
           <div>
-            本地单人版 <b>v0.7</b>
+            全能创作版 <b>v2.0</b>
           </div>
           <div>数据保存在本机 data/ 目录</div>
         </div>
@@ -83,10 +102,12 @@ function Shell() {
 }
 
 export function App() {
-  // 启动时套用已保存的主题（深色/跟随系统）
+  // 启动时套用已保存的主题与界面密度/动效偏好
   useEffect(() => {
     try {
-      applyTheme(loadPrefs().theme);
+      const p = loadPrefs();
+      applyTheme(p.theme);
+      applyUiPrefs(p);
     } catch {
       /* 忽略 */
     }
@@ -102,10 +123,11 @@ export function App() {
         <Route path="assets" element={<Assets />} />
         <Route path="settings" element={<Settings />} />
         <Route path="review/:designId" element={<ReviewPage />} />
-        <Route path="ai" element={<ComingSoon module="ai" />} />
-        <Route path="brand" element={<ComingSoon module="brand" />} />
-        <Route path="batch" element={<ComingSoon module="batch" />} />
-        <Route path="openapi" element={<ComingSoon module="openapi" />} />
+        <Route path="ai" element={<AiStudio />} />
+        <Route path="brand" element={<BrandCenter />} />
+        <Route path="batch" element={<BatchPage />} />
+        <Route path="openapi" element={<OpenApiPage />} />
+        <Route path="coming-soon" element={<ComingSoon module="ai" />} />
         <Route path="*" element={<NotFound />} />
       </Route>
       <Route path="editor/:designId" element={<EditorPage />} />

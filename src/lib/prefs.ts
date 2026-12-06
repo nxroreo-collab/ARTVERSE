@@ -13,10 +13,25 @@ import { CANVAS_PRESETS } from '../shared/design-schema.ts';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type Lang = 'zh' | 'en';
+export type UiDensity = 'compact' | 'comfortable' | 'spacious';
+
+export interface ExportDefaults {
+  format: 'png' | 'jpg' | 'svg' | 'pdf' | 'dxf';
+  scale: 1 | 2 | 3;
+  dpi: number;
+  pdfMode: 'rgb' | 'cmyk' | 'vector';
+  outlineText: boolean;
+  withBleed: boolean;
+  transparent: boolean;
+}
 
 export interface AppPrefs {
   theme: ThemeMode;
   lang: Lang;
+  /** 界面密度：紧凑 / 标准 / 宽松 */
+  density: UiDensity;
+  /** 减弱界面过渡动画 */
+  reducedMotion: boolean;
   /** 对应 CANVAS_PRESETS 的 key */
   defaultCanvasKey: string;
   /** 撤销步数，20~200 */
@@ -26,6 +41,8 @@ export interface AppPrefs {
   /** actionId → 按键，如 { select: 'V' } */
   shortcuts: Record<string, string>;
   showWelcome: boolean;
+  /** 默认导出偏好 */
+  exportDefaults: ExportDefaults;
 }
 
 /** 快捷键动作的元信息：id 与默认键位的唯一来源在下面 DEFAULT_SHORTCUTS */
@@ -44,20 +61,38 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
   { id: 'text', group: 'tools', labelKey: 'shortcut.text' },
   { id: 'image', group: 'tools', labelKey: 'shortcut.image' },
   { id: 'pen', group: 'tools', labelKey: 'shortcut.pen' },
+  { id: 'pencil', group: 'tools', labelKey: 'shortcut.pencil' },
+  { id: 'brush', group: 'tools', labelKey: 'shortcut.brush' },
+  { id: 'pixelBrush', group: 'tools', labelKey: 'shortcut.pixelBrush' },
+  { id: 'pixelEraser', group: 'tools', labelKey: 'shortcut.pixelEraser' },
+  { id: 'shapebuilder', group: 'tools', labelKey: 'shortcut.shapebuilder' },
   { id: 'polygon', group: 'tools', labelKey: 'shortcut.polygon' },
+  { id: 'eyedropper', group: 'tools', labelKey: 'shortcut.eyedropper' },
   { id: 'save', group: 'file', labelKey: 'shortcut.save' },
   { id: 'export', group: 'file', labelKey: 'shortcut.export' },
+  { id: 'commandPalette', group: 'view', labelKey: 'shortcut.commandPalette' },
+  { id: 'aiCopilot', group: 'edit', labelKey: 'shortcut.aiCopilot' },
   { id: 'undo', group: 'edit', labelKey: 'shortcut.undo' },
   { id: 'redo', group: 'edit', labelKey: 'shortcut.redo' },
   { id: 'group', group: 'edit', labelKey: 'shortcut.group' },
   { id: 'ungroup', group: 'edit', labelKey: 'shortcut.ungroup' },
+  { id: 'clipMask', group: 'edit', labelKey: 'shortcut.clipMask' },
   { id: 'duplicate', group: 'edit', labelKey: 'shortcut.duplicate' },
   { id: 'copy', group: 'edit', labelKey: 'shortcut.copy' },
   { id: 'paste', group: 'edit', labelKey: 'shortcut.paste' },
+  { id: 'pasteInPlace', group: 'edit', labelKey: 'shortcut.pasteInPlace' },
   { id: 'selectAll', group: 'edit', labelKey: 'shortcut.selectAll' },
   { id: 'delete', group: 'edit', labelKey: 'shortcut.delete' },
+  { id: 'flipH', group: 'edit', labelKey: 'shortcut.flipH' },
+  { id: 'flipV', group: 'edit', labelKey: 'shortcut.flipV' },
+  { id: 'find', group: 'view', labelKey: 'shortcut.find' },
   { id: 'fit', group: 'view', labelKey: 'shortcut.fit' },
   { id: 'zoom100', group: 'view', labelKey: 'shortcut.zoom100' },
+  { id: 'toggleRulers', group: 'view', labelKey: 'shortcut.toggleRulers' },
+  { id: 'toggleGuides', group: 'view', labelKey: 'shortcut.toggleGuides' },
+  { id: 'lockGuides', group: 'view', labelKey: 'shortcut.lockGuides' },
+  { id: 'toggleGrid', group: 'view', labelKey: 'shortcut.toggleGrid' },
+  { id: 'toggleOutline', group: 'view', labelKey: 'shortcut.toggleOutline' },
 ];
 
 export const SHORTCUT_GROUP_LABELS: Record<ShortcutAction['group'], string> = {
@@ -76,30 +111,61 @@ export const DEFAULT_SHORTCUTS: Record<string, string> = {
   text: 'T',
   image: 'I',
   pen: 'P',
+  pencil: 'N',
+  brush: 'B',
+  pixelBrush: 'M',
+  pixelEraser: 'E',
+  shapebuilder: 'S',
   polygon: 'Y',
+  eyedropper: 'K',
+  commandPalette: 'Ctrl+K',
+  aiCopilot: 'Ctrl+J',
   save: 'Ctrl+S',
   undo: 'Ctrl+Z',
   redo: 'Ctrl+Y',
   group: 'Ctrl+G',
   ungroup: 'Ctrl+Shift+G',
+  clipMask: 'Ctrl+7',
   duplicate: 'Ctrl+D',
   copy: 'Ctrl+C',
   paste: 'Ctrl+V',
+  pasteInPlace: 'Ctrl+Shift+V',
   selectAll: 'Ctrl+A',
   delete: 'Delete',
+  flipH: 'Shift+H',
+  flipV: 'Shift+V',
+  find: 'Ctrl+F',
   fit: 'Ctrl+0',
   zoom100: 'Ctrl+1',
+  toggleRulers: 'Ctrl+R',
+  toggleGuides: 'Ctrl+;',
+  lockGuides: 'Ctrl+Alt+;',
+  toggleGrid: "Ctrl+'",
+  toggleOutline: 'Ctrl+Shift+O',
   export: 'Ctrl+E',
+};
+
+export const DEFAULT_EXPORT_DEFAULTS: ExportDefaults = {
+  format: 'png',
+  scale: 1,
+  dpi: 300,
+  pdfMode: 'rgb',
+  outlineText: false,
+  withBleed: false,
+  transparent: false,
 };
 
 export const DEFAULT_PREFS: AppPrefs = {
   theme: 'light',
   lang: 'zh',
+  density: 'comfortable',
+  reducedMotion: false,
   defaultCanvasKey: 'free',
   undoDepth: 100,
   autosaveSeconds: 0,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   showWelcome: true,
+  exportDefaults: { ...DEFAULT_EXPORT_DEFAULTS },
 };
 
 const STORAGE_KEY = 'artverse.prefs.v1';
@@ -108,6 +174,9 @@ const STORAGE_KEY = 'artverse.prefs.v1';
 
 const THEMES: readonly ThemeMode[] = ['light', 'dark', 'system'];
 const LANGS: readonly Lang[] = ['zh', 'en'];
+const DENSITIES: readonly UiDensity[] = ['compact', 'comfortable', 'spacious'];
+const EXPORT_FORMATS: readonly ExportDefaults['format'][] = ['png', 'jpg', 'svg', 'pdf', 'dxf'];
+const PDF_MODES: readonly ExportDefaults['pdfMode'][] = ['rgb', 'cmyk', 'vector'];
 const CANVAS_KEYS = new Set(CANVAS_PRESETS.map((p) => p.key));
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -152,11 +221,32 @@ function normalizeShortcuts(v: unknown): Record<string, string> {
   return out;
 }
 
+function normalizeExportDefaults(v: unknown): ExportDefaults {
+  const src = isRecord(v) ? v : {};
+  const scaleRaw = Number(src.scale);
+  const scale: 1 | 2 | 3 = scaleRaw === 2 ? 2 : scaleRaw === 3 ? 3 : 1;
+  return {
+    format: EXPORT_FORMATS.includes(src.format as ExportDefaults['format'])
+      ? (src.format as ExportDefaults['format'])
+      : DEFAULT_EXPORT_DEFAULTS.format,
+    scale,
+    dpi: normalizeInt(src.dpi, 72, 600, DEFAULT_EXPORT_DEFAULTS.dpi),
+    pdfMode: PDF_MODES.includes(src.pdfMode as ExportDefaults['pdfMode'])
+      ? (src.pdfMode as ExportDefaults['pdfMode'])
+      : DEFAULT_EXPORT_DEFAULTS.pdfMode,
+    outlineText: typeof src.outlineText === 'boolean' ? src.outlineText : DEFAULT_EXPORT_DEFAULTS.outlineText,
+    withBleed: typeof src.withBleed === 'boolean' ? src.withBleed : DEFAULT_EXPORT_DEFAULTS.withBleed,
+    transparent: typeof src.transparent === 'boolean' ? src.transparent : DEFAULT_EXPORT_DEFAULTS.transparent,
+  };
+}
+
 export function normalizePrefs(raw: unknown): AppPrefs {
   const src = isRecord(raw) ? raw : {};
   return {
     theme: normalizeTheme(src.theme),
     lang: normalizeLang(src.lang),
+    density: DENSITIES.includes(src.density as UiDensity) ? (src.density as UiDensity) : DEFAULT_PREFS.density,
+    reducedMotion: typeof src.reducedMotion === 'boolean' ? src.reducedMotion : DEFAULT_PREFS.reducedMotion,
     defaultCanvasKey: typeof src.defaultCanvasKey === 'string' && CANVAS_KEYS.has(src.defaultCanvasKey)
       ? src.defaultCanvasKey
       : DEFAULT_PREFS.defaultCanvasKey,
@@ -164,11 +254,21 @@ export function normalizePrefs(raw: unknown): AppPrefs {
     autosaveSeconds: normalizeAutosave(src.autosaveSeconds),
     shortcuts: normalizeShortcuts(src.shortcuts),
     showWelcome: typeof src.showWelcome === 'boolean' ? src.showWelcome : DEFAULT_PREFS.showWelcome,
+    exportDefaults: normalizeExportDefaults(src.exportDefaults),
   };
 }
 
 function clonePrefs(p: AppPrefs): AppPrefs {
-  return { ...p, shortcuts: { ...p.shortcuts } };
+  return { ...p, shortcuts: { ...p.shortcuts }, exportDefaults: { ...p.exportDefaults } };
+}
+
+/** 将界面密度与减弱动效应用到 <html> 属性 */
+export function applyUiPrefs(p: Pick<AppPrefs, 'density' | 'reducedMotion'>): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (!root || typeof root.setAttribute !== 'function') return;
+  root.setAttribute('data-density', p.density);
+  root.setAttribute('data-reduced-motion', p.reducedMotion ? '1' : '0');
 }
 
 /* ------------------------------------------------------------------ 持久化 */

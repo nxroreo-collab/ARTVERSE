@@ -24,6 +24,7 @@ import {
   unionBounds,
   walkNodes,
 } from '../shared/design-schema.ts';
+import { flipPathD, scalePathD } from './path.ts';
 
 export type AlignKind = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
 export type OrderKind = 'front' | 'back' | 'up' | 'down';
@@ -40,6 +41,11 @@ export function activePage(doc: DesignDocument, index = 0): Page {
 
 export function pageNodes(doc: DesignDocument, pageIndex = 0): SceneNode[] {
   return activePage(doc, pageIndex).nodes;
+}
+
+export function registerImageAsset(doc: DesignDocument, asset: { id: string; name: string; mimeType: string; url: string }): DesignDocument {
+  if (doc.assets.some(ref => ref.id === asset.id)) return doc;
+  return { ...doc, assets: [...doc.assets, { id: asset.id, name: asset.name, kind: 'image', src: asset.url, mimeType: asset.mimeType }] };
 }
 
 export function withPageNodes(doc: DesignDocument, nodes: SceneNode[], pageIndex = 0): DesignDocument {
@@ -124,14 +130,71 @@ export function moveNodes(nodes: SceneNode[], ids: readonly string[], dx: number
 export function resizeNodeTo(nodes: SceneNode[], id: string, rect: Rect): SceneNode[] {
   return patchTree(nodes, new Set([id]), (node) => {
     const b = nodeBounds(node);
+    const nextW = Math.max(0.5, rect.width);
+    const nextH = Math.max(0.5, rect.height);
     if (hasChildren(node)) {
-      const sx = b.width === 0 ? 1 : rect.width / b.width;
-      const sy = b.height === 0 ? 1 : rect.height / b.height;
+      const sx = b.width === 0 ? 1 : nextW / b.width;
+      const sy = b.height === 0 ? 1 : nextH / b.height;
       const scaled = scaleNode(node, { x: b.x, y: b.y }, sx, sy);
       return translateNode(scaled, rect.x - b.x, rect.y - b.y);
     }
-    return { ...node, x: rect.x, y: rect.y, width: Math.max(0.5, rect.width), height: Math.max(0.5, rect.height) } as SceneNode;
+    if (node.type === 'path') {
+      const sx = b.width === 0 ? 1 : nextW / b.width;
+      const sy = b.height === 0 ? 1 : nextH / b.height;
+      return { ...node, x: rect.x, y: rect.y, width: nextW, height: nextH, d: scalePathD(node.d, sx, sy) };
+    }
+    return { ...node, x: rect.x, y: rect.y, width: nextW, height: nextH } as SceneNode;
   });
+}
+
+function flipSingle(node: SceneNode, cx: number, cy: number, axis: 'h' | 'v'): SceneNode {
+  const b = nodeBounds(node);
+  const nextX = axis === 'h' ? Math.round((2 * cx - (b.x + b.width)) * 100) / 100 : b.x;
+  const nextY = axis === 'v' ? Math.round((2 * cy - (b.y + b.height)) * 100) / 100 : b.y;
+  const nextRot = node.rotation ? -node.rotation : node.rotation;
+
+  if (hasChildren(node)) {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      rotation: nextRot,
+      children: node.children.map((c) => flipSingle(c, cx, cy, axis)),
+    } as SceneNode;
+  }
+  if (node.type === 'path') {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      rotation: nextRot,
+      d: flipPathD(node.d, node.width, node.height, axis),
+    };
+  }
+  if (node.type === 'line') {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      rotation: nextRot,
+      dir: node.dir === 'trbl' ? 'tlbr' : 'trbl',
+    };
+  }
+  return { ...node, x: nextX, y: nextY, rotation: nextRot } as SceneNode;
+}
+
+/** 按选区中心水平或垂直镜像翻转节点（含嵌套编组、路径、直线） */
+export function flipNodes(nodes: SceneNode[], ids: readonly string[], axis: 'h' | 'v'): SceneNode[] {
+  const picked = normalizeSelection(nodes, ids);
+  if (picked.length === 0) return nodes;
+  const targets = picked.map((id) => findNode(nodes, id)).filter((n): n is SceneNode => n !== null && n.locked !== true);
+  if (targets.length === 0) return nodes;
+  const box = unionBounds(targets);
+  if (!box) return nodes;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  const set = new Set(targets.map((t) => t.id));
+  return patchTree(nodes, set, (n) => flipSingle(n, cx, cy, axis));
 }
 
 /* ------------------------------------------------------------------ 编组 / 布尔 */
@@ -562,9 +625,22 @@ export function syncComponentInstance(doc: DesignDocument, instanceId: string): 
 
 /* ------------------------------------------------------------------ 参考线 */
 
-export function addGuide(doc: DesignDocument, axis: 'x' | 'y', position: number): DesignDocument {
-  const guide: Guide = { id: newId('gd'), axis, position: Math.round(position * 10) / 10 };
+export function addGuide(doc: DesignDocument, axis: 'x' | 'y', position: number, pageId?: string | null): DesignDocument {
+  const guide: Guide = { id: newId('gd'), axis, position: Math.round(position * 100) / 100, ...(pageId ? { pageId } : {}) };
   return { ...doc, guides: [...(doc.guides ?? []), guide] };
+}
+
+export function addGuidesBatch(doc: DesignDocument, items: Omit<Guide, 'id'>[]): DesignDocument {
+  if (items.length === 0) return doc;
+  const existing = doc.guides ?? [];
+  const added: Guide[] = [];
+  for (const item of items) {
+    const pos = Math.round(item.position * 100) / 100;
+    const dup = existing.some((g) => g.axis === item.axis && Math.abs(g.position - pos) < 0.05 && (g.pageId ?? null) === (item.pageId ?? null));
+    if (!dup) added.push({ ...item, id: newId('gd'), position: pos });
+  }
+  if (added.length === 0) return doc;
+  return { ...doc, guides: [...existing, ...added] };
 }
 
 export function updateGuide(doc: DesignDocument, id: string, patch: Partial<Guide>): DesignDocument {
@@ -575,8 +651,16 @@ export function removeGuide(doc: DesignDocument, id: string): DesignDocument {
   return { ...doc, guides: (doc.guides ?? []).filter((g) => g.id !== id) };
 }
 
-export function clearGuides(doc: DesignDocument): DesignDocument {
-  return { ...doc, guides: [] };
+export function clearGuides(doc: DesignDocument, pageId?: string | null): DesignDocument {
+  if (!pageId) return { ...doc, guides: [] };
+  return { ...doc, guides: (doc.guides ?? []).filter((g) => g.pageId && g.pageId !== pageId) };
+}
+
+export function setAllGuidesLock(doc: DesignDocument, locked: boolean, pageId?: string | null): DesignDocument {
+  return {
+    ...doc,
+    guides: (doc.guides ?? []).map((g) => (!pageId || !g.pageId || g.pageId === pageId ? { ...g, locked } : g)),
+  };
 }
 
 /* ------------------------------------------------------------------ 智能布局 */
@@ -698,15 +782,15 @@ export interface LayerRow {
   pageIndex: number;
 }
 
-export function buildLayerRows(nodes: SceneNode[], depth = 0, ancestors: string[] = [], pageIndex = 0): LayerRow[] {
+export function buildLayerRows(nodes: SceneNode[], depth = 0, ancestors: string[] = [], pageIndex = 0, reveal: readonly string[] = [], searchAll = false): LayerRow[] {
   const rows: LayerRow[] = [];
   for (let i = nodes.length - 1; i >= 0; i--) {
     const node = nodes[i];
     rows.push({ node, depth, ancestors, hasChildren: hasChildren(node) && node.children.length > 0, pageIndex });
-    if (hasChildren(node) && node.type === 'group' && !node.collapsed) {
-      rows.push(...buildLayerRows(node.children, depth + 1, [...ancestors, node.id], pageIndex));
+    if (hasChildren(node) && node.type === 'group' && (!node.collapsed || searchAll || reveal.some(id => findNode(node.children,id)))) {
+      rows.push(...buildLayerRows(node.children, depth + 1, [...ancestors, node.id], pageIndex, reveal, searchAll));
     } else if (node.type === 'bool') {
-      rows.push(...buildLayerRows(node.children, depth + 1, [...ancestors, node.id], pageIndex));
+      rows.push(...buildLayerRows(node.children, depth + 1, [...ancestors, node.id], pageIndex, reveal, searchAll));
     }
   }
   return rows;
@@ -722,4 +806,36 @@ export function collectLeafCount(nodes: SceneNode[]): number {
     if (node.type !== 'group' && node.type !== 'bool') n++;
   });
   return n;
+}
+
+/** 快捷剪贴蒙版（PowerClip / Ctrl+7）：编组并开启 clip，底层节点作为容器精确裁剪其余内容 */
+export function createClipMask(nodes: SceneNode[], ids: readonly string[]): { nodes: SceneNode[]; groupId: string | null } {
+  const res = groupSelection(nodes, ids);
+  if (!res.groupId) return res;
+  const next = patchTree(res.nodes, new Set([res.groupId]), (n) =>
+    n.type === 'group' ? { ...n, clip: true, name: uniqueName(res.nodes, '剪贴蒙版') } : n,
+  );
+  return { nodes: next, groupId: res.groupId };
+}
+
+/** 步进与重复（线性阵列）：按指定份数与 (dx, dy) 步距一次性批量生成等距副本 */
+export function stepRepeatNodes(
+  nodes: SceneNode[],
+  ids: readonly string[],
+  count: number,
+  dx: number,
+  dy: number,
+): { nodes: SceneNode[]; newIds: string[] } {
+  const copies = Math.max(1, Math.min(100, Math.round(count)));
+  const picked = normalizeSelection(nodes, ids);
+  const sources = picked.map((id) => findNode(nodes, id)).filter((n): n is SceneNode => n !== null);
+  if (sources.length === 0) return { nodes, newIds: [] };
+  const added: SceneNode[] = [];
+  for (let step = 1; step <= copies; step++) {
+    for (const src of sources) {
+      const cloned = cloneNodeWithNewIds(src, () => newId(hasChildren(src) ? 'g' : 'n'));
+      added.push(translateNode(cloned, Math.round(dx * step * 100) / 100, Math.round(dy * step * 100) / 100));
+    }
+  }
+  return { nodes: [...nodes, ...added], newIds: added.map((n) => n.id) };
 }

@@ -34,10 +34,10 @@ after(async () => {
 });
 
 test('图层里选中两个顶层节点 → Ctrl+G 编组', step(page, '顶层编组', async () => {
-  // 先等 React 挂载出属性面板，再切页签（否则 eval 里找不到按钮会静默返回 false）
-  await page.waitFor(`document.querySelectorAll('.panel-tab').length >= 5`, { label: '属性面板就绪', timeout: 15000 });
+  // 先等 React 挂载出左侧面板，再切页签（否则 eval 里找不到按钮会静默返回 false）
+  await page.waitFor(`document.querySelectorAll('.left-panel .panel-tab').length === 4`, { label: '左侧面板就绪', timeout: 15000 });
   const tabOk = await page.eval(`(() => {
-    const tab = [...document.querySelectorAll('.panel-tab')].find((el) => el.textContent.includes('图层'));
+    const tab = [...document.querySelectorAll('.left-panel .panel-tab')].find((el) => el.textContent.includes('图层'));
     if (!tab) return false;
     tab.click();
     return true;

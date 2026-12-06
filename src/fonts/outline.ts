@@ -465,7 +465,7 @@ async function outlineOneTextNode(node: TextNode, file: string): Promise<Outline
     d: parts.join(' '),
     fill: node.outlineOnly ? { kind: 'none' } : { kind: 'solid', color: node.color },
     // 不描边时必须省略 stroke：schema 要求 stroke.width 为正数，写 0 会导致整份文档校验失败
-    stroke: node.outlineOnly ? { color: node.color, width: Math.max(0.1, fontSize * 0.05) } : undefined,
+    stroke: node.outlineOnly ? { color: node.color, width: Math.max(0.1, fontSize * 0.05) } : node.stroke,
     closed: true,
     rotation: node.rotation,
     opacity: node.opacity,
@@ -481,16 +481,20 @@ async function outlineOneTextNode(node: TextNode, file: string): Promise<Outline
 }
 
 /** 按名字匹配字体转曲；若缺字且有更合适的备选字体，重试一次取缺字更少的 */
-async function outlineTextNode(node: TextNode, fonts: ServerFontListEntry[], explicit?: string): Promise<PathNode | null> {
+async function outlineTextNode(node: TextNode, fonts: ServerFontListEntry[], explicit?: string, strict = false): Promise<PathNode | null> {
   const choice = resolveNodeFont(fonts, node, explicit);
   if (!choice.primary) return null;
+  if(strict && !explicit){
+    const chosen=fonts.find(f=>f.file===choice.primary);
+    if(!chosen || !rawFamilyNames(node.fontFamily).some(family=>familyMatchScore(family,chosen)>0)) return null;
+  }
   const first = await outlineOneTextNode(node, choice.primary);
   if (!first) return null;
-  if (first.missing > 0 && choice.fallback && choice.fallback !== choice.primary) {
+  if (!strict && first.missing > 0 && choice.fallback && choice.fallback !== choice.primary) {
     const retry = await outlineOneTextNode(node, choice.fallback);
-    if (retry && retry.missing < first.missing) return retry.pathNode;
+    if (retry && retry.missing < first.missing) return strict && retry.missing ? null : retry.pathNode;
   }
-  return first.pathNode;
+  return strict && first.missing ? null : first.pathNode;
 }
 
 /* ------------------------------------------------------------------ 文档级转曲 */
@@ -501,7 +505,7 @@ async function outlineTextNode(node: TextNode, fonts: ServerFontListEntry[], exp
  */
 export async function documentWithOutlinedText(
   doc: DesignDocument,
-  opts: { fontFile?: string; onProgress?: (done: number, total: number) => void } = {},
+  opts: { strict?: boolean; fontFile?: string; onProgress?: (done: number, total: number) => void } = {},
 ): Promise<{ doc: DesignDocument; outlined: number; skipped: number }> {
   const explicit = opts.fontFile && opts.fontFile.trim() !== '' ? opts.fontFile.trim() : undefined;
 
@@ -532,7 +536,7 @@ export async function documentWithOutlinedText(
     const mapped: SceneNode[] = [];
     for (const node of nodes) {
       if (node.type === 'text') {
-        const pathNode = await outlineTextNode(node, fonts, explicit);
+        const pathNode = await outlineTextNode(node, fonts, explicit, opts.strict);
         if (pathNode) {
           mapped.push(pathNode);
           outlined += 1;

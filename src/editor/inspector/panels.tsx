@@ -1,4 +1,5 @@
 /** 画板（页面）面板与组件面板 */
+import { newId } from '../../shared/design-schema.ts';
 import { useState } from 'react';
 import { DocumentPreview, PageThumb } from '../../components/SvgRenderer.tsx';
 import { Icon } from '../../components/ui.tsx';
@@ -23,13 +24,13 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
   return (
     <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <span className="card-title" style={{ fontSize: 13 }}>画板 {doc.pages.length}</span>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
+        <span className="card-title" style={{ fontSize: 13.5 }}>画板 {doc.pages.length}</span>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
           <button className="btn btn-sm" title="复制当前画板" onClick={() => onPageSelect(duplicatePageCommand(store, pageIndex))}>
-            <Icon name="copy" size={12} />
+            <Icon name="copy" size={14} />
           </button>
           <button className="btn btn-sm btn-primary" title="新建画板" onClick={() => onPageSelect(addPageCommand(store))}>
-            <Icon name="plus" size={12} />
+            <Icon name="plus" size={14} />
           </button>
         </div>
       </div>
@@ -44,9 +45,9 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
             <div className="page-thumb">
               <PageThumb doc={doc} pageIndex={i} />
             </div>
-            <div style={{ padding: '5px 7px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ padding: '7px 9px', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
-              <span style={{ color: 'var(--muted-2)', fontSize: 10 }}>
+              <span style={{ color: 'var(--muted-2)', fontSize: 11.5 }}>
                 {Math.round(p.width)}×{Math.round(p.height)}
               </span>
             </div>
@@ -59,8 +60,7 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
         right={
           doc.pages.length > 1 ? (
             <button
-              className="btn btn-sm btn-danger"
-              style={{ height: 20, fontSize: 10.5 }}
+              className="btn btn-xs btn-danger"
               onClick={() => {
                 if (window.confirm('删除这个画板？画板内的元素会一起删除。')) onPageSelect(removePageCommand(store, pageIndex));
               }}
@@ -70,6 +70,15 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
           ) : undefined
         }
       >
+        <button className="btn btn-sm" title="在当前画板宽度的三分之一、三分之二处加入非印刷参考线"
+          onClick={()=>store.commit(d=>{
+            const page=d.pages[pageIndex];
+            const guides=d.guides ?? [];
+            const additions=[1,2].map(n=>page.x+page.width*n/3)
+              .filter(position=>!guides.some(g=>g.axis==='x' && (!g.pageId || g.pageId===page.id) && Math.abs(g.position-position)<0.001))
+              .map(position=>({id:newId('gd'),axis:'x' as const,position,pageId:page.id}));
+            return additions.length ? {...d,guides:[...guides,...additions]} : d;
+          })}>添加三等分折页参考线</button>
         <TextField label="画板名称" value={doc.pages[pageIndex]?.name ?? ''} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { name: v }))} />
         <div style={{ marginTop: 6 }}>
           <Row>
@@ -204,7 +213,7 @@ export function ComponentsPanel({
                     <div key={c.id} className="variant-chip">
                       <button
                         className="btn btn-ghost"
-                        style={{ height: 20, fontSize: 10.5, padding: '0 4px' }}
+                        style={{ height: 24, fontSize: 12, padding: '0 6px' }}
                         title={`插入变体「${c.variant || '默认'}」`}
                         onClick={() => {
                           const p = store.doc.pages[pageIndex];
@@ -216,13 +225,13 @@ export function ComponentsPanel({
                       </button>
                       <button
                         className="btn btn-ghost btn-icon"
-                        style={{ width: 16, height: 18 }}
+                        style={{ width: 20, height: 22 }}
                         title="删除这个变体"
                         onClick={() => {
                           if (window.confirm(`删除变体「${c.variant || '默认'}」？已插入的实例会保留但不再同步。`)) deleteComponentCommand(store, c.id);
                         }}
                       >
-                        <Icon name="x" size={9} />
+                        <Icon name="x" size={11} />
                       </button>
                     </div>
                   ))}

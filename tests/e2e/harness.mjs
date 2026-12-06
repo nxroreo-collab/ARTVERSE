@@ -534,8 +534,8 @@ async function launchChrome(tag) {
  * React 挂载与文档拉取都在之后，直接断言会间歇性踩空。
  */
 export async function waitForEditor(page, { nodes = 0, timeout = 30000 } = {}) {
-  await page.waitFor(`document.querySelectorAll('.panel-tab').length >= 5`, { label: '编辑器面板就绪', timeout });
-  await page.waitFor(`!!document.querySelector('[data-artboard]')`, { label: '画布就绪', timeout });
+  await page.waitFor(`!!document.querySelector('.board-dock nav [aria-current=page]')`, { label: '编辑器面板就绪', timeout });
+  await page.waitFor(`!!document.querySelector('.canvas-area svg')`, { label: '画布就绪', timeout });
   if (nodes > 0) {
     await page.waitFor(`document.querySelectorAll('[data-node-id]').length >= ${nodes}`, { label: '节点渲染完成', timeout });
   }

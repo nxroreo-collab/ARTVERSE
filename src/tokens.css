@@ -147,16 +147,16 @@
   color-scheme: light;
 
   /* ---------- 中性色 ---------- */
-  --c-bg: #ffffff;
+  --c-bg: #f8f9fb;
   --c-surface: #ffffff;
-  --c-surface-2: #f7f7f8;
-  --c-surface-3: #f1f1f3;
-  --c-ink: #0f1015;
-  --c-ink-2: #575a5f;
-  --c-muted: #7b7f87;
-  --c-muted-2: #a1a5ad;
-  --c-line: #e3e3e3;
-  --c-line-strong: #d0d0d5;
+  --c-surface-2: #f1f2f6;
+  --c-surface-3: #e7e9ef;
+  --c-ink: #111318;
+  --c-ink-2: #4b505c;
+  --c-muted: #707584;
+  --c-muted-2: #989dab;
+  --c-line: #e2e4ea;
+  --c-line-strong: #c8ccd6;
   --c-action: #101219;
   --c-on-action: #ffffff;
 
@@ -190,20 +190,21 @@
   --grad-canvas: radial-gradient(1200px 600px at 20% -10%, rgba(139, 61, 255, 0.06), transparent 60%),
     radial-gradient(900px 500px at 100% 0%, rgba(0, 196, 204, 0.06), transparent 55%);
 
-  /* ---------- 圆角 ---------- */
-  --r-sm: 10px;
-  --r-md: 12px;
-  --r-lg: 20px;
-  --r-xl: 24px;
+  /* ---------- 圆角（高密度专业工具风） ---------- */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
   --r-pill: 9999px;
 
-  /* ---------- 阴影（柔和、低对比、偏冷） ---------- */
-  --sh-1: 0 1px 2px rgba(15, 16, 21, 0.05);
-  --sh-2: 0 4px 16px rgba(15, 16, 21, 0.06);
-  --sh-3: 0 12px 32px rgba(15, 16, 21, 0.12);
-  --sh-4: 0 24px 64px rgba(15, 16, 21, 0.18);
-  --sh-focus: 0 0 0 4px rgba(139, 61, 255, 0.16);
-  --sh-brand: 0 8px 24px rgba(125, 42, 232, 0.28);
+  /* ---------- 阴影（克制、高对比度物理边界） ---------- */
+  --sh-1: 0 1px 2px rgba(15, 16, 21, 0.04);
+  --sh-2: 0 2px 8px rgba(15, 16, 21, 0.06);
+  --sh-3: 0 8px 24px rgba(15, 16, 21, 0.1);
+  --sh-4: 0 16px 48px rgba(15, 16, 21, 0.14);
+  --sh-focus: 0 0 0 3px rgba(139, 61, 255, 0.18);
+  --sh-brand: 0 4px 14px rgba(125, 42, 232, 0.24);
 
   /* ---------- 间距（4px 基数） ---------- */
   --sp-1: 4px;
@@ -228,10 +229,11 @@
   --dur-3: 250ms;
 
   /* ---------- 布局尺寸 ---------- */
-  --layout-sidebar: 248px;
-  --layout-topbar: 56px;
-  --layout-panel: 300px;
-  --layout-toolrail: 52px;
+  --layout-sidebar: 224px;
+  --layout-topbar: 52px;
+  --layout-left-panel: 276px;
+  --layout-panel: 304px;
+  --layout-toolrail: 44px;
 
   /* ===========================================================================
      兼容别名（老代码 & 内联样式在用）
@@ -265,23 +267,23 @@
 }
 
 /* =============================================================================
-   深色模式：以 #0F1015 / #101219 为基底，保留紫青强调
+   深色模式：纯黑画布 #000000 + 极深炭黑面板 #0B0B0D，去除蓝色偏色
    ========================================================================== */
 html[data-theme='dark'] {
   color-scheme: dark;
 
-  --c-bg: #0b0c10;
-  --c-surface: #14161c;
-  --c-surface-2: #1a1d24;
-  --c-surface-3: #21252e;
-  --c-ink: #f4f5f7;
-  --c-ink-2: #b9bec8;
-  --c-muted: #8d939e;
-  --c-muted-2: #6c727d;
-  --c-line: #272b34;
-  --c-line-strong: #353a45;
-  --c-action: #f4f5f7;
-  --c-on-action: #0b0c10;
+  --c-bg: #000000;
+  --c-surface: #0b0b0d;
+  --c-surface-2: #141418;
+  --c-surface-3: #1e1e24;
+  --c-ink: #f4f4f5;
+  --c-ink-2: #b8b8c0;
+  --c-muted: #84848e;
+  --c-muted-2: #5c5c66;
+  --c-line: #1f1f24;
+  --c-line-strong: #2f2f37;
+  --c-action: #f4f4f5;
+  --c-on-action: #000000;
 
   --c-brand: #a06bff;
   --c-brand-ink: #8b3dff;
@@ -304,8 +306,7 @@ html[data-theme='dark'] {
   --c-ok-weak: #0f2e2b;
 
   --grad-brand-soft: linear-gradient(135deg, rgba(139, 61, 255, 0.22) 0%, rgba(0, 196, 204, 0.18) 100%);
-  --grad-canvas: radial-gradient(1200px 600px at 20% -10%, rgba(139, 61, 255, 0.12), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(0, 196, 204, 0.1), transparent 55%);
+  --grad-canvas: none;
 
   --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --sh-2: 0 4px 16px rgba(0, 0, 0, 0.42);
@@ -313,8 +314,8 @@ html[data-theme='dark'] {
   --sh-4: 0 24px 64px rgba(0, 0, 0, 0.6);
   --sh-focus: 0 0 0 4px rgba(160, 107, 255, 0.22);
 
-  --sidebar: #0e1015;
-  --sidebar-2: #14161c;
+  --sidebar: #070709;
+  --sidebar-2: #0f0f13;
 }
 
 /* =============================================================================
@@ -335,8 +336,9 @@ body {
   background: var(--c-bg);
   color: var(--c-ink);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }

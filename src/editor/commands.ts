@@ -42,6 +42,29 @@ export function groupCommand(store: EditorStore, ids: string[], pageIndex = 0): 
   return [result.groupId];
 }
 
+export function clipMaskCommand(store: EditorStore, ids: string[], pageIndex = 0): string[] {
+  if (ids.length < 2) return ids;
+  const result = ops.createClipMask(ops.pageNodes(store.doc, pageIndex), ids);
+  if (!result.groupId) return ids;
+  store.commit(() => ops.withPageNodes(store.doc, result.nodes, pageIndex), '创建剪贴蒙版');
+  return [result.groupId];
+}
+
+export function stepRepeatCommand(
+  store: EditorStore,
+  ids: string[],
+  count: number,
+  dx: number,
+  dy: number,
+  pageIndex = 0,
+): string[] {
+  if (ids.length === 0 || count < 1) return ids;
+  const result = ops.stepRepeatNodes(ops.pageNodes(store.doc, pageIndex), ids, count, dx, dy);
+  if (result.newIds.length === 0) return ids;
+  store.commit(() => ops.withPageNodes(store.doc, result.nodes, pageIndex), `步进重复 ×${count}`);
+  return result.newIds;
+}
+
 export function ungroupCommand(store: EditorStore, ids: string[], pageIndex = 0): string[] {
   let nodes = ops.pageNodes(store.doc, pageIndex);
   const groups = ids.filter((id) => {
@@ -120,6 +143,24 @@ export function resizeCommand(store: EditorStore, id: string, rect: Rect, pageIn
   apply(store, ops.withPageNodes(store.doc, ops.resizeNodeTo(ops.pageNodes(store.doc, pageIndex), id, rect), pageIndex));
 }
 
+export function flipCommand(store: EditorStore, ids: string[], axis: 'h' | 'v', pageIndex = 0): void {
+  if (ids.length === 0) return;
+  apply(store, ops.withPageNodes(store.doc, ops.flipNodes(ops.pageNodes(store.doc, pageIndex), ids, axis), pageIndex));
+}
+
+export function rotateByCommand(store: EditorStore, ids: string[], deltaDeg: number, pageIndex = 0): void {
+  if (ids.length === 0) return;
+  const nodes = ops.pageNodes(store.doc, pageIndex);
+  const next = ops.patchTree(nodes, new Set(ids), (n) => {
+    if (n.locked) return n;
+    let rot = ((n.rotation ?? 0) + deltaDeg) % 360;
+    if (rot > 180) rot -= 360;
+    if (rot <= -180) rot += 360;
+    return { ...n, rotation: Math.round(rot * 100) / 100 } as SceneNode;
+  });
+  apply(store, ops.withPageNodes(store.doc, next, pageIndex));
+}
+
 export function toggleFlagCommand(store: EditorStore, id: string, flag: { locked?: boolean; visible?: boolean }, pageIndex = 0): void {
   apply(store, ops.withPageNodes(store.doc, ops.setNodeFlag(ops.pageNodes(store.doc, pageIndex), id, flag), pageIndex));
 }
@@ -178,20 +219,30 @@ export function setFillCommand(store: EditorStore, ids: string[], fill: Paint, p
 
 /* ------------------------------------------------------------------ 参考线 */
 
-export function addGuideCommand(store: EditorStore, axis: 'x' | 'y', position: number): void {
-  apply(store, ops.addGuide(store.doc, axis, position));
+export function addGuideCommand(store: EditorStore, axis: 'x' | 'y', position: number, pageId?: string | null): void {
+  apply(store, ops.addGuide(store.doc, axis, position, pageId));
+}
+
+export function addGuidesBatchCommand(store: EditorStore, items: Omit<import('../shared/design-schema.ts').Guide, 'id'>[]): void {
+  apply(store, ops.addGuidesBatch(store.doc, items));
 }
 
 export function moveGuideCommand(store: EditorStore, id: string, position: number): void {
   apply(store, ops.updateGuide(store.doc, id, { position }));
 }
 
+export function toggleGuideLockCommand(store: EditorStore, id: string): void {
+  const target = (store.doc.guides ?? []).find((g) => g.id === id);
+  if (!target) return;
+  apply(store, ops.updateGuide(store.doc, id, { locked: !target.locked }));
+}
+
 export function removeGuideCommand(store: EditorStore, id: string): void {
   apply(store, ops.removeGuide(store.doc, id));
 }
 
-export function clearGuidesCommand(store: EditorStore): void {
-  apply(store, ops.clearGuides(store.doc));
+export function clearGuidesCommand(store: EditorStore, pageId?: string | null): void {
+  apply(store, ops.clearGuides(store.doc, pageId));
 }
 
 /* ------------------------------------------------------------------ 批量替换文本 */

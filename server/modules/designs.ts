@@ -1,5 +1,6 @@
 /** 设计模块：设计本身的增删改查与版本快照 */
 import { Router } from 'express';
+import { newOrder } from '../../src/production/order.ts';
 import { createEmptyDocument, validateDocument } from '../../src/shared/design-schema.ts';
 import type { DesignDocument, Unit } from '../../src/shared/design-schema.ts';
 import type { DesignRow, TemplateRow, VersionRow } from '../db.ts';
@@ -91,13 +92,24 @@ designsRouter.post(
     const templateId = optionalString(body, 'templateId', 64) ?? null;
 
     let doc: DesignDocument;
-    if (templateId) {
+    if (body.kind === 'door-order') {
+      doc = newOrder(name);
+      doc.metadata.projectId = projectId;
+    } else if (templateId) {
       doc = documentFromTemplate(templateId, name, projectId).doc;
     } else {
-      const unit: Unit = body.unit === 'px' ? 'px' : 'mm';
+      const unit: Unit = body.unit === 'px' || body.unit === 'cm' || body.unit === 'm' ? body.unit : 'mm';
       const width = Number(body.width) > 0 ? Number(body.width) : unit === 'px' ? 1440 : 210;
       const height = Number(body.height) > 0 ? Number(body.height) : unit === 'px' ? 900 : 297;
-      doc = createEmptyDocument({ width, height, unit, title: name, projectId });
+      doc = createEmptyDocument({ width, height, unit, title: name, projectId, showArtboard: body.kind !== 'free' });
+      if (body.kind === 'boards') {
+        const base = doc.pages[0];
+        base.name = '结构总图';
+        doc.pages.push(
+          { ...base, id: base.id + '_print', name: '宣传画面', x: width + 100, width: 2400, height: 1200, nodes: [] },
+          { ...base, id: base.id + '_detail', name: '工艺详图', x: width + 2600, width: 420, height: 297, nodes: [] },
+        );
+      }
     }
 
     if (projectId) {
@@ -110,6 +122,11 @@ designsRouter.post(
     ok(res, toDesign(row));
   }),
 );
+
+designsRouter.get('/door-orders', handler(async (_req, res) => {
+  const orders = db.prepare("SELECT id,name FROM designs WHERE json_type(document,'$.metadata.doorOrder')='object' ORDER BY updated_at DESC").all();
+  ok(res, orders);
+}));
 
 designsRouter.get(
   '/:id',

@@ -94,32 +94,39 @@ export function PaintEditor({
           <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
             {(paint as Extract<Paint, { kind: 'linear' }>).stops.map((s, i) => (
               <div key={i} style={{ display: 'flex', gap: 5, alignItems: 'flex-end' }}>
-                <span className="swatch swatch-sm" style={{ background: s.color }}>
-                  <input
-                    type="color"
-                    value={/^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#000000'}
-                    onChange={(e) => {
+                <div style={{ flex: 1.35, minWidth: 0 }}>
+                  <ColorField
+                    label={`色标 ${i + 1}`}
+                    value={s.color}
+                    onLive={(color) => {
                       const stops = [...(paint as Extract<Paint, { kind: 'linear' }>).stops];
-                      stops[i] = { ...s, color: e.target.value };
+                      stops[i] = { ...s, color };
+                      live({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
+                    }}
+                    onCommit={(color) => {
+                      const stops = [...(paint as Extract<Paint, { kind: 'linear' }>).stops];
+                      stops[i] = { ...s, color };
                       onChange({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
                     }}
                   />
-                </span>
-                <NumField
-                  label={`位置 ${i + 1}`}
-                  value={Math.round(s.offset * 100)}
-                  min={0}
-                  max={100}
-                  step={5}
-                  onCommit={(v) => {
-                    const stops = [...(paint as Extract<Paint, { kind: 'linear' }>).stops];
-                    stops[i] = { ...s, offset: v / 100 };
-                    onChange({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
-                  }}
-                />
+                </div>
+                <div style={{ width: 62, flex: 'none' }}>
+                  <NumField
+                    label="位置%"
+                    value={Math.round(s.offset * 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    onCommit={(v) => {
+                      const stops = [...(paint as Extract<Paint, { kind: 'linear' }>).stops];
+                      stops[i] = { ...s, offset: v / 100 };
+                      onChange({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
+                    }}
+                  />
+                </div>
                 <button
                   className="btn btn-ghost btn-icon"
-                  style={{ width: 24, height: 28, flex: 'none' }}
+                  style={{ width: 28, height: 32, flex: 'none' }}
                   title="删除色标"
                   disabled={(paint as Extract<Paint, { kind: 'linear' }>).stops.length <= 2}
                   onClick={() => {
@@ -127,7 +134,7 @@ export function PaintEditor({
                     onChange({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
                   }}
                 >
-                  <Icon name="x" size={11} />
+                  <Icon name="x" size={13} />
                 </button>
               </div>
             ))}
@@ -138,7 +145,7 @@ export function PaintEditor({
                 onChange({ ...(paint as Extract<Paint, { kind: 'linear' }>), stops });
               }}
             >
-              <Icon name="plus" size={12} /> 添加色标
+              <Icon name="plus" size={14} /> 添加色标
             </button>
           </div>
         </>
@@ -280,8 +287,8 @@ export function EffectsEditor({ effects, onChange }: { effects: Effect[] | undef
         <div key={i} className="fx-item">
           <div className="fx-head">
             <span>{EFFECT_LABEL[e.kind]}</span>
-            <button className="btn btn-ghost btn-icon" style={{ marginLeft: 'auto', width: 20, height: 20 }} title="删除" onClick={() => onChange(list.filter((_, j) => j !== i))}>
-              <Icon name="x" size={11} />
+            <button className="btn btn-ghost btn-icon" style={{ marginLeft: 'auto', width: 24, height: 24 }} title="删除" onClick={() => onChange(list.filter((_, j) => j !== i))}>
+              <Icon name="x" size={13} />
             </button>
           </div>
           <Row>
@@ -312,24 +319,38 @@ export function BlendEditor({ value, onChange }: { value: BlendMode | undefined;
 }
 
 /** 颜色样式（token）管理 */
-export function TokenManager({ doc, onAdd, onUpdate, onRemove }: { doc: DesignDocument; onAdd: (name: string, color: string) => void; onUpdate: (name: string, color: string) => void; onRemove: (name: string) => void }) {
+export function TokenManager({
+  doc,
+  onAdd,
+  onUpdate,
+  onRemove,
+  collapsible = false,
+  defaultOpen = true,
+}: {
+  doc: DesignDocument;
+  onAdd: (name: string, color: string) => void;
+  onUpdate: (name: string, color: string) => void;
+  onRemove: (name: string) => void;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
+}) {
   const [name, setName] = useState('');
   const entries = Object.entries(doc.styles.colors);
   return (
-    <Group title="颜色样式（Token）">
-      {entries.length === 0 && <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>还没有颜色样式。新建后可在填充里引用，改一次全稿同步。</div>}
+    <Group title={`颜色样式（Token）${entries.length ? ` · ${entries.length}` : ''}`} collapsible={collapsible} defaultOpen={defaultOpen}>
+      {entries.length === 0 && <div className="hint" style={{ fontSize: 12, marginBottom: 8 }}>还没有颜色样式。新建后可在填充里引用，改一次全稿同步。</div>}
       {entries.map(([k, v]) => (
         <div key={k} className="token-row">
           <span className="swatch swatch-sm" style={{ background: v }}>
             <input type="color" value={/^#[0-9a-f]{6}$/i.test(v) ? v : '#000000'} onChange={(e) => onUpdate(k, e.target.value)} />
           </span>
           <span className="name">{k}</span>
-          <button className="btn btn-ghost btn-icon" style={{ width: 20, height: 20 }} title="删除" onClick={() => onRemove(k)}>
-            <Icon name="x" size={11} />
+          <button className="btn btn-ghost btn-icon" style={{ width: 24, height: 24 }} title="删除" onClick={() => onRemove(k)}>
+            <Icon name="x" size={13} />
           </button>
         </div>
       ))}
-      <div style={{ display: 'flex', gap: 5, marginTop: 6 }}>
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input className="input" placeholder="样式名，如 brand.primary" value={name} onChange={(e) => setName(e.target.value)} />
         <button
           className="btn btn-sm"

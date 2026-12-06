@@ -57,7 +57,7 @@ function closeTo(actual: number, expected: number, message?: string): void {
 /* ------------------------------------------------------------------ 格式元信息 */
 
 test('格式元信息：FORMAT_META 完整，extensionFor / mimeFor / formatMeta 一致', () => {
-  assert.deepEqual(Object.keys(FORMAT_META).sort(), ['jpg', 'pdf', 'png', 'svg']);
+  assert.deepEqual(Object.keys(FORMAT_META).sort(), ['dxf', 'jpg', 'pdf', 'png', 'svg']);
   assert.equal(FORMAT_META.svg.vector, true);
   assert.equal(FORMAT_META.png.mime, 'image/png');
   assert.equal(extensionFor('jpg'), 'jpg');

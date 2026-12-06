@@ -2,6 +2,7 @@
  * 首次启动时写入内置模板与示例素材，让空数据库也有可用内容。
  * 只在表为空时执行，不覆盖用户数据。
  */
+import { outdoorSignTemplate, signTemplateId } from './outdoor-sign.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createEmptyDocument } from '../src/shared/design-schema.ts';
@@ -658,12 +659,13 @@ export function seedIfEmpty(): { seededTemplates: number; seededAssets: number }
   let seededAssets = 0;
 
   const tplCount = db.prepare('SELECT COUNT(*) AS c FROM templates').get() as { c: number };
-  if (Number(tplCount.c) === 0) {
+  const fresh = Number(tplCount.c) === 0;
+  if (fresh || !db.prepare('SELECT 1 FROM templates WHERE id = ?').get(signTemplateId)) {
     const insert = db.prepare(
       `INSERT INTO templates (id, name, category, tags, width, height, unit, document, thumbnail, built_in, usage_count, created_at, updated_at, source_design_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, ?, ?, NULL)`,
     );
-    for (const t of templateSeeds()) {
+    for (const t of [...(fresh ? templateSeeds() : []), outdoorSignTemplate()]) {
       insert.run(t.id, t.name, t.category, JSON.stringify(t.tags), t.w, t.h, t.unit, JSON.stringify(t.doc), now, now);
       seededTemplates++;
     }

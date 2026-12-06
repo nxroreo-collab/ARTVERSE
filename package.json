@@ -1,9 +1,9 @@
 {
   "name": "artverse-local",
   "private": true,
-  "version": "0.7.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "绘界 ARTVERSE · 本地单人版网页设计工具（MVP）",
+  "description": "绘界 ARTVERSE · 全能创作版（本地单人平面与广告标识设计平台）",
   "engines": {
     "node": ">=22.6"
   },
@@ -25,18 +25,27 @@
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/",
     "test:visual": "node --test --test-concurrency=1 tests/e2e/visual.test.mjs",
     "test:baseline": "node tests/e2e/update-baselines.mjs",
+    "brand:build": "node brand/build.mjs && node brand/board.mjs",
+    "brand:png": "python brand/tools/export.py",
     "test:all": "npm run typecheck && npm test && npm run build && npm run test:e2e"
   },
   "dependencies": {
+    "clipper-lib": "^6.4.2",
     "express": "^5.1.0",
+    "jspdf": "^4.2.1",
+    "papaparse": "^5.7.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.6.0",
+    "svg2pdf.js": "^2.9.0",
+    "svgpath": "^2.6.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "@types/clipper-lib": "^6.4.0",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.0",
+    "@types/papaparse": "^5.5.2",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.0",

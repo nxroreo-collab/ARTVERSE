@@ -9,7 +9,7 @@ import { unitToPxAtDpi } from '../shared/design-schema.ts';
 
 /* ------------------------------------------------------------------ 格式与范围 */
 
-export type ExportFormat = 'svg' | 'png' | 'jpg' | 'pdf';
+export type ExportFormat = 'svg' | 'png' | 'jpg' | 'pdf' | 'dxf';
 
 /** 当前画板 / 全部画板 / 仅选中对象 */
 export type ExportRange = 'page' | 'all' | 'selection';
@@ -81,7 +81,15 @@ export const FORMAT_META: Record<ExportFormat, FormatMeta> = {
     ext: 'pdf',
     mime: 'application/pdf',
     vector: false,
-    hint: '图像型 PDF（非矢量文字）：整块画板以高分辨率位图嵌入，页面尺寸按物理尺寸（pt）设置。',
+    hint: '支持「真矢量 PDF」（可缩放印刷路径）或「高分位图 PDF」（支持 DeviceCMYK 与复杂滤镜）。',
+  },
+  dxf: {
+    label: 'DXF 切割/雕刻',
+    shortLabel: 'DXF',
+    ext: 'dxf',
+    mime: 'application/dxf',
+    vector: true,
+    hint: '工业 CAD R12 矢量轮廓（单位 mm），自动分离 CUTCONTOUR 刀版层与 ARTWORK 图层，直连刻字机与激光切割机。',
   },
 };
 
@@ -135,7 +143,16 @@ export interface ExportSize {
 }
 
 export function unitToMm(value: number, unit: Unit): number {
-  return unit === 'mm' ? value : (value / 96) * 25.4;
+  switch (unit) {
+    case 'mm':
+      return value;
+    case 'cm':
+      return value * 10;
+    case 'm':
+      return value * 1000;
+    case 'px':
+      return (value / 96) * 25.4;
+  }
 }
 
 export function unitToPt(value: number, unit: Unit): number {
@@ -189,6 +206,10 @@ export function estimateBytesRange(format: ExportFormat, width: number, height: 
     case 'svg': {
       const base = 2048 + nodeCount * 220;
       return { min: Math.round(base * 0.7), max: Math.round(base * 1.6) };
+    }
+    case 'dxf': {
+      const base = 1536 + nodeCount * 360;
+      return { min: Math.round(base * 0.7), max: Math.round(base * 1.5) };
     }
     default:
       return { min: Math.round(px * 0.5), max: Math.round(px) };

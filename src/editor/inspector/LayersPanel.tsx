@@ -3,7 +3,9 @@ import { useMemo, useState } from 'react';
 import type { SceneNode } from '../../shared/design-schema.ts';
 import { Icon } from '../../components/ui.tsx';
 import {
+  clipMaskCommand,
   deleteCommand,
+  groupCommand,
   reorderByDropCommand,
   renameCommand,
   toggleCollapseCommand,
@@ -20,6 +22,9 @@ const ICON_BY_TYPE: Record<string, string> = {
   image: 'image',
   polygon: 'hexagon',
   path: 'pen',
+  brushPath: 'sparkles',
+  raster: 'palette',
+  table: 'grid',
   bool: 'layers',
   group: 'layers',
 };
@@ -32,9 +37,39 @@ const TYPE_LABEL: Record<string, string> = {
   image: '图片',
   polygon: '多边形',
   path: '路径',
+  brushPath: '压感笔触',
+  raster: '像素层',
+  table: '表格',
   bool: '布尔',
   group: '编组',
 };
+
+function layerDisplayName(node: SceneNode): string {
+  const generic = new Set(['', '文本', '文字', '矩形', '椭圆', '路径', '直线', '多边形', '图片']);
+  if (node.type === 'text' && (!node.name || generic.has(node.name.trim()))) {
+    const snippet = node.text.replace(/\s+/g, ' ').trim();
+    if (snippet) return snippet.length > 14 ? `${snippet.slice(0, 14)}…` : snippet;
+  }
+  return node.name || TYPE_LABEL[node.type] || node.type;
+}
+
+function layerSwatchStyle(node: SceneNode): { background?: string; border?: string } | null {
+  if (node.type === 'text') return { background: node.color };
+  if (node.type === 'line') return { background: node.stroke.color };
+  if ('fill' in node) {
+    const f = node.fill;
+    const strokeColor = 'stroke' in node && node.stroke ? node.stroke.color : undefined;
+    if (f?.kind === 'solid') return { background: f.color, border: strokeColor ? `1.5px solid ${strokeColor}` : undefined };
+    if (f?.kind === 'linear' && f.stops.length >= 2) {
+      return { background: `linear-gradient(135deg, ${f.stops[0].color}, ${f.stops[f.stops.length - 1].color})` };
+    }
+    if (f?.kind === 'radial' && f.stops.length >= 2) {
+      return { background: `radial-gradient(circle, ${f.stops[0].color}, ${f.stops[f.stops.length - 1].color})` };
+    }
+    if (strokeColor) return { background: 'transparent', border: `2px solid ${strokeColor}` };
+  }
+  return null;
+}
 
 type Filter = 'all' | 'locked' | 'hidden' | 'text' | 'image' | 'shape';
 
@@ -56,12 +91,13 @@ export function LayersPanel({
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: 'before' | 'after' } | null>(null);
 
-  const rows = useMemo(() => buildLayerRows(store.doc.pages[pageIndex]?.nodes ?? [], 0, [], pageIndex), [store.doc, pageIndex]);
+  const rows = useMemo(() => buildLayerRows(store.doc.pages[pageIndex]?.nodes ?? [], 0, [], pageIndex, selectedIds, Boolean(query)), [store.doc, pageIndex, selectedIds, query]);
 
   const visible = rows.filter((r) => {
     const n: SceneNode = r.node;
-    const name = (n.name || TYPE_LABEL[n.type] || '').toLowerCase();
-    if (query && !name.includes(query.toLowerCase())) return false;
+    const display = layerDisplayName(n).toLowerCase();
+    const rawText = n.type === 'text' ? n.text.toLowerCase() : '';
+    if (query && !display.includes(query.toLowerCase()) && !rawText.includes(query.toLowerCase())) return false;
     if (filter === 'locked') return n.locked === true;
     if (filter === 'hidden') return n.visible === false;
     if (filter === 'text') return n.type === 'text';
@@ -76,9 +112,9 @@ export function LayersPanel({
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
       <div className="layer-toolbar">
         <input className="input" placeholder="搜索图层名…" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <div className="chip-row" style={{ marginTop: 6 }}>
+        <div className="chip-row" style={{ marginTop: 8 }}>
           {(['all', 'shape', 'text', 'image', 'locked', 'hidden'] as Filter[]).map((f) => (
-            <button key={f} className={`chip ${filter === f ? 'active' : ''}`} style={{ height: 20, fontSize: 11, cursor: 'pointer', border: 0 }} onClick={() => setFilter(f)}>
+            <button key={f} className={`chip ${filter === f ? 'active' : ''}`} onClick={() => setFilter(f)}>
               {{ all: '全部', shape: '形状', text: '文字', image: '图片', locked: '锁定', hidden: '隐藏' }[f]}
             </button>
           ))}
@@ -87,16 +123,21 @@ export function LayersPanel({
 
       {selectedIds.length > 1 && (
         <div className="layer-batch">
-          <span className="hint" style={{ fontSize: 11, marginRight: 2 }}>已选 {selectedIds.length}：</span>
-          <button className="btn btn-sm" style={{ height: 22, fontSize: 11 }} onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { visible: false }, pageIndex))}>
+          <span className="hint" style={{ fontSize: 12, marginRight: 2 }}>已选 {selectedIds.length}：</span>
+          <button className="btn btn-sm" onClick={() => onSelect(groupCommand(store, selectedIds, pageIndex))}>
+            编组
+          </button>
+          <button className="btn btn-sm" title="以底层对象形状创建剪贴蒙版 (Ctrl+7)" onClick={() => onSelect(clipMaskCommand(store, selectedIds, pageIndex))}>
+            蒙版
+          </button>
+          <button className="btn btn-sm" onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { visible: false }, pageIndex))}>
             隐藏
           </button>
-          <button className="btn btn-sm" style={{ height: 22, fontSize: 11 }} onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { locked: true }, pageIndex))}>
+          <button className="btn btn-sm" onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { locked: true }, pageIndex))}>
             锁定
           </button>
           <button
             className="btn btn-sm btn-danger"
-            style={{ height: 22, fontSize: 11 }}
             onClick={() => {
               deleteCommand(store, selectedIds, pageIndex);
               onSelect([]);
@@ -116,7 +157,7 @@ export function LayersPanel({
             <div
               key={node.id}
               className={`layer-item ${active ? 'active' : ''}`}
-              style={{ paddingLeft: 8 + row.depth * 13, opacity: node.visible === false ? 0.45 : 1 }}
+              style={{ paddingLeft: 8 + row.depth * 14, opacity: node.visible === false ? 0.45 : 1 }}
               draggable
               onDragStart={() => setDragId(node.id)}
               onDragOver={(e) => {
@@ -158,8 +199,12 @@ export function LayersPanel({
                 <span style={{ width: 13, flex: 'none' }} />
               )}
               <span className="ico">
-                <Icon name={ICON_BY_TYPE[node.type] ?? 'square'} size={12} />
+                <Icon name={ICON_BY_TYPE[node.type] ?? 'square'} size={14} />
               </span>
+              {(() => {
+                const sw = layerSwatchStyle(node);
+                return sw ? <span className="layer-swatch" style={sw} aria-hidden="true" /> : null;
+              })()}
               {renaming === node.id ? (
                 <input
                   className="layer-rename"
@@ -178,30 +223,30 @@ export function LayersPanel({
                   }}
                 />
               ) : (
-                <span className="name" title={node.name || TYPE_LABEL[node.type]}>
-                  {node.name || TYPE_LABEL[node.type]}
+                <span className="name" title={layerDisplayName(node)}>
+                  {layerDisplayName(node)}
                 </span>
               )}
               {node.note ? <span title="有备注" style={{ color: 'var(--muted-2)', fontSize: 10 }}>✎</span> : null}
               <button
-                className="layer-act"
+                className={`layer-act${node.visible === false ? ' is-on' : ''}`}
                 title={node.visible === false ? '显示' : '隐藏'}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleFlagCommand(store, node.id, { visible: node.visible === false }, pageIndex);
                 }}
               >
-                <Icon name={node.visible === false ? 'x' : 'image'} size={11} />
+                <Icon name={node.visible === false ? 'x' : 'eye'} size={13} />
               </button>
               <button
-                className="layer-act"
+                className={`layer-act${node.locked ? ' is-on' : ''}`}
                 title={node.locked ? '解锁' : '锁定'}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleFlagCommand(store, node.id, { locked: !node.locked }, pageIndex);
                 }}
               >
-                <Icon name={node.locked ? 'check' : 'pencil'} size={11} />
+                <Icon name={node.locked ? 'lock' : 'unlock'} size={13} />
               </button>
             </div>
           );
