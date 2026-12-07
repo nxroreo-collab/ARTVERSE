@@ -11,6 +11,7 @@ import { useParams } from 'react-router-dom';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
 import { DocumentPreview } from '../components/SvgRenderer.tsx';
+import { LogoLockup } from '../components/Logo.tsx';
 import { EmptyState, Field, Icon, Loading, Modal, Seg, formatDate, useToast } from '../components/ui.tsx';
 import type { CollabComment, CommentStatus, SharedView } from '../api-collab.ts';
 import { COMMENT_ROLE_LABELS, createSharedComment, getSharedView } from '../api-collab.ts';
@@ -41,7 +42,7 @@ function percentOf(value: number, start: number, size: number): number {
   return ((value - start) / size) * 100;
 }
 
-const FULL_BG: CSSProperties = { minHeight: '100vh', background: '#eef0f3', padding: '24px 16px 56px' };
+const FULL_BG: CSSProperties = { minHeight: '100vh', background: 'var(--bg)', padding: '24px 16px 56px' };
 const WRAP: CSSProperties = { maxWidth: 1120, margin: '0 auto' };
 
 function PageFrame({ children }: { children: ReactNode }) {
@@ -54,12 +55,11 @@ function PageFrame({ children }: { children: ReactNode }) {
 
 function Brand() {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-      <div className="brand-mark">绘</div>
-      <div style={{ lineHeight: 1.25 }}>
-        <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--ink)' }}>绘界 ARTVERSE</div>
-        <div style={{ color: 'var(--muted-2)', fontSize: 11, letterSpacing: 1.2 }}>只读分享预览</div>
-      </div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <LogoLockup size={34} />
+      <span className="chip" style={{ height: 22, fontSize: 11, padding: '0 8px' }}>
+        只读分享预览
+      </span>
     </div>
   );
 }
@@ -369,7 +369,7 @@ export function ShareView() {
                     marginBottom: 8,
                     cursor: 'pointer',
                     borderColor: c.id === activeId ? 'var(--brand)' : undefined,
-                    background: c.id === activeId ? 'var(--brand-weak)' : '#fff',
+                    background: c.id === activeId ? 'var(--brand-weak)' : 'var(--panel)',
                     boxShadow: 'none',
                   }}
                 >

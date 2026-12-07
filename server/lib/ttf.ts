@@ -22,8 +22,41 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export const FONT_DIR = process.env.ARTVERSE_FONT_DIR ?? 'C:\\Windows\\Fonts';
+function hasFontFiles(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).some((name) => /\.(ttf|ttc)$/i.test(name) && !name.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
+function detectDefaultFontDir(): string {
+  const envDir = process.env.ARTVERSE_FONT_DIR?.trim();
+  if (envDir) return envDir;
+  if (process.platform === 'win32') return 'C:\\Windows\\Fonts';
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const bundledFallback = path.resolve(here, '..', '..', 'brand', 'fonts');
+  const candidates =
+    process.platform === 'darwin'
+      ? ['/Library/Fonts', '/System/Library/Fonts/Supplemental', '/System/Library/Fonts', bundledFallback]
+      : [
+          '/usr/share/fonts/truetype/dejavu',
+          '/usr/share/fonts/truetype/liberation',
+          '/usr/share/fonts/truetype/noto',
+          '/usr/share/fonts/truetype',
+          '/usr/share/fonts',
+          bundledFallback,
+        ];
+  for (const dir of candidates) {
+    if (hasFontFiles(dir)) return dir;
+  }
+  return bundledFallback;
+}
+
+export const FONT_DIR = detectDefaultFontDir();
 
 export interface FontInfo {
   file: string;

@@ -12,7 +12,7 @@ import {
   type ReplicaPlan,
 } from '../../src/ai/replicator.ts';
 import { analyzeImageBufferOffline } from '../../src/ai/vision-offline.ts';
-import { buildExternalLlmRequest } from '../../server/modules/ai.ts';
+import { buildExternalLlmRequest } from '../../server/lib/ai-request.ts';
 import { validateDocument, type ImageNode, type TextNode } from '../../src/shared/design-schema.ts';
 
 test('ReplicaPlan 清洗与编译：支持真文字描边、渐变、自动防溢出缩字与锁定参考底图', () => {

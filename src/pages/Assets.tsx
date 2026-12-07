@@ -3,24 +3,24 @@ import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
 import { deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
 import { UploadDialog } from '../components/UploadDialog.tsx';
-import { EmptyState, Field, formatBytes, formatDate, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useToast } from '../components/ui.tsx';
+import { CustomSelect, EmptyState, Field, formatBytes, formatDate, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useDialog, useToast } from '../components/ui.tsx';
 
 type Scope = 'all' | 'favorite' | 'recent';
 
 /** /assets/similar 在 Asset 之外多带一个相似度 score（0~1），共享类型里没有，这里本地声明 */
 type SimilarAsset = Asset & { score?: number };
 
-/** 授权徽章的配色：自有=蓝、平台=金、CC0=绿、商用已购=紫、仅内部=红 */
-const LICENSE_STYLES: Record<string, { bg: string; fg: string }> = {
-  自有: { bg: '#E8F1FF', fg: '#1D4ED8' },
-  平台: { bg: '#FEF3C7', fg: '#B45309' },
-  CC0: { bg: '#DCFCE7', fg: '#15803D' },
-  商用已购: { bg: '#F3E8FF', fg: '#7E22CE' },
-  仅内部: { bg: '#FEE2E2', fg: '#B91C1C' },
+/** 授权徽章的语义色：自有=蓝、平台=金、CC0=绿、商用已购=紫、仅内部=红（深浅色自适应） */
+const LICENSE_COLORS: Record<string, string> = {
+  自有: '#3b82f6',
+  平台: '#f59e0b',
+  CC0: '#10b981',
+  商用已购: '#a855f7',
+  仅内部: '#ef4444',
 };
 
 function LicenseBadge({ license }: { license: string }) {
-  const style = LICENSE_STYLES[license] ?? { bg: '#F2F4F7', fg: '#475467' };
+  const accent = LICENSE_COLORS[license] ?? '#64748b';
   return (
     <span
       style={{
@@ -31,8 +31,9 @@ function LicenseBadge({ license }: { license: string }) {
         borderRadius: 999,
         fontSize: 11,
         fontWeight: 600,
-        background: style.bg,
-        color: style.fg,
+        background: `color-mix(in srgb, ${accent} 16%, transparent)`,
+        color: accent,
+        border: `1px solid color-mix(in srgb, ${accent} 28%, transparent)`,
       }}
     >
       {license || '未标注'}
@@ -82,6 +83,7 @@ function FavoriteButton({ favorite, onToggle }: { favorite: boolean; onToggle: (
 
 export function Assets() {
   const toast = useToast();
+  const dialog = useDialog();
   const [category, setCategory] = useState('全部');
   const [scope, setScope] = useState<Scope>('all');
   const [query, setQuery] = useState('');
@@ -121,13 +123,32 @@ export function Assets() {
   }
 
   async function handleDelete(asset: Asset) {
-    if (!window.confirm(`删除素材「${asset.name}」？已插入到设计中的引用会失效。`)) return;
+    if (!(await dialog.confirm({ title: '删除素材', message: `删除素材「${asset.name}」？`, confirmText: '确认删除', danger: true }))) return;
     try {
       await deleteAsset(asset.id);
       toast('已删除', 'ok');
       refresh();
     } catch (e) {
-      toast(e instanceof Error ? e.message : '删除失败', 'error');
+      const msg = e instanceof Error ? e.message : '删除失败';
+      if (msg.includes('引用')) {
+        const forceOk = await dialog.confirm({
+          title: '素材仍被引用',
+          message: `${msg}\n\n确定仍要强制删除吗？`,
+          confirmText: '强制删除',
+          danger: true,
+        });
+        if (!forceOk) return;
+        try {
+          await deleteAsset(asset.id, { force: true });
+          toast('已强制删除素材', 'ok');
+          refresh();
+          return;
+        } catch (err) {
+          toast(err instanceof Error ? err.message : '强制删除失败', 'error');
+          return;
+        }
+      }
+      toast(msg, 'error');
     }
   }
 
@@ -210,7 +231,7 @@ export function Assets() {
         <div className="grid grid-auto">
           {data.map((a) => (
             <div key={a.id} className="tile">
-              <div className="thumb" style={{ aspectRatio: '1 / 1', background: '#f9fafb' }}>
+              <div className="thumb asset-thumb-surface" style={{ aspectRatio: '1 / 1' }}>
                 <img src={a.url} alt={a.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                 <FavoriteButton favorite={a.favorite} onToggle={() => void toggleFavorite(a)} />
               </div>
@@ -312,7 +333,7 @@ export function Assets() {
                       title="以这张图继续搜相似"
                       onClick={() => void openSimilar(item)}
                     >
-                      <div className="thumb" style={{ aspectRatio: '1 / 1', background: '#f9fafb' }}>
+                      <div className="thumb asset-thumb-surface" style={{ aspectRatio: '1 / 1' }}>
                         <img src={item.url} alt={item.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
                       </div>
                       <div className="tile-body">
@@ -396,22 +417,20 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
         </Field>
         <div className="form-grid cols-2">
           <Field label="分类">
-            <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {[...new Set([...ASSET_CATEGORIES, category])].map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="分类"
+              value={category}
+              options={[...new Set([...ASSET_CATEGORIES, category])].map((c) => ({ value: c, label: c }))}
+              onChange={(v) => setCategory(v)}
+            />
           </Field>
           <Field label="授权">
-            <select className="select" value={license} onChange={(e) => setLicense(e.target.value)}>
-              {ASSET_LICENSES.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="授权"
+              value={license}
+              options={ASSET_LICENSES.map((l) => ({ value: l, label: l }))}
+              onChange={(v) => setLicense(v)}
+            />
           </Field>
         </div>
         <Field label="标签" hint="逗号或空格分隔">

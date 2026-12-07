@@ -17,11 +17,11 @@ import { Router } from 'express';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
-import { DATA_DIR, RASTER_DIR, UPLOAD_DIR, db } from '../db.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, db } from '../db.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
+import { readZip as parseZipRaw, type ReadZipEntry } from '../lib/zip.ts';
 
-const DB_FILE = process.env.ARTVERSE_DB ?? path.join(DATA_DIR, 'artverse.db');
 const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
 
 export const backupRouter = Router();
@@ -165,77 +165,17 @@ export function writeZip(entries: ZipEntry[]): Buffer {
 
 /* ------------------------------------------------------------------ zip 读取 */
 
-export interface ReadZipEntry {
-  name: string;
-  data: Buffer;
-}
+export type { ReadZipEntry };
 
 /**
- * 解析 zip：从 EOCD 找中央目录，再按 local header 偏移取数据。
- * 支持 STORE 与 DEFLATE（方便直接用 Windows 资源管理器压出来的 zip）。
+ * 解析 zip：委托给无 DB 副作用的 server/lib/zip.ts，并把格式错误统一映射为 400 VALIDATION_FAILED。
  */
 export function readZip(buf: Buffer): ReadZipEntry[] {
-  if (!Buffer.isBuffer(buf) || buf.length < 22) throw badRequest('不是有效的 zip：文件太小');
-
-  let eocd = -1;
-  const scanFrom = Math.max(0, buf.length - 22 - 0xffff);
-  for (let i = buf.length - 22; i >= scanFrom; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
+  try {
+    return parseZipRaw(buf);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : '无效的 zip 备份文件');
   }
-  if (eocd < 0) throw badRequest('不是有效的 zip：找不到中央目录');
-
-  const total = buf.readUInt16LE(eocd + 10);
-  const cdSize = buf.readUInt32LE(eocd + 12);
-  const cdOffset = buf.readUInt32LE(eocd + 16);
-  if (cdOffset + cdSize > buf.length) throw badRequest('zip 文件结构损坏（中央目录越界）');
-
-  const entries: ReadZipEntry[] = [];
-  let p = cdOffset;
-  for (let i = 0; i < total; i++) {
-    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) {
-      throw badRequest('zip 中央目录损坏');
-    }
-    const method = buf.readUInt16LE(p + 10);
-    const compSize = buf.readUInt32LE(p + 20);
-    const nameLen = buf.readUInt16LE(p + 28);
-    const extraLen = buf.readUInt16LE(p + 30);
-    const commentLen = buf.readUInt16LE(p + 32);
-    const localOffset = buf.readUInt32LE(p + 42);
-
-    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
-    p += 46 + nameLen + extraLen + commentLen;
-
-    if (!name || name.endsWith('/')) continue; // 目录项跳过
-    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
-      throw badRequest(`zip 条目损坏：${name}`);
-    }
-    const localNameLen = buf.readUInt16LE(localOffset + 26);
-    const localExtraLen = buf.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    if (dataStart + compSize > buf.length) throw badRequest(`zip 条目数据越界：${name}`);
-
-    const raw = buf.subarray(dataStart, dataStart + compSize);
-    let data: Buffer;
-    if (method === 0) {
-      data = Buffer.from(raw);
-    } else if (method === 8) {
-      try {
-        data = zlib.inflateRawSync(raw);
-      } catch {
-        throw badRequest(`zip 条目解压失败：${name}`);
-      }
-    } else {
-      throw badRequest(`不支持的 zip 压缩方式：${method}（仅支持 STORE / DEFLATE）`);
-    }
-
-    // bit 11 是 UTF-8 文件名标记；本工具产出的包一定置位，直接按 utf8 解码即可
-    entries.push({ name, data });
-  }
-
-  return entries;
 }
 
 /* ------------------------------------------------------------------ 数据目录扫描 / 备份 */
@@ -271,9 +211,10 @@ function collectUploadEntries(): ZipEntry[] {
   return [...collectDirEntries(UPLOAD_DIR, 'uploads'), ...collectDirEntries(RASTER_DIR, 'raster')];
 }
 
-/** 把当前数据库与上传素材复制到 data/backup-<时间戳>/，返回目录路径 */
+/** 把当前数据库与上传素材复制到 data/backups/backup-<时间戳>/，返回目录路径 */
 function createLocalBackup(): string {
-  const base = path.join(DATA_DIR, `backup-${timestamp()}`);
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const base = path.join(BACKUP_DIR, `backup-${timestamp()}`);
   let dir = base;
   let i = 1;
   while (fs.existsSync(dir)) dir = `${base}-${i++}`;
@@ -359,6 +300,7 @@ function clearAllTables(): void {
      DELETE FROM brands;
      DELETE FROM ai_settings;
      DELETE FROM api_keys;
+     DELETE FROM auth_sessions;
      COMMIT;`,
   );
 }
@@ -398,21 +340,64 @@ function replaceDatabase(data: Buffer): { method: string } {
 
 /* ------------------------------------------------------------------ GET /backup */
 
+/**
+ * 生成一份事务一致且已脱敏的数据库备份字节：
+ * - 通过 SQLite VACUUM INTO 在临时目录落盘独立单文件快照（不锁活库、无需附带 -wal）
+ * - 清除临时快照里的 ai_settings.api_key 与 auth_sessions，防止备份包泄露外部大模型密钥与在线会话
+ */
+function buildSanitizedDbSnapshot(): { data: Buffer; mtime: Date; sanitized: boolean } | null {
+  if (!existsFile(DB_FILE)) return null;
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const tmpFile = path.join(TMP_DIR, `backup-snap-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
+  try {
+    const escaped = tmpFile.replace(/'/g, "''");
+    try {
+      db.exec(`VACUUM INTO '${escaped}'`);
+    } catch {
+      checkpoint();
+      fs.copyFileSync(DB_FILE, tmpFile);
+    }
+    const snap = new DatabaseSync(tmpFile);
+    try {
+      snap.exec(`
+        UPDATE ai_settings SET api_key = '' WHERE api_key <> '';
+        DELETE FROM auth_sessions;
+      `);
+    } finally {
+      snap.close();
+    }
+    return { data: fs.readFileSync(tmpFile), mtime: new Date(), sanitized: true };
+  } catch (e) {
+    console.warn('[backup] 生成脱敏快照失败，回退为直接打包（请妥善保管备份包）:', e instanceof Error ? e.message : e);
+    return { data: fs.readFileSync(DB_FILE), mtime: fs.statSync(DB_FILE).mtime, sanitized: false };
+  } finally {
+    for (const suffix of ['', '-wal', '-shm'] as const) {
+      try {
+        if (fs.existsSync(`${tmpFile}${suffix}`)) fs.rmSync(`${tmpFile}${suffix}`, { force: true });
+      } catch {
+        /* 忽略临时文件清理错误 */
+      }
+    }
+  }
+}
+
 backupRouter.get(
   '/backup',
   handler(async (_req, res) => {
     checkpoint();
 
     const entries: ZipEntry[] = [];
-    if (existsFile(DB_FILE)) {
-      entries.push({ name: 'artverse.db', data: fs.readFileSync(DB_FILE), mtime: fs.statSync(DB_FILE).mtime });
+    const snapshot = buildSanitizedDbSnapshot();
+    if (snapshot) {
+      entries.push({ name: 'artverse.db', data: snapshot.data, mtime: snapshot.mtime });
     }
-    // checkpoint 后 WAL 通常为 0 字节；若仍有内容（被占用/异常）一并打包，保证可恢复。
-    // -shm 只是索引缓存，不带（SQLite 会自行重建）。
-    const walPath = `${DB_FILE}-wal`;
-    if (existsFile(walPath)) {
-      const stat = fs.statSync(walPath);
-      if (stat.size > 0) entries.push({ name: 'artverse.db-wal', data: fs.readFileSync(walPath), mtime: stat.mtime });
+    // 仅当脱敏单文件快照降级回直接读原库且 WAL 非空时，才附带 -wal
+    if (snapshot && !snapshot.sanitized) {
+      const walPath = `${DB_FILE}-wal`;
+      if (existsFile(walPath)) {
+        const stat = fs.statSync(walPath);
+        if (stat.size > 0) entries.push({ name: 'artverse.db-wal', data: fs.readFileSync(walPath), mtime: stat.mtime });
+      }
     }
     entries.push(...collectUploadEntries());
 
@@ -423,7 +408,7 @@ backupRouter.get(
     res.setHeader('Content-Length', String(zip.length));
     res.setHeader('Cache-Control', 'no-store');
     res.end(zip);
-    console.log(`[backup] 导出备份 ${filename}（${zip.length} 字节，${entries.length} 个文件，db ${fileHash(zip).slice(0, 8)}）`);
+    console.log(`[backup] 导出备份 ${filename}（${zip.length} 字节，${entries.length} 个文件，sanitized=${Boolean(snapshot?.sanitized)}，db ${fileHash(zip).slice(0, 8)}）`);
   }),
 );
 

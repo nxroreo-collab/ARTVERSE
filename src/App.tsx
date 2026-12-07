@@ -2,6 +2,7 @@ import { LogoLockup } from './components/Logo.tsx';
 import { NavLink, Outlet, Route, Routes } from 'react-router-dom';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Icon, Loading } from './components/ui.tsx';
+import { AuthGate } from './components/AuthGate.tsx';
 import { applyTheme, applyUiPrefs, loadPrefs, savePrefs } from './lib/prefs.ts';
 import type { ThemeMode } from './lib/prefs.ts';
 import { Dashboard } from './pages/Dashboard.tsx';
@@ -92,7 +93,7 @@ function Shell() {
           <div>
             全能创作版 <b>v2.0</b>
           </div>
-          <div>数据保存在本机 data/ 目录</div>
+          <div>数据保存在本机工作区 data/</div>
         </div>
       </aside>
 
@@ -120,7 +121,7 @@ export function App() {
   return (
     <Suspense fallback={<Loading text="正在加载界面…" />}>
       <Routes>
-        <Route element={<Shell />}>
+        <Route element={<AuthGate><Shell /></AuthGate>}>
           <Route index element={<Dashboard />} />
           <Route path="projects" element={<Projects />} />
           <Route path="projects/:projectId" element={<ProjectDetail />} />
@@ -135,7 +136,7 @@ export function App() {
           <Route path="coming-soon" element={<ComingSoon module="ai" />} />
           <Route path="*" element={<NotFound />} />
         </Route>
-        <Route path="editor/:designId" element={<EditorPage />} />
+        <Route path="editor/:designId" element={<AuthGate><EditorPage /></AuthGate>} />
         <Route path="share/:token" element={<ShareView />} />
       </Routes>
     </Suspense>

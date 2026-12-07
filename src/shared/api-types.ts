@@ -135,9 +135,11 @@ export interface ApiSuccess<T> {
 
 export type ApiErrorCode =
   | 'VALIDATION_FAILED'
+  | 'UNAUTHORIZED'
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'FORBIDDEN'
+  | 'TOO_MANY_REQUESTS'
   | 'SCHEMA_INVALID'
   | 'UNSUPPORTED_FORMAT'
   | 'PAYLOAD_TOO_LARGE'

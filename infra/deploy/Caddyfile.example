@@ -1,0 +1,22 @@
+# 绘界 ARTVERSE · Caddy 自动 HTTPS 反向代理模板
+# 使用方式：
+# 1. 将下方域名改为你的真实域名并完成 DNS A/AAAA 解析；
+# 2. 在绘界「设置 → 网络与访问」中开启工作区访问口令，
+#    设置 PUBLIC_BASE_URL=https://art.example.com、TRUST_PROXY=loopback；
+# 3. 建议此时将绘界 .env 中的 HOST 改回 127.0.0.1（仅由本机 Caddy 对外暴露 HTTPS）。
+
+art.example.com {
+    encode zstd gzip
+
+    # 允许大体积备份恢复包（最大 200MB）与高分辨率素材上传
+    request_body {
+        max_size 210MB
+    }
+
+    reverse_proxy 127.0.0.1:8787 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

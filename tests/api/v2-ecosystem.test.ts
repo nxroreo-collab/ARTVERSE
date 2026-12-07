@@ -8,8 +8,8 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { validateDocument } from '../../src/shared/design-schema.ts';
-import { buildExternalLlmRequest } from '../../server/modules/ai.ts';
-import { readZip } from '../../server/modules/backup.ts';
+import { buildExternalLlmRequest, validateExternalEndpointUrl } from '../../server/lib/ai-request.ts';
+import { readZip } from '../../server/lib/zip.ts';
 import { api, apiRaw, pngBuffer, startServer, stopServer, type ServerHandle } from './harness.ts';
 
 let server: ServerHandle;
@@ -249,4 +249,49 @@ test('参考图多模态复刻 /api/ai/replicate：离线复刻生成合法文�
   assert.equal(doc.canvas.height, 800);
   assert.equal(doc.canvas.unit, 'mm');
   assert.equal(validateDocument(doc).ok, true);
+});
+
+test('Phase 0 安全与数据完整性：SSRF 拦截、cm/m 单位保留、备份快照脱敏 AI 密钥', async () => {
+  // 1) SSRF 校验：云模型禁止内网/回环/元数据 IP；Ollama 允许本地回环但仍禁元数据 IP
+  assert.equal(validateExternalEndpointUrl('http://169.254.169.254/latest/meta-data', 'openai', false).ok, false);
+  assert.equal(validateExternalEndpointUrl('http://127.0.0.1:8787/api/health', 'openai', false).ok, false);
+  assert.equal(validateExternalEndpointUrl('http://127.0.0.1:11434/v1/chat/completions', 'ollama', false).ok, true);
+  assert.equal(validateExternalEndpointUrl('http://169.254.169.254/', 'ollama', false).ok, false);
+
+  const badEndpoint = await api(server.base, 'PUT', '/ai/config', {
+    provider: 'openai',
+    endpoint: 'http://127.0.0.1:8787/api/health',
+    apiKey: 'sk-test-secret-123456',
+  });
+  assert.equal(badEndpoint.status, 400);
+
+  // 2) cm / m 单位新建与列表回读不被强转为 mm
+  const cmDesign = await api(server.base, 'POST', '/designs', { name: '户外大牌cm', width: 300, height: 120, unit: 'cm' });
+  assert.equal(cmDesign.status, 200);
+  assert.equal(cmDesign.body.data.unit, 'cm');
+  const mDesign = await api(server.base, 'POST', '/designs', { name: '巨幅看板m', width: 6, height: 3, unit: 'm' });
+  assert.equal(mDesign.status, 200);
+  assert.equal(mDesign.body.data.unit, 'm');
+
+  // 3) 备份快照脱敏：运行中配置保留 API Key，但导出的备份库中不含明文密钥
+  const secretMarker = 'sk-artverse-secret-should-not-leak-in-backup';
+  const savedCfg = await api(server.base, 'PUT', '/ai/config', {
+    provider: 'openai',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    model: 'gpt-4o-mini',
+    apiKey: secretMarker,
+  });
+  assert.equal(savedCfg.status, 200);
+  assert.equal(savedCfg.body.data.hasApiKey, true);
+
+  const bak = await apiRaw(server.base, 'GET', '/api/backup');
+  assert.equal(bak.status, 200);
+  const dbEntry = readZip(bak.buffer).find((e) => e.name === 'artverse.db');
+  assert.ok(dbEntry, '备份包应含 artverse.db');
+  assert.equal(dbEntry.data.includes(Buffer.from(secretMarker, 'utf8')), false, '备份库中不应包含明文 AI API Key');
+
+  // 运行中的服务配置本身不受影响
+  const stillConfigured = await api(server.base, 'GET', '/ai/config');
+  assert.equal(stillConfigured.body.data.hasApiKey, true);
+  await api(server.base, 'PUT', '/ai/config', { provider: 'offline', endpoint: '', model: '', apiKey: '' });
 });

@@ -1,0 +1,14 @@
+# 绘界 ARTVERSE · Cloudflare Tunnel 内网穿透模板（无公网 IP 推荐方案）
+# 1. 安装 cloudflared 并执行 `cloudflared tunnel login` 与 `cloudflared tunnel create artverse`
+# 2. 替换下方 tunnel ID、credentials-file 与 hostname
+# 3. 在绘界中开启工作区口令保护，并设置：
+#    PUBLIC_BASE_URL=https://art.example.com
+#    TRUST_PROXY=loopback
+
+tunnel: <YOUR-TUNNEL-UUID>
+credentials-file: ./data/certs/<YOUR-TUNNEL-UUID>.json
+
+ingress:
+  - hostname: art.example.com
+    service: http://127.0.0.1:8787
+  - service: http_status:404

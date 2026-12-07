@@ -14,8 +14,10 @@
  */
 import { Router } from 'express';
 import { createHash, randomBytes } from 'node:crypto';
-import { ensureDocumentDefaults, validateDocument } from '../../src/shared/design-schema.ts';
-import type { DesignDocument } from '../../src/shared/design-schema.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureDocumentDefaults, validateDocument, walkNodes } from '../../src/shared/design-schema.ts';
+import type { DesignDocument, SceneNode } from '../../src/shared/design-schema.ts';
 import type {
   ActivityLogEntry,
   CollabComment,
@@ -29,7 +31,7 @@ import type {
   VersionDetail,
 } from '../../src/api-collab.ts';
 import type { DesignRow, VersionRow } from '../db.ts';
-import { db, nowIso } from '../db.ts';
+import { RASTER_DIR, db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, qInt, qString, requireString } from '../lib/http.ts';
 import { toDesign, toVersion } from '../lib/mappers.ts';
 import { createZip } from '../lib/zip.ts';
@@ -528,20 +530,99 @@ collabRouter.delete(
 
 /* ------------------------------------------------------------------ 免登录分享视图 */
 
+const RASTER_SRC_RE = /^\/api\/raster\/([a-zA-Z0-9_-]{3,80})(\?.*)?$/;
+const SAFE_RASTER_ID = /^[a-zA-Z0-9_-]{3,80}$/;
+
+function extractReferencedRasterIds(doc: DesignDocument): Set<string> {
+  const ids = new Set<string>();
+  for (const page of doc.pages) {
+    walkNodes(page.nodes, (node) => {
+      if (node.type === 'raster' && SAFE_RASTER_ID.test(node.rasterId)) {
+        ids.add(node.rasterId);
+      }
+      const src = 'src' in node && typeof node.src === 'string' ? node.src : '';
+      const m = src.match(RASTER_SRC_RE);
+      if (m) ids.add(m[1]);
+    });
+  }
+  return ids;
+}
+
+function rewriteNodesForShare(nodes: SceneNode[], token: string): SceneNode[] {
+  return nodes.map((node): SceneNode => {
+    let next: SceneNode = node;
+    if ('children' in next && Array.isArray(next.children)) {
+      next = { ...next, children: rewriteNodesForShare(next.children, token) } as SceneNode;
+    }
+    if ('src' in next && typeof next.src === 'string') {
+      const m = next.src.match(RASTER_SRC_RE);
+      if (m) {
+        const [, rasterId, qs = ''] = m;
+        next = {
+          ...next,
+          src: `/api/shared/${encodeURIComponent(token)}/raster/${encodeURIComponent(rasterId)}${qs}`,
+        } as SceneNode;
+      }
+    }
+    return next;
+  });
+}
+
+function rewriteDocumentRasterUrlsForShare(doc: DesignDocument, token: string): DesignDocument {
+  return {
+    ...doc,
+    pages: doc.pages.map((p) => ({
+      ...p,
+      nodes: rewriteNodesForShare(p.nodes, token),
+    })),
+  };
+}
+
 collabRouter.get(
   '/shared/:token',
   handler(async (req, res) => {
-    const link = getShareByToken(req.params.token);
+    const token = req.params.token;
+    const link = getShareByToken(token);
     const design = getDesignRow(link.design_id); // 设计被删 → 404，不泄漏
     const comments = db.prepare('SELECT * FROM comments WHERE design_id = ? ORDER BY created_at DESC').all(design.id) as CommentRow[];
+    const dto = toDesign(design);
     const data: SharedView = {
-      design: toDesign(design),
+      design: {
+        ...dto,
+        document: rewriteDocumentRasterUrlsForShare(dto.document, token),
+      },
       comments: comments.map(toComment),
       permissions: parsePermissions(link.permissions),
       expiresAt: link.expires_at,
       linkId: link.id,
     };
     ok(res, data);
+  }),
+);
+
+/** 免登录分享页专用像素图层代理：校验分享 token 且仅放行该设计文档实际引用的 rasterId */
+collabRouter.get(
+  '/shared/:token/raster/:rasterId',
+  handler(async (req, res) => {
+    const link = getShareByToken(req.params.token);
+    const rasterId = req.params.rasterId;
+    if (!SAFE_RASTER_ID.test(rasterId)) throw badRequest('非法的像素图层 ID');
+    const design = getDesignRow(link.design_id);
+    const doc = ensureDocumentDefaults(JSON.parse(design.document) as DesignDocument);
+    const allowed = extractReferencedRasterIds(doc);
+    if (!allowed.has(rasterId)) throw notFound('像素图层');
+
+    for (const ext of ['png', 'webp']) {
+      const full = path.join(RASTER_DIR, `${rasterId}.${ext}`);
+      if (fs.existsSync(full)) {
+        res.setHeader('Content-Type', ext === 'webp' ? 'image/webp' : 'image/png');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.sendFile(full);
+        return;
+      }
+    }
+    throw notFound('像素图层');
   }),
 );
 
@@ -596,22 +677,25 @@ collabRouter.post(
     const newVersionNo = design.version_no + 1;
     const now = nowIso();
     const newVersionId = newId('dv');
-    db.prepare(
-      `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(newVersionId, design.id, newVersionNo, JSON.stringify(doc), `恢复到 v${version.version_no}`, nodeCount, now);
+    const serialized = JSON.stringify(doc);
+    runInTransaction(() => {
+      db.prepare(
+        `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(newVersionId, design.id, newVersionNo, serialized, `恢复到 v${version.version_no}`, nodeCount, now);
 
-    // 恢复 = 把该版本文档写回设计本体，并联动画布尺寸，保证 designs 与 document 一致
-    db.prepare('UPDATE designs SET document = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?').run(
-      JSON.stringify(doc),
-      nodeCount,
-      newVersionNo,
-      doc.canvas.width,
-      doc.canvas.height,
-      doc.canvas.unit,
-      now,
-      design.id,
-    );
+      // 恢复 = 把该版本文档写回设计本体，并联动画布尺寸，保证 designs 与 document 一致
+      db.prepare('UPDATE designs SET document = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?').run(
+        serialized,
+        nodeCount,
+        newVersionNo,
+        doc.canvas.width,
+        doc.canvas.height,
+        doc.canvas.unit,
+        now,
+        design.id,
+      );
+    });
     logActivity(design.id, 'version.restored', `v${version.version_no} → v${newVersionNo}`, DEFAULT_AUTHOR);
     ok(res, toVersion(getVersionRow(design.id, newVersionId)));
   }),

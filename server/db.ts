@@ -7,6 +7,7 @@
  * - design_versions 存显式保存的历史快照，与设计本体的 version_no 联动；
  * - 首版单人使用，所有表不带 org_id；多租户字段的扩展位在 api-types 层预留。
  */
+import './lib/env-bootstrap.ts';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,17 +17,22 @@ const ROOT = process.cwd();
 export const DATA_DIR = process.env.ARTVERSE_DATA_DIR ? path.resolve(process.env.ARTVERSE_DATA_DIR) : path.join(ROOT, 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const RASTER_DIR = path.join(DATA_DIR, 'raster');
+export const TMP_DIR = path.join(DATA_DIR, 'tmp');
+export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+export const LOG_DIR = path.join(DATA_DIR, 'logs');
 
-for (const dir of [DATA_DIR, UPLOAD_DIR, RASTER_DIR]) {
+for (const dir of [DATA_DIR, UPLOAD_DIR, RASTER_DIR, TMP_DIR, BACKUP_DIR, LOG_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-const DB_FILE = process.env.ARTVERSE_DB ?? path.join(DATA_DIR, 'artverse.db');
+export const DB_FILE = process.env.ARTVERSE_DB ?? path.join(DATA_DIR, 'artverse.db');
 
 const raw = new DatabaseSync(DB_FILE);
 
 raw.exec(`
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -205,6 +211,27 @@ CREATE TABLE IF NOT EXISTS api_keys (
   revoked_at   TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+
+/* ---------------------------------------------------------- 系统运行配置与访问会话 */
+
+CREATE TABLE IF NOT EXISTS system_settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  id           TEXT PRIMARY KEY,
+  token_hash   TEXT NOT NULL,
+  label        TEXT NOT NULL DEFAULT '',
+  ip           TEXT NOT NULL DEFAULT '',
+  user_agent   TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  expires_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_sessions_token ON auth_sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
 `);
 
 /* ------------------------------------------------------------------ 迁移 */
@@ -251,6 +278,33 @@ export const db = {
     raw.exec(sql);
   },
 };
+
+/**
+ * 同步事务包裹器：确保 designs + design_versions 等多表写入原子落库。
+ * 支持嵌套调用（外层已开事务时直接复用，避免 SQLite nested transaction 报错）。
+ */
+let txDepth = 0;
+export function runInTransaction<T>(fn: () => T): T {
+  const isOuter = txDepth === 0;
+  if (isOuter) raw.exec('BEGIN IMMEDIATE');
+  txDepth += 1;
+  try {
+    const result = fn();
+    txDepth -= 1;
+    if (isOuter) raw.exec('COMMIT');
+    return result;
+  } catch (err) {
+    txDepth -= 1;
+    if (isOuter) {
+      try {
+        raw.exec('ROLLBACK');
+      } catch {
+        /* 忽略回滚失败 */
+      }
+    }
+    throw err;
+  }
+}
 
 /* ------------------------------------------------------------------ 行类型 */
 
@@ -345,4 +399,22 @@ export function parseTags(raw2: string): string[] {
 
 export function like(q: string): string {
   return `%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+}
+
+export function getSystemSetting(key: string): string | null {
+  const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return row ? row.value : null;
+}
+
+export function setSystemSetting(key: string, value: string): void {
+  const now = nowIso();
+  db.prepare(
+    `INSERT INTO system_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(key, value, now);
+}
+
+export function deleteSystemSetting(key: string): void {
+  db.prepare('DELETE FROM system_settings WHERE key = ?').run(key);
 }

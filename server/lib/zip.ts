@@ -1,5 +1,7 @@
+import zlib from 'node:zlib';
+
 /**
- * 极简 ZIP 写入器：只做 STORE（不压缩），零外部依赖。
+ * 极简 ZIP 读写工具：写入采用 STORE（不压缩），读取兼容 STORE 与 DEFLATE，零外部依赖。
  *
  * 为什么自己写：本地版不引用 archiver/jszip，导出包只需要「把几段 UTF-8 文本
  * 原样装进去」，STORE 方式体积略大但实现 60 行、可审计、不会有原生依赖。
@@ -132,4 +134,76 @@ export function createZip(entries: ZipEntryInput[]): Buffer {
   eocd.writeUInt16LE(0, 20); // 注释长度
 
   return Buffer.concat([...localChunks, ...centralChunks, eocd]);
+}
+
+export interface ReadZipEntry {
+  name: string;
+  data: Buffer;
+}
+
+/**
+ * 解析 ZIP：从 EOCD 定位中央目录并按 local header 偏移提取数据，支持 STORE 与 DEFLATE。
+ * 纯函数实现（无 Express/DB 副作用），供 backup 模块与测试共同复用。
+ */
+export function readZip(buf: Buffer): ReadZipEntry[] {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) throw new Error('不是有效的 zip：文件太小');
+
+  let eocd = -1;
+  const scanFrom = Math.max(0, buf.length - 22 - 0xffff);
+  for (let i = buf.length - 22; i >= scanFrom; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('不是有效的 zip：找不到中央目录');
+
+  const total = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (cdOffset + cdSize > buf.length) throw new Error('zip 文件结构损坏（中央目录越界）');
+
+  const entries: ReadZipEntry[] = [];
+  let p = cdOffset;
+  for (let i = 0; i < total; i++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) {
+      throw new Error('zip 中央目录损坏');
+    }
+    const method = buf.readUInt16LE(p + 10);
+    const compSize = buf.readUInt32LE(p + 20);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    const localOffset = buf.readUInt32LE(p + 42);
+
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
+    p += 46 + nameLen + extraLen + commentLen;
+
+    if (!name || name.endsWith('/')) continue;
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`zip 条目损坏：${name}`);
+    }
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > buf.length) throw new Error(`zip 条目数据越界：${name}`);
+
+    const raw = buf.subarray(dataStart, dataStart + compSize);
+    let data: Buffer;
+    if (method === 0) {
+      data = Buffer.from(raw);
+    } else if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(raw);
+      } catch {
+        throw new Error(`zip 条目解压失败：${name}`);
+      }
+    } else {
+      throw new Error(`不支持的 zip 压缩方式：${method}（仅支持 STORE / DEFLATE）`);
+    }
+
+    entries.push({ name, data });
+  }
+
+  return entries;
 }

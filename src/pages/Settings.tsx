@@ -12,7 +12,7 @@ import type { ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CANVAS_PRESETS } from '../shared/design-schema.ts';
 import { getAiConfig, listBrands, saveAiConfig, type AiConfigDto } from '../api.ts';
-import { Icon, Modal, Seg, useToast } from '../components/ui.tsx';
+import { CustomSelect, Icon, Modal, Seg, useDialog, useToast } from '../components/ui.tsx';
 import { deletePreset, loadPresets } from '../export/presets.ts';
 import type { ExportPreset } from '../export/types.ts';
 import {
@@ -61,11 +61,13 @@ import {
   type SystemFontItem,
   type WorkbenchStats,
 } from './settings/shared.tsx';
+import { NetworkTab } from './settings/NetworkTab.tsx';
 
 /* ------------------------------------------------------------------ 主设置页面 */
 
 export function Settings() {
   const toast = useToast();
+  const dialog = useDialog();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (() => {
     const q = searchParams.get('tab') as SettingsTab | null;
@@ -394,8 +396,8 @@ export function Settings() {
     toast(removed > 0 ? `已清理 ${removed} 条本地草稿与视图缓存` : '当前没有残留草稿缓存', 'ok');
   };
 
-  const resetAllSettingsToFactory = () => {
-    if (!window.confirm('确认将全部外观、画布、笔刷与快捷键偏好恢复为出厂默认值吗？（不会删除你的设计稿与素材）')) return;
+  const resetAllSettingsToFactory = async () => {
+    if (!(await dialog.confirm({ title: '恢复出厂默认设置', message: '确认将全部外观、画布、笔刷与快捷键偏好恢复为出厂默认值吗？（不会删除你的设计稿与素材）', confirmText: '恢复默认', danger: true }))) return;
     resetPrefs();
     const freshApp = loadPrefs();
     setPrefs(freshApp);
@@ -644,18 +646,16 @@ export function Settings() {
                 </Row>
 
                 <Row label="新建设计默认规格" hint="项目管理与工作台新建设计时默认选中的画板尺寸。">
-                  <select
-                    className="select"
+                  <CustomSelect
+                    ariaLabel="新建设计默认规格"
                     style={{ maxWidth: 360 }}
                     value={prefs.defaultCanvasKey}
-                    onChange={(e) => commitPrefs({ ...prefs, defaultCanvasKey: e.target.value }, t('settings.saved'))}
-                  >
-                    {CANVAS_PRESETS.map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.label}（{p.width}×{p.height} {p.unit}）
-                      </option>
-                    ))}
-                  </select>
+                    options={CANVAS_PRESETS.map((p) => ({
+                      value: p.key,
+                      label: `${p.label}（${p.width}×${p.height} ${p.unit}）`,
+                    }))}
+                    onChange={(defaultCanvasKey) => commitPrefs({ ...prefs, defaultCanvasKey }, t('settings.saved'))}
+                  />
                   <span className="hint">
                     当前规格：{currentPreset.width} × {currentPreset.height} {currentPreset.unit}
                     {currentPreset.note ? ` · ${currentPreset.note}` : ''}
@@ -712,8 +712,25 @@ export function Settings() {
                   </div>
                 </Row>
 
+                <Row label="画布滚轮习惯" hint="CAD 习惯直接滚轮缩放、中键/空格平移；触控板习惯直接滚动平移、Ctrl+滚轮缩放。">
+                  <Seg
+                    value={editorPrefs.wheelMode}
+                    options={[
+                      { value: 'zoom' as const, label: 'CAD 直接滚轮缩放' },
+                      { value: 'pan' as const, label: '滚动平移（Ctrl 缩放）' },
+                    ]}
+                    onChange={(wheelMode) => commitEditorPrefs({ ...editorPrefs, wheelMode }, '画布滚轮习惯已保存')}
+                  />
+                </Row>
+
                 <Row label="默认开启项">
                   <div className="settings-toggle-grid">
+                    <ToggleCard
+                      checked={editorPrefs.continuousDraw}
+                      title="图形工具默认连续绘制"
+                      desc="开启后画完一个图形不自动切回选择工具，按 Esc 或右键退出。"
+                      onChange={(continuousDraw) => commitEditorPrefs({ ...editorPrefs, continuousDraw }, t('settings.saved'))}
+                    />
                     <ToggleCard
                       checked={editorPrefs.showFloatingToolbar}
                       title="上下文悬浮迷你工具栏"
@@ -861,24 +878,25 @@ export function Settings() {
 
                 <Row label="默认辅助绘图尺">
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select
-                      className="select"
+                    <CustomSelect
+                      ariaLabel="默认辅助绘图尺"
                       style={{ width: 200 }}
                       value={editorPrefs.draw.rulerMode}
-                      onChange={(e) => {
-                        patchDraw({ rulerMode: e.target.value as DrawRulerMode });
+                      options={[
+                        { value: 'none', label: '关闭辅助尺' },
+                        { value: 'mirror-v', label: '左右镜像对称' },
+                        { value: 'mirror-h', label: '上下镜像对称' },
+                        { value: 'quad', label: '四象限双轴对称' },
+                        { value: 'radial', label: '万花筒放射对称' },
+                        { value: 'perspective-1', label: '1 点透视网格' },
+                        { value: 'perspective-2', label: '2 点透视网格' },
+                        { value: 'isometric', label: '2.5D 等距轴测网格' },
+                      ]}
+                      onChange={(rulerMode) => {
+                        patchDraw({ rulerMode: rulerMode as DrawRulerMode });
                         toast('默认辅助尺已更新', 'ok');
                       }}
-                    >
-                      <option value="none">关闭辅助尺</option>
-                      <option value="mirror-v">左右镜像对称</option>
-                      <option value="mirror-h">上下镜像对称</option>
-                      <option value="quad">四象限双轴对称</option>
-                      <option value="radial">万花筒放射对称</option>
-                      <option value="perspective-1">1 点透视网格</option>
-                      <option value="perspective-2">2 点透视网格</option>
-                      <option value="isometric">2.5D 等距轴测网格</option>
-                    </select>
+                    />
                     <NumberField
                       value={editorPrefs.draw.radialSegments}
                       min={3}
@@ -1182,17 +1200,18 @@ export function Settings() {
                 {aiCfg ? (
                   <>
                     <Row label="推理引擎" hint="离线模式完全无需网络与 API Key；配置大模型后若遇超时也会自动安全降级至离线引擎。" first>
-                      <select
-                        className="select"
+                      <CustomSelect
+                        ariaLabel="推理引擎"
                         style={{ maxWidth: 360 }}
                         value={aiCfg.provider}
-                        onChange={(e) => setAiCfg({ ...aiCfg, provider: e.target.value as AiConfigDto['provider'] })}
-                      >
-                        <option value="offline">纯本地离线版式编译器（零依赖推荐）</option>
-                        <option value="openai">OpenAI 兼容接口（DeepSeek / GPT / 通义等）</option>
-                        <option value="ollama">本机 Ollama（127.0.0.1:11434）</option>
-                        <option value="gemini">Google Gemini API</option>
-                      </select>
+                        options={[
+                          { value: 'offline', label: '纯本地离线版式编译器（零依赖推荐）' },
+                          { value: 'openai', label: 'OpenAI 兼容接口（DeepSeek / GPT / 通义等）' },
+                          { value: 'ollama', label: '本机 Ollama（127.0.0.1:11434）' },
+                          { value: 'gemini', label: 'Google Gemini API' },
+                        ]}
+                        onChange={(provider) => setAiCfg({ ...aiCfg, provider: provider as AiConfigDto['provider'] })}
+                      />
                     </Row>
 
                     <Row label="API 接口地址（Endpoint）" hint="留空则使用所选服务商的默认标准地址。">
@@ -1248,6 +1267,9 @@ export function Settings() {
               </Section>
             </>
           )}
+
+          {/* 6.5 网络与访问 */}
+          {activeTab === 'network' && <NetworkTab onNeedRestart={setRestartNote} />}
 
           {/* 7. 数据与备份 */}
           {activeTab === 'data' && (

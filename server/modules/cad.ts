@@ -7,9 +7,9 @@
 import express, { Router } from 'express';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { TMP_DIR } from '../db.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
 
 const execFileAsync = promisify(execFile);
@@ -78,7 +78,8 @@ cadRouter.post(
       );
     }
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'artverse-dwg-'));
+    fs.mkdirSync(TMP_DIR, { recursive: true });
+    const tmpRoot = fs.mkdtempSync(path.join(TMP_DIR, 'artverse-dwg-'));
     const inDir = path.join(tmpRoot, 'in');
     const outDir = path.join(tmpRoot, 'out');
     fs.mkdirSync(inDir, { recursive: true });

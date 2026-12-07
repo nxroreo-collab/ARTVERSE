@@ -5,7 +5,7 @@
  */
 import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
-import { db, nowIso } from '../db.ts';
+import { db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, requireString } from '../lib/http.ts';
 import { extractTemplateVariables, mergeTemplateWithRows } from '../../src/batch/data-merge.ts';
 import { countNodes, ensureDocumentDefaults, validateDocument, type DesignDocument } from '../../src/shared/design-schema.ts';
@@ -144,15 +144,17 @@ function insertDesignRecord(input: {
   const nodeCount = countNodes(doc);
   const jsonText = JSON.stringify(doc);
 
-  db.prepare(
-    `INSERT INTO designs (id, project_id, name, template_id, width, height, unit, document, thumbnail, node_count, version_no, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
-  ).run(id, input.projectId, input.name, input.templateId, doc.canvas.width, doc.canvas.height, doc.canvas.unit, jsonText, nodeCount, now, now);
+  runInTransaction(() => {
+    db.prepare(
+      `INSERT INTO designs (id, project_id, name, template_id, width, height, unit, document, thumbnail, node_count, version_no, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
+    ).run(id, input.projectId, input.name, input.templateId, doc.canvas.width, doc.canvas.height, doc.canvas.unit, jsonText, nodeCount, now, now);
 
-  db.prepare(
-    `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
-     VALUES (?, ?, 1, ?, ?, ?, ?)`,
-  ).run(versionId, id, jsonText, input.message, nodeCount, now);
+    db.prepare(
+      `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
+       VALUES (?, ?, 1, ?, ?, ?, ?)`,
+    ).run(versionId, id, jsonText, input.message, nodeCount, now);
+  });
 
   return {
     id,

@@ -4,9 +4,10 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../../src/shared/api-types.ts';
+import { ensureDocumentDefaults, walkNodes, type DesignDocument } from '../../src/shared/design-schema.ts';
 import type { AssetRow } from '../db.ts';
 import { UPLOAD_DIR, db, like, nowIso } from '../db.ts';
-import { badRequest, handler, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
+import { badRequest, handler, HttpError, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
 import { assetUrl, toAsset } from '../lib/mappers.ts';
 
 export const assetsRouter = Router();
@@ -294,10 +295,72 @@ assetsRouter.post(
   }),
 );
 
+function documentReferencesAsset(rawDoc: string, assetId: string, filename: string): boolean {
+  const uploadPath = `/uploads/${filename}`;
+  if (!rawDoc.includes(assetId) && !rawDoc.includes(uploadPath)) return false;
+  try {
+    const doc = ensureDocumentDefaults(JSON.parse(rawDoc) as DesignDocument);
+    let found = false;
+    for (const page of doc.pages) {
+      walkNodes(page.nodes, (node) => {
+        if (found) return;
+        if ('assetId' in node && node.assetId === assetId) found = true;
+        if ('src' in node && typeof node.src === 'string' && node.src.includes(uploadPath)) found = true;
+        if ('fill' in node && node.fill && typeof node.fill === 'object') {
+          if ('assetId' in node.fill && node.fill.assetId === assetId) found = true;
+          if ('src' in node.fill && typeof node.fill.src === 'string' && node.fill.src.includes(uploadPath)) found = true;
+        }
+      });
+      if (found) return true;
+    }
+    return false;
+  } catch {
+    return rawDoc.includes(assetId) || rawDoc.includes(uploadPath);
+  }
+}
+
+function findAssetReferences(assetId: string, filename: string): { id: string; name: string; kind: 'design' | 'template' }[] {
+  const refs: { id: string; name: string; kind: 'design' | 'template' }[] = [];
+  const designs = db.prepare('SELECT id, name, document FROM designs').all() as { id: string; name: string; document: string }[];
+  for (const d of designs) {
+    if (documentReferencesAsset(d.document, assetId, filename)) {
+      refs.push({ id: d.id, name: d.name, kind: 'design' });
+    }
+  }
+  const templates = db.prepare('SELECT id, name, document FROM templates WHERE built_in = 0').all() as {
+    id: string;
+    name: string;
+    document: string;
+  }[];
+  for (const t of templates) {
+    if (documentReferencesAsset(t.document, assetId, filename)) {
+      refs.push({ id: t.id, name: t.name, kind: 'template' });
+    }
+  }
+  return refs;
+}
+
 assetsRouter.delete(
   '/:id',
   handler(async (req, res) => {
     const row = getAssetRow(req.params.id);
+    const force = qFlag(req.query.force);
+    if (!force) {
+      const refs = findAssetReferences(row.id, row.filename);
+      if (refs.length > 0) {
+        const preview = refs
+          .slice(0, 3)
+          .map((r) => `「${r.name}」`)
+          .join('、');
+        const more = refs.length > 3 ? ` 等 ${refs.length} 项` : '';
+        throw new HttpError(
+          409,
+          'CONFLICT',
+          `该素材仍被 ${preview}${more}引用，删除会导致画面图片失效；请先移除引用，或确认强制删除`,
+          { referencedBy: refs },
+        );
+      }
+    }
     const filePath = path.join(UPLOAD_DIR, row.filename);
     if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
     db.prepare('DELETE FROM assets WHERE id = ?').run(row.id);

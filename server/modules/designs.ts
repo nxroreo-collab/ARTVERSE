@@ -4,7 +4,7 @@ import { newOrder } from '../../src/production/order.ts';
 import { createEmptyDocument, validateDocument } from '../../src/shared/design-schema.ts';
 import type { DesignDocument, Unit } from '../../src/shared/design-schema.ts';
 import type { DesignRow, TemplateRow, VersionRow } from '../db.ts';
-import { db, nowIso } from '../db.ts';
+import { db, nowIso, runInTransaction } from '../db.ts';
 import { handler, HttpError, notFound, ok, optionalString, qInt, qString, asRecord, requireString } from '../lib/http.ts';
 import { toDesign, toDesignSummary, toVersion } from '../lib/mappers.ts';
 import { logActivity } from './collab.ts';
@@ -35,26 +35,30 @@ export function insertDesign(opts: {
 }): DesignRow {
   const now = nowIso();
   const doc = opts.document;
-  db.prepare(
-    `INSERT INTO designs (id, project_id, name, template_id, width, height, unit, document, thumbnail, node_count, version_no, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
-  ).run(
-    opts.id,
-    opts.projectId ?? null,
-    opts.name,
-    opts.templateId ?? null,
-    doc.canvas.width,
-    doc.canvas.height,
-    doc.canvas.unit,
-    JSON.stringify(doc),
-    countNodes(doc),
-    now,
-    now,
-  );
-  db.prepare(
-    `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
-     VALUES (?, ?, 1, ?, '创建', ?, ?)`,
-  ).run(`${opts.id}_v1`, opts.id, JSON.stringify(doc), countNodes(doc), now);
+  const serialized = JSON.stringify(doc);
+  const nodes = countNodes(doc);
+  runInTransaction(() => {
+    db.prepare(
+      `INSERT INTO designs (id, project_id, name, template_id, width, height, unit, document, thumbnail, node_count, version_no, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?)`,
+    ).run(
+      opts.id,
+      opts.projectId ?? null,
+      opts.name,
+      opts.templateId ?? null,
+      doc.canvas.width,
+      doc.canvas.height,
+      doc.canvas.unit,
+      serialized,
+      nodes,
+      now,
+      now,
+    );
+    db.prepare(
+      `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
+       VALUES (?, ?, 1, ?, '创建', ?, ?)`,
+    ).run(`${opts.id}_v1`, opts.id, serialized, nodes, now);
+  });
   return getDesignRow(opts.id);
 }
 
@@ -175,6 +179,20 @@ designsRouter.patch(
     const row = getDesignRow(req.params.id);
     const now = nowIso();
 
+    // 可选乐观并发校验：客户端携带上次读取的 baseVersionNo 时，若服务端版本已被其他局域网设备推进则 409
+    const baseVersionRaw = body.baseVersionNo ?? body.base_version_no;
+    if (baseVersionRaw !== undefined && baseVersionRaw !== null) {
+      const baseVersion = Number(baseVersionRaw);
+      if (Number.isFinite(baseVersion) && baseVersion !== row.version_no) {
+        throw new HttpError(
+          409,
+          'CONFLICT',
+          `设计稿已被其他设备更新至 v${row.version_no}，请刷新获取最新稿件后再保存`,
+          { serverVersionNo: row.version_no, updatedAt: row.updated_at },
+        );
+      }
+    }
+
     let document = row.document;
     let nodeCount = row.node_count;
     let versionNo = row.version_no;
@@ -201,24 +219,30 @@ designsRouter.patch(
     const name = optionalString(body, 'name', 120) ?? row.name;
     const thumbnail = body.thumbnail === null ? null : typeof body.thumbnail === 'string' ? body.thumbnail : row.thumbnail;
 
-    db.prepare(
-      `UPDATE designs SET name = ?, document = ?, thumbnail = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?`,
-    ).run(name, document, thumbnail, nodeCount, versionNo, width, height, unit, now, row.id);
+    const versionMessage = optionalString(body, 'message', 200) ?? '保存';
+    runInTransaction(() => {
+      db.prepare(
+        `UPDATE designs SET name = ?, document = ?, thumbnail = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?`,
+      ).run(name, document, thumbnail, nodeCount, versionNo, width, height, unit, now, row.id);
+
+      if (body.saveVersion === true) {
+        db.prepare(
+          `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+          row.id,
+          versionNo,
+          document,
+          versionMessage,
+          nodeCount,
+          now,
+        );
+      }
+    });
 
     if (body.saveVersion === true) {
-      db.prepare(
-        `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
-        row.id,
-        versionNo,
-        document,
-        optionalString(body, 'message', 200) ?? '保存',
-        nodeCount,
-        now,
-      );
       try {
-        logActivity(row.id, 'version.created', `v${versionNo} · ${optionalString(body, 'message', 200) ?? '保存'}`);
+        logActivity(row.id, 'version.created', `v${versionNo} · ${versionMessage}`);
       } catch {
         /* 日志失败不影响保存 */
       }

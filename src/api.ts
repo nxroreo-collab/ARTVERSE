@@ -28,6 +28,7 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
+    credentials: 'same-origin',
     ...init,
     headers: {
       ...(init?.body && !(init.body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
@@ -49,6 +50,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const err = (payload as { error?: { code?: string; message?: string } } | null)?.error;
+    if (res.status === 401 && !path.startsWith('/auth/login') && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('artverse:auth-required'));
+    }
     throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `请求失败（${res.status}）`);
   }
   return (payload as { data: T }).data;
@@ -171,7 +175,8 @@ export const updateAsset = (id: string, input: { name?: string; category?: strin
 export const setAssetFavorite = (id: string, favorite: boolean) => request<Asset>(`/assets/${id}`, patch({ favorite }));
 export const touchAsset = (id: string) => request<Asset>(`/assets/${id}/use`, { method: 'POST' });
 export const findSimilarAssets = (assetId: string) => request<Asset[]>(`/assets/similar?assetId=${encodeURIComponent(assetId)}`);
-export const deleteAsset = (id: string) => request<void>(`/assets/${id}`, { method: 'DELETE' });
+export const deleteAsset = (id: string, opts?: { force?: boolean }) =>
+  request<void>(`/assets/${id}${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
 
 /* ------------------------------------------------------------------ 设计 */
 
@@ -180,8 +185,10 @@ export const listDesigns = (params: { project_id?: string; limit?: number } = {}
 export const getDesign = (id: string) => request<Design>(`/designs/${id}`);
 export const createDesign = (input: { name: string; kind?: 'door-order' | 'free' | 'poster' | 'boards'; projectId?: string | null; templateId?: string | null; width?: number; height?: number; unit?: 'mm' | 'cm' | 'm' | 'px' }) =>
   request<Design>('/designs', json(input));
-export const saveDesign = (id: string, input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string }) =>
-  request<Design>(`/designs/${id}`, patch(input));
+export const saveDesign = (
+  id: string,
+  input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string; baseVersionNo?: number },
+) => request<Design>(`/designs/${id}`, patch(input));
 export const deleteDesign = (id: string) => request<void>(`/designs/${id}`, { method: 'DELETE' });
 export const listDesignVersions = (id: string) => request<DesignVersion[]>(`/designs/${id}/versions`);
 export const snapshotDesign = (id: string, message: string) => request<Design>(`/designs/${id}/versions`, json({ message }));
@@ -325,6 +332,7 @@ export async function convertDwgToDxf(file: File): Promise<{ dxf: string; dwgVer
   const buf = await file.arrayBuffer();
   const res = await fetch('/api/cad/convert-dwg', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: buf,
   });
@@ -334,4 +342,115 @@ export async function convertDwgToDxf(file: File): Promise<{ dxf: string; dwgVer
   }
   return payload.data;
 }
+
+/* ------------------------------------------------------------------ 局域网与访问安全 */
+
+export interface LanAddressDto {
+  interfaceName: string;
+  address: string;
+  cidr: string | null;
+  url: string;
+  recommended: boolean;
+  virtual: boolean;
+}
+
+export interface SystemNetworkDto {
+  listenHost: string;
+  port: number;
+  mode: 'lan' | 'local';
+  localUrl: string;
+  lanAddresses: LanAddressDto[];
+  recommendedLanUrl: string | null;
+  shareBaseUrl: string;
+  publicBaseUrl: string;
+  trustProxy: string;
+  corsOrigins: string[];
+  pendingHost: string;
+  pendingPort: number;
+  needRestart: boolean;
+  auth: {
+    mode: 'off' | 'passcode';
+    hasPasscode: boolean;
+    activeSessions: number;
+  };
+  workspace: {
+    root: string;
+    dataDir: string;
+    dbFile: string;
+    uploadDir: string;
+    rasterDir: string;
+    tmpDir: string;
+    backupDir: string;
+    logDir: string;
+    distBuilt: boolean;
+    envFile: string;
+    envLoaded: boolean;
+  };
+  client: {
+    ip: string;
+    protocol: string;
+    secure: boolean;
+    host: string;
+  };
+}
+
+export interface AuthStatusDto {
+  mode: 'off' | 'passcode';
+  hasPasscode: boolean;
+  authenticated: boolean;
+  session: {
+    id: string;
+    label: string;
+    ip: string;
+    createdAt: string;
+    expiresAt: string;
+  } | null;
+}
+
+export interface AuthSessionDto {
+  id: string;
+  label: string;
+  ip: string;
+  userAgent: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export const getSystemNetwork = () => request<SystemNetworkDto>('/system/network');
+export const updateSystemNetwork = (input: {
+  accessMode?: 'lan' | 'local';
+  port?: number;
+  publicBaseUrl?: string;
+  trustProxy?: string;
+  corsOrigins?: string | string[];
+}) =>
+  request<{
+    saved: boolean;
+    envSaved: boolean;
+    needRestart: boolean;
+    publicBaseUrl: string;
+    trustProxy: string;
+    corsOrigins: string[];
+    pendingHost: string;
+    pendingPort: number;
+  }>('/system/network', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+
+export const updateAuthSettings = (input: { mode?: 'off' | 'passcode'; passcode?: string; revokeOthers?: boolean }) =>
+  request<{ mode: 'off' | 'passcode'; hasPasscode: boolean; activeSessions: number }>('/system/auth', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+
+export const getAuthStatus = () => request<AuthStatusDto>('/auth/status');
+export const loginWithPasscode = (passcode: string, label?: string) =>
+  request<{ authenticated: boolean; mode: 'off' | 'passcode'; session: AuthStatusDto['session'] }>('/auth/login', json({ passcode, label }));
+export const logoutSession = () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+export const listAuthSessions = () => request<AuthSessionDto[]>('/auth/sessions');
+export const revokeAllAuthSessions = (keepCurrent = true) =>
+  request<{ revoked: number; keepCurrent: boolean }>('/auth/sessions/revoke-all', json({ keepCurrent }));
 

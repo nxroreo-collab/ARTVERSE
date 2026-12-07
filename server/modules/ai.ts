@@ -11,6 +11,14 @@ import { Router } from 'express';
 import { UPLOAD_DIR, db, nowIso } from '../db.ts';
 import { asRecord, badRequest, handler, ok, optionalString, requireString } from '../lib/http.ts';
 import {
+  buildExternalLlmRequest,
+  extractTextFromLlmJson,
+  validateExternalEndpointUrl,
+  type ExternalLlmImage,
+  type ExternalLlmRequest,
+} from '../lib/ai-request.ts';
+export { buildExternalLlmRequest, validateExternalEndpointUrl, type ExternalLlmImage, type ExternalLlmRequest };
+import {
   applyAiInstructionToDoc,
   compileDesignSpecToDocument,
   parsePromptToDesignSpec,
@@ -60,112 +68,6 @@ function toDto(row: AiSettingRow): AiConfigDto {
     hasApiKey: Boolean(row.api_key),
     updatedAt: row.updated_at,
   };
-}
-
-export interface ExternalLlmRequest {
-  url: string;
-  headers: Record<string, string>;
-  body: Record<string, unknown>;
-  model: string;
-  format: 'openai' | 'gemini';
-}
-
-export interface ExternalLlmImage {
-  mimeType: string;
-  base64: string;
-  dataUrl: string;
-}
-
-/** 根据网关配置构建外部 LLM 请求（支持纯文本与多模态参考图输入：Gemini inlineData / OpenAI·Ollama image_url） */
-export function buildExternalLlmRequest(
-  cfg: Pick<AiSettingRow, 'provider' | 'endpoint' | 'model' | 'api_key'>,
-  systemPrompt: string,
-  userPrompt: string,
-  image?: ExternalLlmImage,
-): { req: ExternalLlmRequest | null; reason?: string } {
-  if (cfg.provider === 'offline') return { req: null };
-
-  if (cfg.provider === 'gemini') {
-    const model = cfg.model?.trim() || 'gemini-2.5-flash';
-    if (!cfg.api_key?.trim() && !cfg.endpoint?.trim()) {
-      return { req: null, reason: 'Gemini 未配置 API Key，已降级为离线引擎' };
-    }
-    const baseEndpoint = cfg.endpoint?.trim();
-    const url = baseEndpoint
-      ? baseEndpoint.includes('{model}')
-        ? baseEndpoint.replace('{model}', encodeURIComponent(model))
-        : baseEndpoint
-      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (cfg.api_key?.trim()) headers['x-goog-api-key'] = cfg.api_key.trim();
-    const userParts: Record<string, unknown>[] = [{ text: userPrompt }];
-    if (image) {
-      userParts.push({ inlineData: { mimeType: image.mimeType, data: image.base64 } });
-    }
-    return {
-      req: {
-        url,
-        headers,
-        model,
-        format: 'gemini',
-        body: {
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: userParts }],
-          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
-        },
-      },
-    };
-  }
-
-  const model = cfg.model?.trim() || (cfg.provider === 'ollama' ? 'qwen2.5' : 'gpt-4o-mini');
-  const url =
-    cfg.endpoint?.trim() ||
-    (cfg.provider === 'ollama'
-      ? 'http://127.0.0.1:11434/v1/chat/completions'
-      : cfg.provider === 'openai'
-        ? 'https://api.openai.com/v1/chat/completions'
-        : '');
-  if (!url) return { req: null, reason: `未配置 ${cfg.provider} 接口地址，已降级为离线引擎` };
-  if (cfg.provider === 'openai' && !cfg.api_key?.trim()) {
-    return { req: null, reason: 'OpenAI 兼容网关未配置 API Key，已降级为离线引擎' };
-  }
-
-  const userContent = image
-    ? [
-        { type: 'text', text: userPrompt },
-        { type: 'image_url', image_url: { url: image.dataUrl } },
-      ]
-    : userPrompt;
-
-  return {
-    req: {
-      url,
-      model,
-      format: 'openai',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(cfg.api_key?.trim() ? { Authorization: `Bearer ${cfg.api_key.trim()}` } : {}),
-      },
-      body: {
-        model,
-        temperature: 0.3,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-      },
-    },
-  };
-}
-
-function extractTextFromLlmJson(format: 'openai' | 'gemini', payload: unknown): string {
-  if (!payload || typeof payload !== 'object') return '';
-  if (format === 'gemini') {
-    const candidates = (payload as { candidates?: { content?: { parts?: { text?: string }[] } }[] }).candidates;
-    return candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-  }
-  const choices = (payload as { choices?: { message?: { content?: string } }[] }).choices;
-  return choices?.[0]?.message?.content ?? '';
 }
 
 async function callExternalLlmJson(
@@ -344,6 +246,11 @@ aiRouter.put(
     const endpoint = body.endpoint !== undefined ? (optionalString(body, 'endpoint', 500) ?? '') : cur.endpoint;
     const model = body.model !== undefined ? (optionalString(body, 'model', 120) ?? '') : cur.model;
     const apiKey = body.apiKey !== undefined ? (optionalString(body, 'apiKey', 500) ?? '') : cur.api_key;
+    if (provider !== 'offline' && endpoint.trim()) {
+      const probe = endpoint.trim().replace('{model}', encodeURIComponent(model.trim() || 'gemini-2.5-flash'));
+      const check = validateExternalEndpointUrl(probe, provider);
+      if (!check.ok) throw badRequest(check.reason);
+    }
     const now = nowIso();
     db.prepare(
       "UPDATE ai_settings SET provider=?, endpoint=?, model=?, api_key=?, updated_at=? WHERE id='default'",

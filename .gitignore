@@ -16,9 +16,10 @@ coverage/
    （成品在 brand/svg、brand/png、brand/preview.png，需要入库） */
 brand/out/
 
-/* 本地环境与密钥（当前仓库没有，防御性忽略） */
+/* 本地环境与密钥（.env 与真实密钥忽略，保留 .env.example 模板） */
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12

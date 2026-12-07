@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ShortcutAction } from '../../lib/prefs.ts';
 
-export type SettingsTab = 'appearance' | 'workspace' | 'drawing' | 'export' | 'shortcuts' | 'ai' | 'data' | 'about';
+export type SettingsTab = 'appearance' | 'workspace' | 'drawing' | 'export' | 'shortcuts' | 'ai' | 'network' | 'data' | 'about';
 
 export interface NavGroup {
   group: string;
@@ -34,6 +34,7 @@ export const SETTINGS_NAV: NavGroup[] = [
   {
     group: '系统维护',
     items: [
+      { id: 'network', label: '网络与访问', icon: 'share', keywords: '局域网 LAN 外网 IP 地址 分享 二维码 口令 密码 认证 防火墙 反向代理 CORS' },
       { id: 'data', label: '数据与备份', icon: 'save', keywords: '备份 恢复 清空 数据库 缓存 草稿 导入导出 JSON' },
       { id: 'about', label: '关于与诊断', icon: 'info', keywords: '关于 版本 健康 状态 统计 隐私 目录' },
     ],

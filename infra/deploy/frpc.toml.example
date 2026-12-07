@@ -1,0 +1,17 @@
+# 绘界 ARTVERSE · FRP 客户端内网穿透模板（自有公网中转服务器方案）
+# 服务端 frps 配合 Nginx/Caddy 提供 HTTPS 终止，客户端转发到本机 127.0.0.1:8787。
+# 上外网前请在绘界「设置 → 网络与访问」中开启工作区口令，并配置：
+#   PUBLIC_BASE_URL=https://art.example.com
+#   TRUST_PROXY=loopback
+
+serverAddr = "your-frps-server.example.com"
+serverPort = 7000
+auth.method = "token"
+auth.token = "REPLACE_WITH_STRONG_SECRET"
+
+[[proxies]]
+name = "artverse-web"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8787
+customDomains = ["art.example.com"]

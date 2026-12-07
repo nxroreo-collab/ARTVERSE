@@ -1,13 +1,18 @@
 /** 数据库行 → API DTO 的映射，集中放一处避免各路由自己拼装 */
 import type { Asset, Design, DesignSummary, Project, ProjectStatus, Template, TemplateDetail, DesignVersion } from '../../src/shared/api-types.ts';
 import { PROJECT_STATUSES } from '../../src/shared/api-types.ts';
-import type { DesignDocument } from '../../src/shared/design-schema.ts';
+import type { DesignDocument, Unit } from '../../src/shared/design-schema.ts';
 import { ensureDocumentDefaults } from '../../src/shared/design-schema.ts';
 import type { AssetRow, DesignRow, ProjectRow, TemplateRow, VersionRow } from '../db.ts';
 import { parseTags } from '../db.ts';
 
 function asStatus(s: string): ProjectStatus {
   return (PROJECT_STATUSES as readonly string[]).includes(s) ? (s as ProjectStatus) : 'planning';
+}
+
+function asUnit(u: string): Unit {
+  if (u === 'px' || u === 'mm' || u === 'cm' || u === 'm') return u;
+  return 'mm';
 }
 
 export function assetUrl(filename: string): string {
@@ -36,7 +41,7 @@ export function toDesignSummary(r: DesignRow): DesignSummary {
     templateId: r.template_id,
     width: r.width,
     height: r.height,
-    unit: r.unit === 'px' ? 'px' : 'mm',
+    unit: asUnit(r.unit),
     thumbnail: r.thumbnail,
     nodeCount: r.node_count,
     versionNo: r.version_no,
@@ -68,7 +73,7 @@ export function toTemplate(r: TemplateRow): Template {
     tags: parseTags(r.tags),
     width: r.width,
     height: r.height,
-    unit: r.unit === 'px' ? 'px' : 'mm',
+    unit: asUnit(r.unit),
     thumbnail: r.thumbnail,
     builtIn: Number(r.built_in) === 1,
     usageCount: Number(r.usage_count),

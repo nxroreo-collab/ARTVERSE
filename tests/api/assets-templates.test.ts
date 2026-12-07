@@ -410,3 +410,36 @@ test('内置模板只读：PATCH / DELETE 内置模板 → 403', async () => {
   assert.equal(removed.status, 403);
   assert.equal(removed.body.error.code, 'FORBIDDEN');
 });
+
+test('DELETE /api/assets/:id 引用保护：被设计稿引用时默认返回 409，带 ?force=1 允许强制删除', async () => {
+  const uploaded = await uploadAsset(uploadQuery({ name: '引用保护测试素材' }));
+  assert.equal(uploaded.status, 201);
+  const asset = uploaded.body.data;
+
+  const design = await createDesign('引用该素材的稿件');
+  const doc = design.document;
+  doc.assets = [{ id: asset.id, kind: 'image', src: asset.url, mimeType: 'image/png', name: asset.name }];
+  doc.pages[0].nodes = [
+    {
+      id: 'img_ref_guard',
+      type: 'image',
+      name: '引用图片',
+      x: 10,
+      y: 10,
+      width: 100,
+      height: 100,
+      assetId: asset.id,
+      src: asset.url,
+      fit: 'cover',
+    },
+  ];
+  const saved = await api(server.base, 'PATCH', `/designs/${design.id}`, { document: doc });
+  assert.equal(saved.status, 200);
+
+  const blocked = await api(server.base, 'DELETE', `/assets/${asset.id}`);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.body.error.code, 'CONFLICT');
+
+  const forced = await api(server.base, 'DELETE', `/assets/${asset.id}?force=1`);
+  assert.equal(forced.status, 204);
+});

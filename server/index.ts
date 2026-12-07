@@ -1,13 +1,21 @@
 /**
- * 本地服务入口：同时提供 /api 接口与（构建后的）前端静态文件。
+ * 本地与局域网服务入口：同时提供 /api 接口与（构建后的）前端静态文件。
  * 开发态由 vite 单独跑前端并通过 proxy 转发 /api 到这里。
+ *
+ * 注意：首行导入 env-bootstrap.ts 以便在所有业务模块读取 process.env 之前加载工作区 .env。
  */
+import './lib/env-bootstrap.ts';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, UPLOAD_DIR } from './db.ts';
 import { seedIfEmpty, seedIconsIfMissing } from './seed.ts';
 import { errorMiddleware } from './lib/http.ts';
+import { parsePositiveInt } from './lib/config.ts';
+import { getLanAddresses, isLanBindHost } from './lib/network.ts';
+import { createCorsMiddleware, createRateLimiter, securityHeadersMiddleware } from './lib/security.ts';
+import { authMiddleware, authRouter, bootstrapAuthFromEnv, getAuthMode } from './lib/auth.ts';
+import { createSystemRouter, getNetworkRuntimeSettings } from './modules/system.ts';
 import { designsRouter } from './modules/designs.ts';
 import { projectsRouter } from './modules/projects.ts';
 import { templatesRouter } from './modules/templates.ts';
@@ -27,6 +35,8 @@ const HOST = process.env.HOST ?? '127.0.0.1';
 const ROOT = process.cwd();
 const DIST = path.join(ROOT, 'dist');
 
+bootstrapAuthFromEnv();
+
 const seeded = seedIfEmpty();
 if (seeded.seededTemplates || seeded.seededAssets) {
   console.log(`[seed] 写入内置模板 ${seeded.seededTemplates} 个、示例素材 ${seeded.seededAssets} 个`);
@@ -39,11 +49,28 @@ if (icons.seededIcons || icons.seededStickers) {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', getNetworkRuntimeSettings().trustProxy);
+app.use(securityHeadersMiddleware);
+app.use(createCorsMiddleware(() => getNetworkRuntimeSettings().corsOrigins));
 app.use(express.json({ limit: '20mb' }));
 
+// /api/health 严格保持 { ok, version, dataDir } 三字段契约，供探活与自动化测试使用
 app.get('/api/health', (_req, res) => {
   res.json({ data: { ok: true, version: '2.0.0', dataDir: DATA_DIR } });
 });
+
+// 访客分享批注轻量限流（防止外网公开链接被刷）
+const shareCommentLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: parsePositiveInt(process.env.RATE_LIMIT_SHARE_COMMENT_RPM, 30, 5, 500),
+  message: '批注提交过于频繁，请稍后再试',
+});
+app.post('/api/shared/:token/comments', shareCommentLimiter);
+
+// 认证中间件与鉴权路由（口令模式关闭时零拦截；开启时放行 /health /auth /shared /v1）
+app.use('/api', authMiddleware);
+app.use('/api/auth', authRouter);
+app.use('/api/system', createSystemRouter({ app, listenHost: HOST, port: PORT, distDir: DIST }));
 
 app.use('/api/workbench', workbenchRouter);
 app.use('/api/projects', projectsRouter);
@@ -89,16 +116,17 @@ if (fs.existsSync(DIST)) {
   });
 } else {
   app.get('/', (_req, res) => {
+    const displayHost = isLanBindHost(HOST) ? '127.0.0.1' : HOST;
     res
       .status(200)
       .type('html')
       .send(
         `<!doctype html><meta charset="utf-8"><title>绘界 ARTVERSE</title>
          <div style="font:15px/1.7 'Microsoft YaHei',sans-serif;max-width:640px;margin:80px auto;color:#0f172a">
-           <h1 style="font-size:22px">绘界 ARTVERSE · 本地版</h1>
+           <h1 style="font-size:22px">绘界 ARTVERSE · 本地与局域网版</h1>
            <p>接口已就绪（<code>/api/health</code>），但还没有构建前端。</p>
            <p>开发模式：<code>npm run dev</code> 后访问 <b>http://127.0.0.1:5173</b></p>
-           <p>生产模式：先 <code>npm run build</code>，再重启本服务并访问 <b>http://${HOST}:${PORT}</b></p>
+           <p>生产模式：先 <code>npm run build</code>，再重启本服务并访问 <b>http://${displayHost}:${PORT}</b></p>
          </div>`,
       );
   });
@@ -107,11 +135,30 @@ if (fs.existsSync(DIST)) {
 app.use(errorMiddleware);
 
 const server = app.listen(PORT, HOST, () => {
+  const lanMode = isLanBindHost(HOST);
+  const lanList = lanMode ? getLanAddresses(PORT) : [];
+  const runtime = getNetworkRuntimeSettings();
+  const authMode = getAuthMode();
+  const hasDist = fs.existsSync(DIST);
+
   console.log('');
-  console.log('  绘界 ARTVERSE · 本地设计工具');
-  console.log(`  接口   http://${HOST}:${PORT}/api/health`);
-  console.log(`  界面   ${fs.existsSync(DIST) ? `http://${HOST}:${PORT}` : '开发模式请用 npm run dev（http://127.0.0.1:5173）'}`);
+  console.log(`  绘界 ARTVERSE · ${lanMode ? '局域网协作服务（本地数据）' : '本机设计服务'}`);
+  console.log(`  本机   ${hasDist ? `http://127.0.0.1:${PORT}` : `http://127.0.0.1:${PORT}/api/health（未构建 dist，开发模式请用 npm run dev）`}`);
+  if (lanMode) {
+    if (lanList.length > 0) {
+      for (const item of lanList) {
+        const tag = item.recommended ? '★ 推荐' : item.virtual ? '虚拟网卡' : '备选';
+        console.log(`  局域网 ${item.url}  (${item.interfaceName} · ${tag})`);
+      }
+    } else {
+      console.log(`  局域网 未检测到活跃的私有网段 IPv4 网卡（监听 ${HOST}:${PORT}）`);
+    }
+  }
+  if (runtime.publicBaseUrl) {
+    console.log(`  外网   ${runtime.publicBaseUrl}（已配置 PUBLIC_BASE_URL）`);
+  }
   console.log(`  数据   ${DATA_DIR}`);
+  console.log(`  保护   ${authMode === 'passcode' ? '已开启工作区口令保护' : '未开启口令（局域网/外网可在 设置 → 网络与访问 一键开启）'}`);
   console.log('');
 });
 
