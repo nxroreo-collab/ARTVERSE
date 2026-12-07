@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { findNode, nodeBounds } from '../shared/design-schema.ts';
-import type { SceneNode } from '../shared/design-schema.ts';
-import { Icon } from '../components/ui.tsx';
+import type { SceneNode, Unit } from '../shared/design-schema.ts';
+import { CustomSelect, Icon } from '../components/ui.tsx';
 import type { EditorStore } from './store.ts';
-import type { EditorPrefs } from './types.ts';
+import type { EditorPrefs, ShapeTool, Tool } from './types.ts';
 import type { RefAnchor } from './geometry-aids.ts';
 import { anchorFactors, rectAnchorPoint, resizeRectByAnchor } from './geometry-aids.ts';
 import {
@@ -30,17 +30,39 @@ const ANCHORS: { id: RefAnchor; title: string }[] = [
   { id: 'br', title: '右下角' },
 ];
 
-/** 9 点变换基准锚点选择器（对齐 AI / CDR 变换面板） */
+const SHAPE_TOOL_LABEL: Record<ShapeTool, string> = {
+  rect: '绘制矩形',
+  ellipse: '绘制椭圆',
+  polygon: '绘制多边形',
+  line: '绘制直线',
+  text: '绘制文本',
+  image: '绘制图片框',
+};
+
+const UNIT_OPTIONS: Unit[] = ['px', 'mm', 'cm', 'm'];
+
+function isShapeTool(t?: Tool): t is ShapeTool {
+  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'image';
+}
+
+/** 9 点变换基准锚点选择器（对齐 AI / CDR / CAD 变换面板） */
 export function AnchorMatrix({ value, onChange }: { value: RefAnchor; onChange: (a: RefAnchor) => void }) {
+  const currentTitle = ANCHORS.find((a) => a.id === value)?.title ?? '左上角';
   return (
-    <div className="anchor-matrix" role="radiogroup" aria-label="变换基准锚点">
+    <div
+      className="anchor-matrix"
+      role="radiogroup"
+      aria-label="变换基准锚点"
+      title={`变换基准点：${currentTitle}（决定 X/Y 坐标原点与修改尺寸时的固定点）`}
+    >
+      <span className="anchor-matrix-frame" aria-hidden="true" />
       {ANCHORS.map((a) => (
         <button
           key={a.id}
           type="button"
           role="radio"
           aria-checked={value === a.id}
-          title={`基准点：${a.title}`}
+          title={`变换基准点：${a.title}`}
           className={`anchor-dot${value === a.id ? ' active' : ''}`}
           onClick={() => onChange(a.id)}
         />
@@ -59,18 +81,26 @@ export function GeometryBar({
   setRatio,
   prefs,
   setPrefs,
+  tool,
 }: Props & {
   onSelect: (ids: string[]) => void;
   ratio: boolean;
   setRatio: (v: boolean) => void;
   prefs?: EditorPrefs;
   setPrefs?: (p: EditorPrefs) => void;
+  tool?: Tool;
 }) {
   const page = store.doc.pages[index];
   const node = ids.length === 1 ? findNode(page.nodes, ids[0]) : null;
   const bounds = node ? nodeBounds(node) : page;
   const anchor: RefAnchor = prefs?.refAnchor ?? 'tl';
   const anchorPos = node ? rectAnchorPoint(bounds, anchor) : { x: page.x, y: page.y };
+  const [renaming, setRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+
+  useEffect(() => {
+    setRenaming(false);
+  }, [node?.id]);
 
   function change(key: 'x' | 'y' | 'width' | 'height', value: number) {
     if (node) {
@@ -81,7 +111,7 @@ export function GeometryBar({
         if (Math.abs(nextLeft - bounds.x) < 0.001 && Math.abs(nextTop - bounds.y) < 0.001) return;
         moveToCommand(store, ids, nextLeft, nextTop, index);
       } else {
-        if (bounds[key] === value) return;
+        if (Math.abs(bounds[key] - value) < 0.001) return;
         let nextW = key === 'width' ? value : bounds.width;
         let nextH = key === 'height' ? value : bounds.height;
         if (ratio && bounds.width && bounds.height) {
@@ -92,30 +122,256 @@ export function GeometryBar({
         resizeCommand(store, node.id, rect, index);
       }
     } else if (!ids.length && (key === 'width' || key === 'height')) {
-      if (bounds[key] === value) return;
+      if (Math.abs(bounds[key] - value) < 0.001) return;
       store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === index ? { ...p, [key]: value } : p)) }));
     }
   }
 
+  const commitRename = () => {
+    setRenaming(false);
+    if (!node) return;
+    const trimmed = nameDraft.trim();
+    if (trimmed && trimmed !== node.name) {
+      patchNodeCommand(store, node.id, { name: trimmed }, index);
+    }
+  };
+
+  const activeShapeTool = isShapeTool(tool) ? tool : null;
+
   return (
     <section className="geometry-bar" aria-label="几何属性">
-      <strong>{node?.name || (ids.length ? '选区' : '画板')}</strong>
+      {/* 对象名 / 选区 / 画板标题（单选时支持双击直接改名） */}
+      {node && renaming ? (
+        <input
+          className="geo-name-input"
+          autoFocus
+          value={nameDraft}
+          onChange={(e) => setNameDraft(e.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitRename();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setRenaming(false);
+            }
+          }}
+        />
+      ) : (
+        <strong
+          title={node ? `${node.name || '对象'}（双击重命名）` : undefined}
+          className={node ? 'geo-name-editable' : undefined}
+          onDoubleClick={() => {
+            if (!node || node.locked) return;
+            setNameDraft(node.name || '');
+            setRenaming(true);
+          }}
+        >
+          {node?.name || (ids.length ? '选区' : '画板')}
+        </strong>
+      )}
+
+      {/* 9 点变换基准锚点矩阵 */}
       {node && prefs && setPrefs && (
         <AnchorMatrix value={anchor} onChange={(refAnchor) => setPrefs({ ...prefs, refAnchor })} />
       )}
+
+      {/* X / Y 紧凑数值框 */}
+      {node && (
+        <div className="geo-group">
+          <NumField
+            compact
+            dataField="x"
+            label="X"
+            width={88}
+            disabled={node.locked}
+            value={Math.round((anchorPos.x - page.x) * 100) / 100}
+            onCommit={(v) => change('x', v + page.x)}
+          />
+          <NumField
+            compact
+            dataField="y"
+            label="Y"
+            width={88}
+            disabled={node.locked}
+            value={Math.round((anchorPos.y - page.y) * 100) / 100}
+            onCommit={(v) => change('y', v + page.y)}
+          />
+        </div>
+      )}
+
+      {/* 宽 [锁比例图标] 高 + 可切换单位 */}
+      {ids.length <= 1 && (
+        <div className="geo-group dim-pair">
+          <NumField
+            compact
+            dataField="width"
+            label="宽"
+            width={88}
+            disabled={node?.locked}
+            min={node ? (node.type === 'line' ? 0 : 0.5) : 1}
+            value={Math.round(bounds.width * 100) / 100}
+            onCommit={(v) => change('width', v)}
+          />
+          {node && (
+            <button
+              type="button"
+              className={`icon-mini-btn ratio-link-btn${ratio ? ' active' : ''}`}
+              aria-pressed={ratio}
+              title={ratio ? '已锁定宽高比（点击解除）' : '锁定宽高比'}
+              aria-label="锁定比例"
+              onClick={() => setRatio(!ratio)}
+            >
+              <Icon name={ratio ? 'link' : 'unlink'} size={13} />
+            </button>
+          )}
+          <NumField
+            compact
+            dataField="height"
+            label="高"
+            width={88}
+            disabled={node?.locked}
+            min={node ? (node.type === 'line' ? 0 : 0.5) : 1}
+            value={Math.round(bounds.height * 100) / 100}
+            onCommit={(v) => change('height', v)}
+          />
+          <CustomSelect
+            size="pill"
+            menuMinWidth={88}
+            ariaLabel="切换文档单位"
+            title="点击快速切换文档单位"
+            dataSelect="unit"
+            value={store.doc.canvas.unit}
+            options={UNIT_OPTIONS.map((u) => ({ value: u, label: u }))}
+            onChange={(unit) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, unit } }), `切换单位为 ${unit}`)}
+          />
+        </div>
+      )}
+
+      {/* 单选变换区：旋转 + 翻转/90° 图标组 + 形状专属快捷项 */}
       {node && (
         <>
-          <NumField label="X" disabled={node.locked} value={Math.round((anchorPos.x - page.x) * 100) / 100} onCommit={(v) => change('x', v + page.x)} />
-          <NumField label="Y" disabled={node.locked} value={Math.round((anchorPos.y - page.y) * 100) / 100} onCommit={(v) => change('y', v + page.y)} />
+          <span className="geo-sep" aria-hidden="true" />
+          <NumField
+            compact
+            dataField="rotation"
+            label="∠"
+            suffix="°"
+            width={64}
+            ariaLabel="旋转角度"
+            title="旋转角度（输入算式或按住标签左右拖动微调）"
+            value={node.rotation ?? 0}
+            disabled={node.locked}
+            onCommit={(rotation) => patchNodeCommand(store, node.id, { rotation }, index)}
+          />
+          <div className="icon-btn-group" role="group" aria-label="翻转与旋转">
+            <button
+              type="button"
+              className="icon-mini-btn"
+              disabled={node.locked}
+              title="水平翻转 (Shift+H)"
+              aria-label="水平翻转"
+              onClick={() => flipCommand(store, [node.id], 'h', index)}
+            >
+              <Icon name="flip-h" size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-mini-btn"
+              disabled={node.locked}
+              title="垂直翻转 (Shift+V)"
+              aria-label="垂直翻转"
+              onClick={() => flipCommand(store, [node.id], 'v', index)}
+            >
+              <Icon name="flip-v" size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-mini-btn"
+              disabled={node.locked}
+              title="顺时针旋转 90°"
+              aria-label="顺时针旋转 90°"
+              onClick={() => rotateByCommand(store, [node.id], 90, index)}
+            >
+              <Icon name="rotate-cw" size={14} />
+            </button>
+          </div>
+
+          {node.type === 'rect' && (
+            <>
+              <span className="geo-sep" aria-hidden="true" />
+              <NumField
+                compact
+                dataField="cornerRadius"
+                label="R"
+                width={66}
+                min={0}
+                disabled={node.locked}
+                ariaLabel="矩形圆角"
+                title="统一圆角半径（输入算式或左右拖动 R 标签微调）"
+                value={node.cornerRadius ?? 0}
+                onCommit={(v) => patchNodeCommand(store, node.id, { cornerRadius: v, cornerRadii: undefined }, index)}
+              />
+            </>
+          )}
+
+          {node.type === 'polygon' && (
+            <>
+              <span className="geo-sep" aria-hidden="true" />
+              <NumField
+                compact
+                dataField="sides"
+                label="边"
+                width={66}
+                min={3}
+                max={24}
+                step={1}
+                disabled={node.locked}
+                ariaLabel="多边形边数"
+                title="多边形边数 (3~24)"
+                value={node.sides}
+                onCommit={(v) => patchNodeCommand(store, node.id, { sides: Math.max(3, Math.min(24, Math.round(v))) }, index)}
+              />
+            </>
+          )}
         </>
       )}
-      {ids.length <= 1 && (
-        <>
-          <NumField label="宽" disabled={node?.locked} min={node ? 0.5 : 1} value={Math.round(bounds.width * 100) / 100} onCommit={(v) => change('width', v)} />
-          <NumField label="高" disabled={node?.locked} min={node ? 0.5 : 1} value={Math.round(bounds.height * 100) / 100} onCommit={(v) => change('height', v)} />
-          <span>{store.doc.canvas.unit}</span>
-        </>
+
+      {/* 文本专属快捷栏 */}
+      {node?.type === 'text' && (
+        <fieldset disabled={node.locked} className="text-context">
+          <span className="geo-sep" aria-hidden="true" />
+          <CustomSelect
+            size="sm"
+            ariaLabel="字体"
+            disabled={node.locked}
+            style={{ width: 124 }}
+            menuMinWidth={150}
+            value={node.fontFamily}
+            options={Array.from(new Set([node.fontFamily, 'Microsoft YaHei', 'SimSun', 'SimHei', 'Georgia', 'Arial'])).map((f) => ({ value: f, label: f }))}
+            onChange={(fontFamily) => patchNodeCommand(store, node.id, { fontFamily }, index)}
+          />
+          <NumField compact label="字" width={68} ariaLabel="字号" value={node.fontSize} min={1} onCommit={(fontSize) => patchNodeCommand(store, node.id, { fontSize }, index)} />
+          <NumField compact label="距" width={64} ariaLabel="字距" value={node.letterSpacing ?? 0} onCommit={(letterSpacing) => patchNodeCommand(store, node.id, { letterSpacing }, index)} />
+          <CustomSelect
+            size="sm"
+            ariaLabel="文字对齐"
+            disabled={node.locked}
+            style={{ width: 78 }}
+            menuMinWidth={96}
+            value={node.align}
+            options={[
+              { value: 'left', label: '左对齐' },
+              { value: 'center', label: '居中' },
+              { value: 'right', label: '右对齐' },
+            ]}
+            onChange={(align) => patchNodeCommand(store, node.id, { align }, index)}
+          />
+        </fieldset>
       )}
+
+      {/* 无选中时的快捷视图开关 */}
       {!ids.length && prefs && setPrefs && (
         <div className="ctx-quick-toggles">
           <button type="button" title="显示/隐藏标尺 (Ctrl+R)" aria-pressed={prefs.showRulers} onClick={() => setPrefs({ ...prefs, showRulers: !prefs.showRulers })}>
@@ -137,71 +393,90 @@ export function GeometryBar({
           </button>
         </div>
       )}
-      {ids.length > 1 && <span>{ids.length} 个对象</span>}
-      {node && (
-        <>
-          <button type="button" aria-pressed={ratio} onClick={() => setRatio(!ratio)}>
-            锁定比例
+
+      {/* CAD 图形工具激活时的连续绘制锁定开关 */}
+      {activeShapeTool && prefs && setPrefs && (
+        <div className="cad-bar-controls">
+          <span className="cad-tool-pill">{SHAPE_TOOL_LABEL[activeShapeTool]}</span>
+          <button
+            type="button"
+            data-continuous-draw="1"
+            aria-pressed={prefs.continuousDraw}
+            title={prefs.continuousDraw ? '连续绘制已锁定：画完后保持当前工具（点击关闭）' : '点击锁定连续绘制：画完一个图形不自动切回选择'}
+            onClick={() => setPrefs({ ...prefs, continuousDraw: !prefs.continuousDraw })}
+          >
+            <Icon name="repeat" size={13} /> 连续绘制
           </button>
-          <NumField label="旋转°" value={node.rotation ?? 0} disabled={node.locked} onCommit={(rotation) => patchNodeCommand(store, node.id, { rotation }, index)} />
-          <button type="button" disabled={node.locked} title="水平翻转 (Shift+H)" onClick={() => flipCommand(store, [node.id], 'h', index)}>
-            水平翻转
-          </button>
-          <button type="button" disabled={node.locked} title="垂直翻转 (Shift+V)" onClick={() => flipCommand(store, [node.id], 'v', index)}>
-            垂直翻转
-          </button>
-          <button type="button" disabled={node.locked} title="顺时针旋转 90°" onClick={() => rotateByCommand(store, [node.id], 90, index)}>
-            90°
-          </button>
-        </>
+        </div>
       )}
-      {node?.type === 'text' && (
-        <fieldset disabled={node.locked} className="text-context">
-          <select aria-label="字体" value={node.fontFamily} onChange={(e) => patchNodeCommand(store, node.id, { fontFamily: e.target.value }, index)}>
-            {Array.from(new Set([node.fontFamily, 'Microsoft YaHei', 'SimSun', 'SimHei', 'Georgia', 'Arial'])).map((f) => (
-              <option key={f}>{f}</option>
-            ))}
-          </select>
-          <NumField label="字号" value={node.fontSize} min={1} onCommit={(fontSize) => patchNodeCommand(store, node.id, { fontSize }, index)} />
-          <NumField label="字距" value={node.letterSpacing ?? 0} onCommit={(letterSpacing) => patchNodeCommand(store, node.id, { letterSpacing }, index)} />
-          <select aria-label="文字对齐" value={node.align} onChange={(e) => patchNodeCommand(store, node.id, { align: e.target.value as 'left' | 'center' | 'right' }, index)}>
-            <option value="left">左对齐</option>
-            <option value="center">居中</option>
-            <option value="right">右对齐</option>
-          </select>
-        </fieldset>
-      )}
+
+      {/* 多选：一键 6 向对齐图标 + 分布 + 翻转 + 编组 */}
       {ids.length > 1 && (
         <>
-          <select aria-label="选区对齐" value="" onChange={(e) => alignCommand(store, ids, e.target.value as Parameters<typeof alignCommand>[2], index, 'selection')}>
-            <option value="" disabled>
-              对齐选区
-            </option>
-            {[
-              ['left', '左对齐'],
-              ['right', '右对齐'],
-              ['top', '顶对齐'],
-              ['bottom', '底对齐'],
-              ['hcenter', '水平居中'],
-              ['vcenter', '垂直居中'],
-            ].map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
+          <span className="geo-count-pill">{ids.length} 个对象</span>
+          <div className="icon-btn-group" role="group" aria-label="选区对齐">
+            {(
+              [
+                ['left', 'align-left', '左对齐'],
+                ['hcenter', 'align-hcenter', '水平居中'],
+                ['right', 'align-right', '右对齐'],
+                ['top', 'align-top', '顶对齐'],
+                ['vcenter', 'align-vcenter', '垂直居中'],
+                ['bottom', 'align-bottom', '底对齐'],
+              ] as const
+            ).map(([k, icon, label]) => (
+              <button
+                key={k}
+                type="button"
+                className="icon-mini-btn"
+                title={label}
+                aria-label={label}
+                onClick={() => alignCommand(store, ids, k, index, 'selection')}
+              >
+                <Icon name={icon} size={14} />
+              </button>
             ))}
-          </select>
-          <button type="button" disabled={ids.length < 3} onClick={() => distributeCommand(store, ids, 'h', index)}>
-            水平分布
-          </button>
-          <button type="button" disabled={ids.length < 3} onClick={() => distributeCommand(store, ids, 'v', index)}>
-            垂直分布
-          </button>
-          <button type="button" title="水平翻转 (Shift+H)" onClick={() => flipCommand(store, ids, 'h', index)}>
-            水平翻转
-          </button>
-          <button type="button" title="垂直翻转 (Shift+V)" onClick={() => flipCommand(store, ids, 'v', index)}>
-            垂直翻转
-          </button>
+          </div>
+          <div className="icon-btn-group" role="group" aria-label="分布与翻转">
+            <button
+              type="button"
+              className="icon-mini-btn"
+              disabled={ids.length < 3}
+              title="水平等距分布（至少选 3 个）"
+              aria-label="水平分布"
+              onClick={() => distributeCommand(store, ids, 'h', index)}
+            >
+              <Icon name="dist-h" size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-mini-btn"
+              disabled={ids.length < 3}
+              title="垂直等距分布（至少选 3 个）"
+              aria-label="垂直分布"
+              onClick={() => distributeCommand(store, ids, 'v', index)}
+            >
+              <Icon name="dist-v" size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-mini-btn"
+              title="水平翻转 (Shift+H)"
+              aria-label="水平翻转"
+              onClick={() => flipCommand(store, ids, 'h', index)}
+            >
+              <Icon name="flip-h" size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-mini-btn"
+              title="垂直翻转 (Shift+V)"
+              aria-label="垂直翻转"
+              onClick={() => flipCommand(store, ids, 'v', index)}
+            >
+              <Icon name="flip-v" size={14} />
+            </button>
+          </div>
           <button type="button" onClick={() => onSelect(groupCommand(store, ids, index))}>
             编组
           </button>

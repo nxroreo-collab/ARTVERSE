@@ -7,12 +7,13 @@ import { loadPrefs } from '../lib/prefs.ts';
 import { createDesign, deleteDesign, deleteProject, getProject, listProjectDesigns, updateProject } from '../api.ts';
 import { DesignTile } from '../components/cards.tsx';
 import { ProjectDialog } from '../components/ProjectDialog.tsx';
-import { Badge, EmptyState, Field, Icon, Loading, Modal, useAsync, useToast } from '../components/ui.tsx';
+import { Badge, CustomSelect, EmptyState, Field, Icon, Loading, Modal, useAsync, useDialog, useToast } from '../components/ui.tsx';
 
 export function ProjectDetail() {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const toast = useToast();
+  const dialog = useDialog();
   const [editOpen, setEditOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [tick, setTick] = useState(0);
@@ -38,7 +39,7 @@ export function ProjectDetail() {
 
   async function handleDeleteProject() {
     if (!projectId || !data) return;
-    if (!window.confirm(`删除项目「${data.project.name}」？项目下的设计稿会保留，但会离开这个项目。`)) return;
+    if (!(await dialog.confirm({ title: '删除项目', message: `删除项目「${data.project.name}」？项目下的设计稿会保留，但会离开这个项目。`, confirmText: '确认删除', danger: true }))) return;
     try {
       await deleteProject(projectId);
       toast('项目已删除', 'ok');
@@ -49,7 +50,7 @@ export function ProjectDetail() {
   }
 
   async function handleDeleteDesign(design: Design) {
-    if (!window.confirm(`删除设计「${design.name}」？此操作不可撤销。`)) return;
+    if (!(await dialog.confirm({ title: '删除设计', message: `删除设计「${design.name}」？此操作不可撤销。`, confirmText: '确认删除', danger: true }))) return;
     try {
       await deleteDesign(design.id);
       toast('设计已删除', 'ok');
@@ -86,18 +87,13 @@ export function ProjectDetail() {
           </p>
         </div>
         <div className="page-head-actions">
-          <select
-            className="select"
+          <CustomSelect
+            ariaLabel="项目状态"
             style={{ width: 122 }}
             value={project.status}
-            onChange={(e) => changeStatus(e.target.value as ProjectStatus)}
-          >
-            {PROJECT_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {PROJECT_STATUS_LABELS[s]}
-              </option>
-            ))}
-          </select>
+            options={PROJECT_STATUSES.map((s) => ({ value: s, label: PROJECT_STATUS_LABELS[s] }))}
+            onChange={(v) => changeStatus(v)}
+          />
           <button className="btn" onClick={() => setEditOpen(true)}>
             <Icon name="pencil" size={14} /> 编辑
           </button>
@@ -233,13 +229,12 @@ function NewDesignDialog({ projectId, onClose, onCreated }: { projectId: string;
               : `${preset.width}×${preset.height} ${preset.unit}${preset.note ? ` · ${preset.note}` : ''}`
           }
         >
-          <select className="select" value={presetKey} onChange={(e) => setPresetKey(e.target.value)}>
-            {CANVAS_PRESETS.map((p) => (
-              <option key={p.key} value={p.key}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+          <CustomSelect
+            ariaLabel="画布尺寸"
+            value={presetKey}
+            options={CANVAS_PRESETS.map((p) => ({ value: p.key, label: p.label }))}
+            onChange={(v) => setPresetKey(v)}
+          />
         </Field>
         <div className="hint">建好后可以直接用左侧工具添加元素，或从右侧「素材」插入图片。</div>
         {error && <div style={{ color: 'var(--danger)', fontSize: 12.5 }}>{error}</div>}

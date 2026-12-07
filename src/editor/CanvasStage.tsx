@@ -1,21 +1,65 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Guide, RasterNode, Rect, SceneNode } from '../shared/design-schema.ts';
-import { cloneNodeWithNewIds, newId, nodeBounds } from '../shared/design-schema.ts';
+import type { DesignDocument, Guide, RasterNode, Rect, SceneNode } from '../shared/design-schema.ts';
+import { cloneNodeWithNewIds, newId, nodeBounds, translateNode } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import { PageSvg } from '../components/SvgRenderer.tsx';
 import { saveRasterLayer } from '../api.ts';
 import { DirectHandles } from './DirectHandles.tsx';
 import { SpatialIndex } from './spatial-index.ts';
 import { CanvasRulers } from './canvas/CanvasRulers.tsx';
+import { CadCommandHud } from './canvas/CadCommandHud.tsx';
+import { CadDrawHud } from './canvas/CadDrawHud.tsx';
+import { CadModalOverlay } from './canvas/CadModalOverlay.tsx';
 import { ZoomDockBar } from './canvas/ZoomDockBar.tsx';
 import { filterVisibleNodes, filterVisiblePages } from './canvas/viewport.ts';
+import {
+  appendPolylineSegment,
+  CAD_COMMAND_META,
+  confirmCadSelection,
+  createCadModalSession,
+  describeCadPrompt,
+  evaluateCadSession,
+  flushTypingBuffer,
+  reduceCadModalKey,
+  setCadBasePoint,
+  type CadCommandKind,
+  type CadModalSession,
+} from './cad/command-machine.ts';
+import {
+  buildCircleEllipseNode,
+  buildPolylinePathNode,
+  filletOrChamferNodes,
+  mirrorNodesAcrossLine,
+  offsetNodesInteractive,
+} from './cad/geometry-ops.ts';
+import {
+  applyExtendPreview,
+  applyTrimPreview,
+  computeExtendPreview,
+  computeTrimPreview,
+  measureNodesAreaAndPerimeter,
+  measurePolygonAreaAndPerimeter,
+  type CadAreaMeasureResult,
+} from './cad/trim-extend-area.ts';
+import { findNearestOsnap, type OsnapPoint } from './cad/osnap.ts';
+import { computeCadShapeGeometry, evaluateNumericExpr, formatCleanNumber } from './numeric-input.ts';
 import { applyShapeBuilder } from './vector-engine.ts';
 import { RopeStabilizer, type StrokeSample } from '../drawing/stroke-stabilizer.ts';
 import { samplesToBrushPathNode, samplesToPencilPathNode } from '../drawing/vector-brush.ts';
 import { buildRulerOverlaySegments, expandSymmetricSamples, snapPointToRuler } from '../drawing/rulers.ts';
 import { SparseTileCanvas } from '../drawing/pixel-layer.ts';
-import { moveNodes, patchTree, resizeNodeTo, withPageNodes } from './ops.ts';
+import {
+  cloneNodesWithTransform,
+  moveNodes,
+  patchTree,
+  resizeNodeTo,
+  rotateNodeAround,
+  rotateNodesAround,
+  scaleNodeAround,
+  scaleNodesAround,
+  withPageNodes,
+} from './ops.ts';
 import {
   beziersToPath,
   insertAnchorOnSegment,
@@ -58,7 +102,7 @@ export interface StageContextMenuEvent {
 }
 
 export interface StageActions {
-  createNode: (tool: ShapeTool, world: { x: number; y: number }, rect?: Rect) => void;
+  createNode: (tool: ShapeTool, world: { x: number; y: number }, rect?: Rect, extra?: { lineDir?: 'tlbr' | 'trbl' }) => void;
   createPath: (d: string, bounds: Rect, closed?: boolean) => void;
   commitText: (id: string, text: string) => void;
   updatePath: (id: string, d: string, bounds: Rect) => void;
@@ -68,6 +112,40 @@ export interface StageActions {
   sampleColor: (color: string) => void;
   /** 从素材面板拖拽到画布：按落点插入 */
   insertAssetAt: (assetId: string, world: { x: number; y: number }) => void;
+  /** 从本地磁盘拖拽文件（图片/SVG/DXF/DWG/源文件）到画布：按落点导入 */
+  importFilesAt?: (files: File[], world: { x: number; y: number }) => void;
+  /** 双击图片节点或空占位框时触发本地上传替换 */
+  openImageReplace?: (nodeId: string) => void;
+}
+
+interface CadDraftState {
+  tool: ShapeTool;
+  start: { x: number; y: number };
+  cursor: { x: number; y: number };
+  lockedFirst: number | null;
+  lockedSecond: number | null;
+  activeField: 0 | 1;
+  typingBuf: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  isDragMode: boolean;
+}
+
+function isShapeDrawTool(t: Tool): t is ShapeTool {
+  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'image';
+}
+
+function regularPolygonPreviewPoints(rect: Rect, sides = 6): string {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const rx = rect.width / 2;
+  const ry = rect.height / 2;
+  const pts: string[] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI * 2) / sides;
+    pts.push(`${round(cx + rx * Math.cos(a))},${round(cy + ry * Math.sin(a))}`);
+  }
+  return pts.join(' ');
 }
 
 interface Props {
@@ -86,6 +164,15 @@ interface Props {
   actions: StageActions;
   onOpenContextMenu?: (ev: StageContextMenuEvent) => void;
   onCursorWorld?: (pt: { x: number; y: number } | null) => void;
+  onInteractingChange?: (busy: boolean) => void;
+  autoEditTextId?: string | null;
+  onAutoEditConsumed?: () => void;
+  /** 外部派发的 CAD 模态命令请求（递增 id 触发） */
+  cadCommandReq?: { id: number; kind: CadCommandKind } | null;
+  /** CAD 模态命令状态与实时提示回调（同步给底部状态栏命令条） */
+  onCadPromptChange?: (info: { active: boolean; kind?: CadCommandKind; prompt: string } | null) => void;
+  /** CAD 操作轻量提示回调 */
+  onCadToast?: (msg: string) => void;
 }
 
 function topLevelRects(nodes: SceneNode[]): { node: SceneNode; rect: Rect }[] {
@@ -131,6 +218,12 @@ export function CanvasStage({
   actions,
   onOpenContextMenu,
   onCursorWorld,
+  onInteractingChange,
+  autoEditTextId,
+  onAutoEditConsumed,
+  cadCommandReq,
+  onCadPromptChange,
+  onCadToast,
 }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   const storeRef = useRef(store);
@@ -140,7 +233,17 @@ export function CanvasStage({
   const [altDown, setAltDown] = useState(false);
   const [panning, setPanning] = useState(false);
   const [marquee, setMarquee] = useState<Rect | null>(null);
-  const [drawDraft, setDrawDraft] = useState<{ tool: ShapeTool; rect: Rect } | null>(null);
+  const [cadDraft, setCadDraft] = useState<CadDraftState | null>(null);
+  const cadDraftRef = useRef<CadDraftState | null>(null);
+  cadDraftRef.current = cadDraft;
+  const [cadModal, setCadModal] = useState<CadModalSession | null>(null);
+  const cadModalRef = useRef<CadModalSession | null>(null);
+  cadModalRef.current = cadModal;
+  const cadSnapshotDocRef = useRef<DesignDocument | null>(null);
+  const [drawOsnap, setDrawOsnap] = useState<OsnapPoint | null>(null);
+  const lastCadReqIdRef = useRef(0);
+  const [liveHud, setLiveHud] = useState<{ x: number; y: number; text: string } | null>(null);
+  const lastMiddleClickRef = useRef(0);
   const [snapGuides, setSnapGuides] = useState<{ v: number[]; h: number[] }>({ v: [], h: [] });
   const [draftGuides, setDraftGuides] = useState<Guide[]>([]);
   const [guideTip, setGuideTip] = useState<{ x: number; y: number; text: string } | null>(null);
@@ -157,6 +260,7 @@ export function CanvasStage({
   const [originDraft, setOriginDraft] = useState<{ x: number; y: number } | null>(null);
   /** 自由手绘（铅笔/压感矢量笔/像素笔/形状生成器）实时预览轨迹 */
   const [freehandPreview, setFreehandPreview] = useState<{ paths: string[]; color: string; width: number; dashed?: boolean } | null>(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
   const rasterCacheRef = useRef<Map<string, SparseTileCanvas>>(new Map());
 
   const doc = store.doc;
@@ -194,7 +298,48 @@ export function CanvasStage({
   useEffect(() => {
     setOriginOffset({ x: 0, y: 0 });
     setSelectedGuideId(null);
+    setCadDraft(null);
+    setDrawOsnap(null);
+    if (cadModalRef.current) {
+      if (
+        cadSnapshotDocRef.current &&
+        !['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(cadModalRef.current.kind)
+      ) {
+        const snapDoc = cadSnapshotDocRef.current;
+        storeRef.current.live(() => snapDoc);
+      }
+      cadSnapshotDocRef.current = null;
+      setCadModal(null);
+    }
   }, [page?.id]);
+
+  // 切换工具时清理未完成的 CAD 草稿与吸附线
+  useEffect(() => {
+    setCadDraft(null);
+    setDrawOsnap(null);
+    setSnapGuides({ v: [], h: [] });
+    if (tool !== 'select' && cadModalRef.current) {
+      if (
+        cadSnapshotDocRef.current &&
+        !['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(cadModalRef.current.kind)
+      ) {
+        const snapDoc = cadSnapshotDocRef.current;
+        storeRef.current.live(() => snapDoc);
+      }
+      cadSnapshotDocRef.current = null;
+      setCadModal(null);
+    }
+  }, [tool]);
+
+  // 新建文本框后自动进入内联编辑态，直接打字
+  useEffect(() => {
+    if (!autoEditTextId) return;
+    const target = nodes.find((n) => n.id === autoEditTextId && n.type === 'text');
+    if (target && target.type === 'text') {
+      setEditing({ id: target.id, text: target.text });
+      onAutoEditConsumed?.();
+    }
+  }, [autoEditTextId, nodes, onAutoEditConsumed]);
 
   useEffect(() => {
     const el = areaRef.current;
@@ -217,6 +362,435 @@ export function CanvasStage({
       return { x: (clientX - (r?.left ?? 0) - view.x) / view.zoom, y: (clientY - (r?.top ?? 0) - view.y) / view.zoom };
     },
     [view],
+  );
+
+  const snapDrawPoint = useCallback(
+    (raw: { x: number; y: number }) => {
+      let x = raw.x;
+      let y = raw.y;
+      const gv: number[] = [];
+      const gh: number[] = [];
+      if (!page) return { pt: { x: round(x), y: round(y) }, gv, gh };
+      const threshold = 8 / zoom;
+      let hitOsnap: OsnapPoint | null = null;
+      if (prefs.osnap) {
+        hitOsnap = findNearestOsnap(raw, nodes, { enabled: true, thresholdWorld: 10 / zoom }, { page });
+        if (hitOsnap) {
+          x = hitOsnap.x;
+          y = hitOsnap.y;
+          setDrawOsnap(hitOsnap);
+          return { pt: { x: round(x), y: round(y) }, gv, gh };
+        }
+      }
+      setDrawOsnap(null);
+      if (prefs.snap) {
+        const others = topLevelRects(nodes).map((r) => r.rect);
+        const activeG = prefs.showGuides && prefs.snapGuides ? guides : [];
+        const candV = [
+          page.x,
+          page.x + page.width / 2,
+          page.x + page.width,
+          ...activeG.filter((g) => g.axis === 'x').map((g) => g.position),
+          ...others.flatMap((t) => [t.x, t.x + t.width / 2, t.x + t.width]),
+        ];
+        const candH = [
+          page.y,
+          page.y + page.height / 2,
+          page.y + page.height,
+          ...activeG.filter((g) => g.axis === 'y').map((g) => g.position),
+          ...others.flatMap((t) => [t.y, t.y + t.height / 2, t.y + t.height]),
+        ];
+        const sx = snapScalar(x, candV, threshold);
+        const sy = snapScalar(y, candH, threshold);
+        x = sx.value;
+        y = sy.value;
+        if (sx.snapped !== null) gv.push(sx.snapped);
+        if (sy.snapped !== null) gh.push(sy.snapped);
+      }
+      if (prefs.snapGrid) {
+        const step = prefs.grid > 0 ? prefs.grid : 1;
+        x = Math.round((x - page.x) / step) * step + page.x;
+        y = Math.round((y - page.y) / step) * step + page.y;
+      }
+      return { pt: { x: round(x), y: round(y) }, gv, gh };
+    },
+    [guides, nodes, page, prefs.grid, prefs.osnap, prefs.showGuides, prefs.snap, prefs.snapGrid, prefs.snapGuides, zoom],
+  );
+
+  const commitCadDraft = useCallback(
+    (draft: CadDraftState, allowDefaultIfTiny = false) => {
+      let lockedFirst = draft.lockedFirst;
+      let lockedSecond = draft.lockedSecond;
+      if (draft.typingBuf.trim() !== '') {
+        const val = evaluateNumericExpr(draft.typingBuf);
+        if (val !== null) {
+          if (draft.activeField === 0 && val > 0) lockedFirst = val;
+          else if (draft.activeField === 1 && (draft.tool === 'line' || val > 0)) lockedSecond = val;
+        }
+      }
+      const geom = computeCadShapeGeometry({
+        tool: draft.tool,
+        start: draft.start,
+        cursor: draft.cursor,
+        shiftKey: draft.shiftKey,
+        altKey: draft.altKey,
+        lockedFirst,
+        lockedSecond,
+      });
+      setCadDraft(null);
+      setSnapGuides({ v: [], h: [] });
+
+      const hasExplicitLock = lockedFirst !== null || lockedSecond !== null;
+      if (draft.tool === 'line') {
+        if (!hasExplicitLock && geom.length < 1) {
+          if (allowDefaultIfTiny) actions.createNode('line', draft.start);
+          return;
+        }
+        actions.createNode('line', draft.start, geom.rect, { lineDir: geom.lineDir });
+        return;
+      }
+
+      if (!hasExplicitLock && geom.rect.width < 1 && geom.rect.height < 1) {
+        if (allowDefaultIfTiny) actions.createNode(draft.tool, draft.start);
+        return;
+      }
+      actions.createNode(draft.tool, draft.start, {
+        ...geom.rect,
+        width: Math.max(1, geom.rect.width),
+        height: Math.max(1, geom.rect.height),
+      });
+    },
+    [actions],
+  );
+
+  /* ---------------- CAD 模态命令引擎（M 移动 / CO 复制 / RO 旋转 / SC 缩放 / DI 测距） ---------------- */
+
+  const cadEvalOpts = useMemo(
+    () => ({
+      ortho: prefs.ortho,
+      polar: prefs.polar,
+      polarStepDeg: prefs.polarStep ?? 15,
+      originWorld: { x: rulerOriginX, y: rulerOriginY },
+    }),
+    [prefs.ortho, prefs.polar, prefs.polarStep, rulerOriginX, rulerOriginY],
+  );
+
+  const cadEvalOptsRef = useRef(cadEvalOpts);
+  cadEvalOptsRef.current = cadEvalOpts;
+
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
+  const hoverWorldRef = useRef(hoverWorld);
+  hoverWorldRef.current = hoverWorld;
+
+  /** 对单个节点数组按模态会话当前几何结果生成目标节点数组 */
+  const computeCadModalNodes = useCallback(
+    (session: CadModalSession): { nodes: SceneNode[]; newIds: string[] } | null => {
+      if (session.phase !== 'pick-target') return null;
+      if (session.kind === 'measure' || session.kind === 'polyline') return null;
+      const ev = evaluateCadSession(session, cadEvalOptsRef.current);
+      const snapNodes = session.snapshotNodes;
+
+      if (session.kind === 'circle') {
+        if (!session.basePoint) return null;
+        const circle = buildCircleEllipseNode(session.basePoint, ev.circleRadius, unit);
+        return { nodes: [...snapNodes, circle], newIds: [circle.id] };
+      }
+      if (session.kind === 'offset') {
+        const hasSigned = session.lockedFirst !== null && session.lockedFirst < 0;
+        return offsetNodesInteractive(
+          snapNodes,
+          session.targetIds,
+          ev.offsetDistance,
+          session.cursorPoint,
+          session.offsetJoin,
+          hasSigned,
+        );
+      }
+      if (session.kind === 'fillet' || session.kind === 'chamfer') {
+        return {
+          nodes: filletOrChamferNodes(snapNodes, session.targetIds, session.kind, ev.filletRadius),
+          newIds: [],
+        };
+      }
+
+      if (!session.basePoint) return null;
+      const base = session.basePoint;
+
+      if (session.kind === 'mirror') {
+        return mirrorNodesAcrossLine(snapNodes, session.targetIds, base, ev.target, session.copyMode);
+      }
+      if (session.kind === 'rotate') {
+        if (session.copyMode) {
+          return cloneNodesWithTransform(snapNodes, session.targetIds, (n) => rotateNodeAround(n, base, ev.rotateDeg));
+        }
+        return { nodes: rotateNodesAround(snapNodes, session.targetIds, base, ev.rotateDeg), newIds: [] };
+      }
+      if (session.kind === 'scale') {
+        if (session.copyMode) {
+          return cloneNodesWithTransform(snapNodes, session.targetIds, (n) => scaleNodeAround(n, base, ev.scaleFactor));
+        }
+        return { nodes: scaleNodesAround(snapNodes, session.targetIds, base, ev.scaleFactor), newIds: [] };
+      }
+      // move / copy
+      if (session.copyMode || session.kind === 'copy') {
+        return cloneNodesWithTransform(snapNodes, session.targetIds, (n) => translateNode(n, ev.dx, ev.dy));
+      }
+      return { nodes: moveNodes(snapNodes, session.targetIds, ev.dx, ev.dy), newIds: [] };
+    },
+    [unit],
+  );
+
+  const formatAreaToast = useCallback((res: CadAreaMeasureResult, prefix = '面积/切割测量') => {
+    return `${prefix}：净面积 ${formatCleanNumber(res.areaSqMeters, 4)} ㎡（${formatCleanNumber(res.areaDocUnitSq)} ${res.unit}²）· 切割周长 ${formatCleanNumber(res.perimeterDocUnit)} ${res.unit}（${formatCleanNumber(res.perimeterMeters, 3)} m）· 用料 ${formatCleanNumber(res.boundsWidth)}×${formatCleanNumber(res.boundsHeight)} ${res.unit}`;
+  }, []);
+
+  const applyCadModalPreview = useCallback(
+    (session: CadModalSession) => {
+      if (['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(session.kind)) return;
+      if (session.phase !== 'pick-target') return;
+      const computed = computeCadModalNodes(session);
+      if (!computed) return;
+      storeRef.current.live((d) => withPageNodes(d, computed.nodes, pageIndex));
+    },
+    [computeCadModalNodes, pageIndex],
+  );
+
+  const cancelCadModal = useCallback(() => {
+    const active = cadModalRef.current;
+    if (!active) return;
+    if (!['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(active.kind) && cadSnapshotDocRef.current) {
+      const snapDoc = cadSnapshotDocRef.current;
+      storeRef.current.live(() => snapDoc);
+    }
+    cadSnapshotDocRef.current = null;
+    setCadModal(null);
+    onInteractingChange?.(false);
+  }, [onInteractingChange]);
+
+  const finishCadPolyline = useCallback(
+    (session: CadModalSession, closed: boolean) => {
+      const snapDoc = cadSnapshotDocRef.current;
+      if (!session.polyStart || session.polySegments.length === 0 || !snapDoc) {
+        cancelCadModal();
+        return;
+      }
+      const created = buildPolylinePathNode(session.polyStart, session.polySegments, closed, unit);
+      if (!created) {
+        cancelCadModal();
+        return;
+      }
+      const nextNodes = [...session.snapshotNodes, created];
+      storeRef.current.live((d) => withPageNodes(d, nextNodes, pageIndex));
+      storeRef.current.pushHistory(snapDoc, closed ? 'CAD 闭合多段线' : 'CAD 多段线');
+      onSelect([created.id]);
+      cadSnapshotDocRef.current = null;
+      setCadModal(null);
+      onInteractingChange?.(false);
+    },
+    [cancelCadModal, onInteractingChange, onSelect, pageIndex, unit],
+  );
+
+  const commitCadModal = useCallback(
+    (session: CadModalSession, keepForContinue = false) => {
+      const finalized = flushTypingBuffer(session);
+      const ev = evaluateCadSession(finalized, cadEvalOptsRef.current);
+
+      if (finalized.kind === 'area') {
+        const res =
+          finalized.areaPoints.length >= 3
+            ? measurePolygonAreaAndPerimeter(finalized.areaPoints, unit, scaleRatio)
+            : finalized.areaResult;
+        if (res) onCadToast?.(formatAreaToast(res, '圈选面积测算'));
+        cancelCadModal();
+        return;
+      }
+
+      if (finalized.kind === 'measure') {
+        if (!finalized.basePoint) return;
+        const sr = scaleRatio > 0 ? scaleRatio : 1;
+        const measure = {
+          p1: finalized.basePoint,
+          p2: ev.target,
+          distance: ev.distance,
+          dx: ev.dx,
+          dy: ev.dy,
+          angleDeg: ev.angleDeg,
+        };
+        onCadToast?.(
+          `测距结果：距离 ${formatCleanNumber(ev.distance * sr)} ${unit}（ΔX ${formatCleanNumber(ev.dx * sr)}，ΔY ${formatCleanNumber(ev.dy * sr)}，角度 ${formatCleanNumber(ev.angleDeg)}°）`,
+        );
+        setCadModal({
+          ...finalized,
+          phase: 'pick-base',
+          basePoint: null,
+          lockedFirst: null,
+          lockedSecond: null,
+          absoluteTarget: null,
+          typingBuf: '',
+          activeField: 0,
+          axisLock: 'none',
+          lastMeasure: measure,
+        });
+        return;
+      }
+
+      const computed = computeCadModalNodes(finalized);
+      const snapDoc = cadSnapshotDocRef.current;
+      if (!computed || !snapDoc) {
+        cancelCadModal();
+        return;
+      }
+
+      const meta = CAD_COMMAND_META[finalized.kind];
+      const actionLabel =
+        finalized.kind === 'rotate'
+          ? `CAD ${finalized.copyMode ? '复制旋转' : '旋转'} ${formatCleanNumber(ev.rotateDeg)}°`
+          : finalized.kind === 'scale'
+            ? `CAD ${finalized.copyMode ? '复制缩放' : '缩放'} ×${formatCleanNumber(ev.scaleFactor, 2)}`
+            : finalized.kind === 'mirror'
+              ? `CAD ${finalized.copyMode ? '镜像复制' : '原地镜像'}`
+              : finalized.kind === 'offset'
+                ? `CAD 偏移 ${formatCleanNumber(Math.abs(ev.offsetDistance))} ${unit}`
+                : finalized.kind === 'circle'
+                  ? `CAD 画圆 R${formatCleanNumber(ev.circleRadius)}`
+                  : finalized.kind === 'fillet'
+                    ? `CAD 倒圆角 R${formatCleanNumber(ev.filletRadius)}`
+                    : finalized.kind === 'chamfer'
+                      ? `CAD 倒斜角 ${formatCleanNumber(ev.filletRadius)}`
+                      : `CAD ${finalized.copyMode || finalized.kind === 'copy' ? '复制' : meta.label} (${formatCleanNumber(ev.dx)}, ${formatCleanNumber(ev.dy)})`;
+
+      // 先落 live 最终节点，再把操作前快照压入历史栈，确保 Ctrl+Z 一步完美撤回
+      storeRef.current.live((d) => withPageNodes(d, computed.nodes, pageIndex));
+      storeRef.current.pushHistory(snapDoc, actionLabel);
+
+      if (keepForContinue) {
+        const nextDoc = withPageNodes(snapDoc, computed.nodes, pageIndex);
+        cadSnapshotDocRef.current = nextDoc;
+        setCadModal({
+          ...finalized,
+          snapshotNodes: computed.nodes,
+          // 连续偏移时，自动将刚生成的偏移轮廓设为下一次偏移基准，便于逐圈等距外扩/内缩
+          targetIds: finalized.kind === 'offset' && computed.newIds.length > 0 ? computed.newIds : finalized.targetIds,
+          offsetDist: finalized.kind === 'offset' ? Math.abs(ev.offsetDistance) : finalized.offsetDist,
+          lockedFirst: finalized.kind === 'offset' ? Math.abs(ev.offsetDistance) : null,
+          lockedSecond: null,
+          absoluteTarget: null,
+          typingBuf: '',
+          activeField: 0,
+          commitCount: finalized.commitCount + 1,
+        });
+        onCadToast?.(
+          finalized.kind === 'offset'
+            ? `已生成第 ${finalized.commitCount + 1} 层偏移（${formatCleanNumber(Math.abs(ev.offsetDistance))} ${unit}），可继续点击连续偏移或按 Esc 结束`
+            : `已放置第 ${finalized.commitCount + 1} 个副本，可继续点选落位或按 Esc 结束`,
+        );
+        return;
+      }
+
+      if (computed.newIds.length > 0) {
+        onSelect(computed.newIds);
+      }
+      cadSnapshotDocRef.current = null;
+      setCadModal(null);
+      onInteractingChange?.(false);
+    },
+    [cancelCadModal, computeCadModalNodes, formatAreaToast, onCadToast, onInteractingChange, onSelect, pageIndex, scaleRatio, unit],
+  );
+
+  // 响应外部派发的 CAD 命令请求（M / CO / RO / SC / DI / MI / O / C / PL / F / CHA / TR / EX / AA）
+  useEffect(() => {
+    if (!cadCommandReq || cadCommandReq.id === lastCadReqIdRef.current) return;
+    lastCadReqIdRef.current = cadCommandReq.id;
+
+    // 若已有未完成模态命令，先安全复位
+    if (
+      cadModalRef.current &&
+      cadSnapshotDocRef.current &&
+      !['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(cadModalRef.current.kind)
+    ) {
+      const prevSnap = cadSnapshotDocRef.current;
+      storeRef.current.live(() => prevSnap);
+    }
+    setCadDraft(null);
+    setDrawOsnap(null);
+    setSnapGuides({ v: [], h: [] });
+    if (tool !== 'select') onSelectTool('select');
+
+    const curDoc = storeRef.current.doc;
+    const curNodes = curDoc.pages[pageIndex]?.nodes ?? [];
+    const cursor = hoverWorldRef.current ?? {
+      x: (page?.x ?? 0) + (page?.width ?? 0) / 2,
+      y: (page?.y ?? 0) + (page?.height ?? 0) / 2,
+    };
+    cadSnapshotDocRef.current = curDoc;
+    let session = createCadModalSession(cadCommandReq.kind, curNodes, selectedIdsRef.current, cursor);
+
+    // AA 面积测量：若启动时已选中对象，立刻计算并播报净面积与切割周长
+    if (cadCommandReq.kind === 'area' && selectedIdsRef.current.length > 0) {
+      const pickedNodes = curNodes.filter((n) => selectedIdsRef.current.includes(n.id));
+      if (pickedNodes.length > 0) {
+        const areaRes = measureNodesAreaAndPerimeter(pickedNodes, unit, scaleRatio);
+        session = { ...session, targetIds: pickedNodes.map((n) => n.id), areaResult: areaRes };
+        onCadToast?.(formatAreaToast(areaRes, `选中 ${pickedNodes.length} 个对象算料`));
+      }
+    }
+
+    setCadModal(session);
+    onInteractingChange?.(true);
+  }, [cadCommandReq, formatAreaToast, onCadToast, onInteractingChange, onSelectTool, page?.height, page?.width, page?.x, page?.y, pageIndex, scaleRatio, tool, unit]);
+
+  // 同步当前 CAD 命令状态与步骤提示给底部状态栏
+  useEffect(() => {
+    if (!onCadPromptChange) return;
+    if (!cadModal) {
+      onCadPromptChange(null);
+      return;
+    }
+    onCadPromptChange({
+      active: true,
+      kind: cadModal.kind,
+      prompt: describeCadPrompt(cadModal),
+    });
+  }, [cadModal, onCadPromptChange]);
+
+  // CAD 会话状态变化时自动刷新 live 预览
+  useEffect(() => {
+    if (!cadModal || cadModal.phase !== 'pick-target' || cadModal.kind === 'measure') return;
+    applyCadModalPreview(cadModal);
+  }, [cadModal, applyCadModalPreview, cadEvalOpts]);
+
+  const snapCadModalWorldPoint = useCallback(
+    (raw: { x: number; y: number }, session: CadModalSession): { pt: { x: number; y: number }; osnap: OsnapPoint | null } => {
+      const searchNodes = session.snapshotNodes;
+      // 选目标点阶段排除自身移动对象（避免自己吸附自己的旧位置导致粘滞），但选基点或复制/测距时允许捕捉自身特征点
+      const excludeIds =
+        session.phase === 'pick-target' && session.kind === 'move' && !session.copyMode
+          ? new Set(session.targetIds)
+          : undefined;
+      if (prefs.osnap) {
+        const hit = findNearestOsnap(
+          raw,
+          searchNodes,
+          { enabled: true, thresholdWorld: 11 / zoom },
+          { excludeIds, page },
+        );
+        if (hit) return { pt: { x: hit.x, y: hit.y }, osnap: hit };
+      }
+      if (prefs.snapGrid) {
+        const step = prefs.grid > 0 ? prefs.grid : 1;
+        return {
+          pt: {
+            x: round(Math.round((raw.x - (page?.x ?? 0)) / step) * step + (page?.x ?? 0)),
+            y: round(Math.round((raw.y - (page?.y ?? 0)) / step) * step + (page?.y ?? 0)),
+          },
+          osnap: null,
+        };
+      }
+      return { pt: { x: round(raw.x), y: round(raw.y) }, osnap: null };
+    },
+    [page, prefs.grid, prefs.osnap, prefs.snapGrid, zoom],
   );
 
   /* ---------------- 钢笔完成 ---------------- */
@@ -257,12 +831,161 @@ export function CanvasStage({
     [penAnchors, actions, onSelectTool],
   );
 
-  /* ---------------- 键盘监听 ---------------- */
+  /* ---------------- 键盘监听（含 CAD 动态数值盲打捕获） ---------------- */
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+
+      const activeModal = cadModalRef.current;
+      if (activeModal) {
+        const res = reduceCadModalKey(
+          activeModal,
+          { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey },
+          cadEvalOptsRef.current,
+        );
+        if (res.handled) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (res.effect.type === 'cancel') {
+            cancelCadModal();
+            return;
+          }
+          if (res.effect.type === 'confirm-selection') {
+            const curDoc = storeRef.current.doc;
+            const curNodes = curDoc.pages[pageIndex]?.nodes ?? [];
+            const nextSession = confirmCadSelection(res.session, curNodes, selectedIdsRef.current);
+            if (nextSession) {
+              cadSnapshotDocRef.current = curDoc;
+              setCadModal(nextSession);
+            } else {
+              onCadToast?.('请先点击选择至少一个未锁定对象');
+            }
+            return;
+          }
+          if (res.effect.type === 'commit') {
+            commitCadModal(res.session, false);
+            return;
+          }
+          if (res.effect.type === 'commit-and-continue') {
+            commitCadModal(res.session, true);
+            return;
+          }
+          if (res.effect.type === 'polyline-finish') {
+            finishCadPolyline(res.session, res.effect.closed);
+            return;
+          }
+          setCadModal(res.session);
+          return;
+        }
+        if (res.session !== activeModal) {
+          setCadModal(res.session);
+        }
+      }
+
+      const activeCad = cadDraftRef.current;
+      if (activeCad && !activeCad.isDragMode) {
+        if (e.key === 'Shift') {
+          setCadDraft((prev) => (prev ? { ...prev, shiftKey: true } : null));
+        }
+        if (e.key === 'Alt') {
+          setCadDraft((prev) => (prev ? { ...prev, altKey: true } : null));
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setCadDraft(null);
+          setSnapGuides({ v: [], h: [] });
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          commitCadDraft(activeCad, true);
+          return;
+        }
+        if ((e.key === 'Tab' || e.key === ',') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setCadDraft((prev) => {
+            if (!prev) return null;
+            const curGeom = computeCadShapeGeometry({
+              tool: prev.tool,
+              start: prev.start,
+              cursor: prev.cursor,
+              shiftKey: prev.shiftKey,
+              altKey: prev.altKey,
+              lockedFirst: prev.lockedFirst,
+              lockedSecond: prev.lockedSecond,
+            });
+            const parsed = prev.typingBuf.trim() !== '' ? evaluateNumericExpr(prev.typingBuf) : null;
+            let lockedFirst = prev.lockedFirst;
+            let lockedSecond = prev.lockedSecond;
+            if (prev.activeField === 0) {
+              const fallback = prev.tool === 'line' ? curGeom.length : curGeom.rect.width;
+              const v = parsed !== null && parsed > 0 ? parsed : fallback > 0 ? fallback : lockedFirst;
+              if (v !== null && v > 0) lockedFirst = v;
+            } else {
+              const fallback = prev.tool === 'line' ? curGeom.angleDeg : curGeom.rect.height;
+              const v = parsed !== null && (prev.tool === 'line' || parsed > 0) ? parsed : fallback;
+              if (prev.tool === 'line' || v > 0) lockedSecond = v;
+            }
+            return {
+              ...prev,
+              lockedFirst,
+              lockedSecond,
+              activeField: prev.activeField === 0 ? 1 : 0,
+              typingBuf: '',
+            };
+          });
+          return;
+        }
+        if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setCadDraft((prev) => {
+            if (!prev) return null;
+            if (prev.typingBuf.length > 0) {
+              const nextBuf = prev.typingBuf.slice(0, -1);
+              const parsed = nextBuf.trim() !== '' ? evaluateNumericExpr(nextBuf) : null;
+              if (prev.activeField === 0) {
+                return { ...prev, typingBuf: nextBuf, lockedFirst: parsed !== null && parsed > 0 ? parsed : null };
+              }
+              return {
+                ...prev,
+                typingBuf: nextBuf,
+                lockedSecond: parsed !== null && (prev.tool === 'line' || parsed > 0) ? parsed : null,
+              };
+            }
+            return prev.activeField === 0 ? { ...prev, lockedFirst: null } : { ...prev, lockedSecond: null };
+          });
+          return;
+        }
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-+*/()%]$/.test(e.key)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setCadDraft((prev) => {
+            if (!prev) return null;
+            const nextBuf = prev.typingBuf + e.key;
+            const parsed = evaluateNumericExpr(nextBuf);
+            if (prev.activeField === 0) {
+              return {
+                ...prev,
+                typingBuf: nextBuf,
+                lockedFirst: parsed !== null && parsed > 0 ? parsed : prev.lockedFirst,
+              };
+            }
+            return {
+              ...prev,
+              typingBuf: nextBuf,
+              lockedSecond: parsed !== null && (prev.tool === 'line' || parsed > 0) ? parsed : prev.lockedSecond,
+            };
+          });
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setSpaceDown(true);
@@ -286,55 +1009,93 @@ export function CanvasStage({
           e.preventDefault();
           setPenAnchors((prev) => prev.slice(0, -1));
         } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
           setPenAnchors([]);
         }
       }
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceDown(false);
-      if (e.key === 'Alt') setAltDown(false);
+      if (e.key === 'Alt') {
+        setAltDown(false);
+        setCadDraft((prev) => (prev ? { ...prev, altKey: false } : null));
+        setCadModal((prev) => (prev ? { ...prev, altKey: false } : null));
+      }
+      if (e.key === 'Shift') {
+        setCadDraft((prev) => (prev ? { ...prev, shiftKey: false } : null));
+        setCadModal((prev) => (prev ? { ...prev, shiftKey: false } : null));
+      }
     };
     const blur = () => {
       setSpaceDown(false);
       setAltDown(false);
     };
-    window.addEventListener('keydown', down);
+    window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
     return () => {
-      window.removeEventListener('keydown', down);
+      window.removeEventListener('keydown', down, true);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [tool, penAnchors, finishPen, selectedGuideId, actions]);
+  }, [tool, penAnchors, finishPen, selectedGuideId, actions, commitCadDraft, cancelCadModal, commitCadModal, finishCadPolyline, onCadToast, pageIndex]);
 
-  /* ---------------- 滚轮缩放与平移 ---------------- */
+  /* ---------------- 滚轮缩放与平移（非被动原生监听避免 Chrome 告警，支持 CAD 直接滚轮缩放 / 触控板平移切换 + 中键双击适应画板） ---------------- */
 
-  const onWheel = (e: React.WheelEvent) => {
-    const r = areaRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const mx = e.clientX - r.left;
-    const my = e.clientY - r.top;
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const nextZoom = Math.min(64, Math.max(0.02, view.zoom * Math.exp(-e.deltaY * 0.0016)));
-      const wx = (mx - view.x) / view.zoom;
-      const wy = (my - view.y) / view.zoom;
-      setView({ x: mx - wx * nextZoom, y: my - wy * nextZoom, zoom: nextZoom });
-    } else if (e.shiftKey) setView((v) => ({ ...v, x: v.x - e.deltaY }));
-    else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
-  };
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const wheelModeRef = useRef(prefs.wheelMode);
+  wheelModeRef.current = prefs.wheelMode;
+
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      const r = el.getBoundingClientRect();
+      const mx = e.clientX - r.left;
+      const my = e.clientY - r.top;
+      const v = viewRef.current;
+      const zoomGesture = wheelModeRef.current === 'zoom' ? !e.shiftKey : e.ctrlKey || e.metaKey;
+      if (zoomGesture) {
+        e.preventDefault();
+        const nextZoom = Math.min(64, Math.max(0.02, v.zoom * Math.exp(-e.deltaY * 0.0016)));
+        const wx = (mx - v.x) / v.zoom;
+        const wy = (my - v.y) / v.zoom;
+        setView({ x: mx - wx * nextZoom, y: my - wy * nextZoom, zoom: nextZoom });
+      } else if (e.shiftKey) {
+        e.preventDefault();
+        setView((cur) => ({ ...cur, x: cur.x - (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) }));
+      } else {
+        e.preventDefault();
+        setView((cur) => ({ ...cur, x: cur.x - e.deltaX, y: cur.y - e.deltaY }));
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [setView]);
 
   const startPan = (e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (e.button === 1) {
+      const now = performance.now();
+      if (now - lastMiddleClickRef.current < 320) {
+        lastMiddleClickRef.current = 0;
+        fitPage();
+        return;
+      }
+      lastMiddleClickRef.current = now;
+    }
     const sx = e.clientX;
     const sy = e.clientY;
     const origin = { ...view };
     setPanning(true);
+    onInteractingChange?.(true);
     const move = (ev: PointerEvent) => setView({ x: origin.x + (ev.clientX - sx), y: origin.y + (ev.clientY - sy), zoom: origin.zoom });
     const up = () => {
       setPanning(false);
+      onInteractingChange?.(false);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
     };
@@ -414,6 +1175,7 @@ export function CanvasStage({
       let rawDx = (ev.clientX - startX) / zoom;
       let rawDy = (ev.clientY - startY) / zoom;
       if (!moved && Math.abs(rawDx) * zoom < 2 && Math.abs(rawDy) * zoom < 2) return;
+      if (!moved) onInteractingChange?.(true);
       moved = true;
 
       if (mode === 'move') {
@@ -461,6 +1223,13 @@ export function CanvasStage({
           dy = Math.round((union.y + dy - page.y) / step) * step + page.y - union.y;
         }
         setSnapGuides({ v: gv, h: gh });
+        const nextX = round(union.x + dx);
+        const nextY = round(union.y + dy);
+        setLiveHud({
+          x: (nextX + union.width / 2) * zoom + view.x,
+          y: (nextY + union.height) * zoom + view.y + 10,
+          text: `X ${formatCleanNumber(nextX - page.x)} · Y ${formatCleanNumber(nextY - page.y)} ${unit}`,
+        });
         storeRef.current.live((d) => withPageNodes(d, moveNodes(baseNodes, workingIds, round(dx), round(dy)), pageIndex));
       } else if (dir) {
         const aspectLock = ev.shiftKey || prefs.aspectLock;
@@ -545,6 +1314,11 @@ export function CanvasStage({
         }
 
         setSnapGuides({ v: gv, h: gh });
+        setLiveHud({
+          x: (x + w / 2) * zoom + view.x,
+          y: (y + h) * zoom + view.y + 10,
+          text: `${formatCleanNumber(w)} × ${formatCleanNumber(h)} ${unit}`,
+        });
         const sxr = union.width === 0 ? 1 : w / union.width;
         const syr = union.height === 0 ? 1 : h / union.height;
         let next = baseNodes;
@@ -566,6 +1340,8 @@ export function CanvasStage({
 
     const up = () => {
       setSnapGuides({ v: [], h: [] });
+      setLiveHud(null);
+      onInteractingChange?.(false);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       if (moved) storeRef.current.pushHistory(snapshot, isAltDuplicate ? '复制并移动对象' : mode === 'move' ? '移动对象' : '缩放对象');
@@ -590,6 +1366,92 @@ export function CanvasStage({
     if (e.button !== 0) return;
 
     const world = toWorld(e.clientX, e.clientY);
+
+    // CAD 模态命令激活时拦截画布左键点击（pick-base 定基点 / pick-target 确认落位）
+    const activeModal = cadModalRef.current;
+    if (activeModal && activeModal.phase !== 'select-objects') {
+      e.preventDefault();
+      const snapped = snapCadModalWorldPoint(world, activeModal);
+      if (activeModal.phase === 'pick-base') {
+        setCadModal(setCadBasePoint({ ...activeModal, cursorPoint: snapped.pt, snappedPoint: snapped.osnap }, snapped.pt));
+        return;
+      }
+      const nextSession: CadModalSession = {
+        ...activeModal,
+        cursorPoint: snapped.pt,
+        snappedPoint: snapped.osnap,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+      };
+      if (activeModal.kind === 'trim') {
+        const curDoc = storeRef.current.doc;
+        const curNodes = curDoc.pages[pageIndex]?.nodes ?? [];
+        const preview = computeTrimPreview(curNodes, world, 12 / zoom);
+        if (!preview) {
+          onCadToast?.('此处未找到可修剪的相交线段');
+          return;
+        }
+        const nextNodes = applyTrimPreview(curNodes, preview);
+        storeRef.current.live((d) => withPageNodes(d, nextNodes, pageIndex));
+        storeRef.current.pushHistory(curDoc, 'CAD 修剪');
+        cadSnapshotDocRef.current = withPageNodes(curDoc, nextNodes, pageIndex);
+        setCadModal((prev) => (prev ? { ...prev, snapshotNodes: nextNodes, trimPreview: null } : null));
+        return;
+      }
+
+      if (activeModal.kind === 'extend') {
+        const curDoc = storeRef.current.doc;
+        const curNodes = curDoc.pages[pageIndex]?.nodes ?? [];
+        const preview = computeExtendPreview(curNodes, world, 14 / zoom);
+        if (!preview) {
+          onCadToast?.('此端点延伸方向上未找到相交边界');
+          return;
+        }
+        const nextNodes = applyExtendPreview(curNodes, preview);
+        storeRef.current.live((d) => withPageNodes(d, nextNodes, pageIndex));
+        storeRef.current.pushHistory(curDoc, 'CAD 延伸');
+        cadSnapshotDocRef.current = withPageNodes(curDoc, nextNodes, pageIndex);
+        setCadModal((prev) => (prev ? { ...prev, snapshotNodes: nextNodes, extendPreview: null } : null));
+        return;
+      }
+
+      if (activeModal.kind === 'area') {
+        const curNodes = storeRef.current.doc.pages[pageIndex]?.nodes ?? [];
+        // 若未在多点圈选且点击命中对象 -> 立即测量该对象面积与切割总长
+        if (activeModal.areaPoints.length === 0) {
+          const hit = hitDeepest(curNodes, world.x, world.y, true);
+          if (hit) {
+            const res = measureNodesAreaAndPerimeter([hit], unit, scaleRatio);
+            onSelect([hit.id]);
+            onCadToast?.(formatAreaToast(res, `对象「${hit.name || hit.type}」算料`));
+            setCadModal((prev) => (prev ? { ...prev, targetIds: [hit.id], areaResult: res } : null));
+            return;
+          }
+        }
+        // 多点圈地测面积
+        const nextPts = [...activeModal.areaPoints, snapped.pt];
+        const polyRes = nextPts.length >= 2 ? measurePolygonAreaAndPerimeter(nextPts, unit, scaleRatio) : null;
+        setCadModal((prev) => (prev ? { ...prev, areaPoints: nextPts, areaResult: polyRes } : null));
+        return;
+      }
+
+      if (activeModal.kind === 'polyline') {
+        const ev = evaluateCadSession(nextSession, cadEvalOptsRef.current);
+        // 靠近起点且已有 >=2 段时点击直接闭合多段线
+        if (
+          activeModal.polyStart &&
+          activeModal.polySegments.length >= 2 &&
+          Math.hypot(ev.target.x - activeModal.polyStart.x, ev.target.y - activeModal.polyStart.y) <= 10 / zoom
+        ) {
+          finishCadPolyline(nextSession, true);
+          return;
+        }
+        setCadModal(appendPolylineSegment(nextSession, ev.target));
+        return;
+      }
+      commitCadModal(nextSession, activeModal.kind === 'copy' || activeModal.kind === 'offset');
+      return;
+    }
 
     // 钢笔工具：点击加尖角，按住拖拽拉出三次贝塞尔控制柄，靠近起点自动闭合
     if (tool === 'pen') {
@@ -819,55 +1681,81 @@ export function CanvasStage({
       return;
     }
 
-    // 图形绘制工具：支持按住拖拽拉出自定义宽高（Shift 正方/正圆，Alt 从中心），单击则放置默认尺寸
-    if (tool !== 'select') {
+    // CAD 风格图形绘制工具：
+    // - 单击一下定起点 → 松开自由移动预览 + 直接键盘输入数值（Tab 切字段 / Enter 确认）→ 二次单击落图
+    // - 向下兼容：按下并直接拖拽超过 6px → 松手立即落图
+    if (isShapeDrawTool(tool)) {
       e.preventDefault();
-      const shapeTool = tool as ShapeTool;
+      const shapeTool = tool;
+      const existing = cadDraftRef.current;
+
+      // 第二次点击：按当前位置与已锁定维度确认落图
+      if (existing && !existing.isDragMode && existing.tool === shapeTool) {
+        const snappedEnd = snapDrawPoint(world);
+        commitCadDraft(
+          {
+            ...existing,
+            cursor: snappedEnd.pt,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+          },
+          false,
+        );
+        return;
+      }
+
       const sx = e.clientX;
       const sy = e.clientY;
-      const startW = { x: round(world.x), y: round(world.y) };
+      const snappedStart = snapDrawPoint(world);
+      const startW = snappedStart.pt;
       let dragged = false;
-      let lastRect: Rect = { x: startW.x, y: startW.y, width: 0, height: 0 };
+      let latestDragDraft: CadDraftState | null = null;
 
       const move = (ev: PointerEvent) => {
-        if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+        if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
         dragged = true;
-        const now = toWorld(ev.clientX, ev.clientY);
-        let dx = now.x - startW.x;
-        let dy = now.y - startW.y;
-        if (ev.shiftKey) {
-          const m = Math.max(Math.abs(dx), Math.abs(dy));
-          dx = (dx < 0 ? -1 : 1) * m;
-          dy = (dy < 0 ? -1 : 1) * m;
-        }
-        let x: number;
-        let y: number;
-        let w: number;
-        let h: number;
-        if (ev.altKey) {
-          w = Math.abs(dx) * 2;
-          h = Math.abs(dy) * 2;
-          x = startW.x - w / 2;
-          y = startW.y - h / 2;
-        } else {
-          x = dx < 0 ? startW.x + dx : startW.x;
-          y = dy < 0 ? startW.y + dy : startW.y;
-          w = Math.abs(dx);
-          h = Math.abs(dy);
-        }
-        lastRect = { x: round(x), y: round(y), width: Math.max(1, round(w)), height: Math.max(1, round(h)) };
-        setDrawDraft({ tool: shapeTool, rect: lastRect });
+        const snappedNow = snapDrawPoint(toWorld(ev.clientX, ev.clientY));
+        setSnapGuides({ v: snappedNow.gv, h: snappedNow.gh });
+        latestDragDraft = {
+          tool: shapeTool,
+          start: startW,
+          cursor: snappedNow.pt,
+          lockedFirst: null,
+          lockedSecond: null,
+          activeField: 0,
+          typingBuf: '',
+          shiftKey: ev.shiftKey,
+          altKey: ev.altKey,
+          isDragMode: true,
+        };
+        setCadDraft(latestDragDraft);
       };
-      const up = () => {
+
+      const up = (ev: PointerEvent) => {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-        setDrawDraft(null);
-        if (dragged && (lastRect.width >= 2 || lastRect.height >= 2)) {
-          actions.createNode(shapeTool, startW, lastRect);
+        if (dragged && latestDragDraft) {
+          commitCadDraft(latestDragDraft, false);
+        } else if (shapeTool === 'text') {
+          // 文本工具单击即刻落框并进入编辑，拖拽则自定义框宽
+          actions.createNode('text', startW);
         } else {
-          actions.createNode(shapeTool, startW);
+          // 单击不拖动：锁定起点，进入 CAD 自由移动 + 动态数值输入模式
+          setCadDraft({
+            tool: shapeTool,
+            start: startW,
+            cursor: startW,
+            lockedFirst: null,
+            lockedSecond: null,
+            activeField: 0,
+            typingBuf: '',
+            shiftKey: ev.shiftKey,
+            altKey: ev.altKey,
+            isDragMode: false,
+          });
         }
       };
+
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
       return;
@@ -907,6 +1795,20 @@ export function CanvasStage({
   };
 
   const onNodePointerDown = (e: React.PointerEvent, node: SceneNode) => {
+    if (e.button === 1) return startPan(e);
+    const activeModal = cadModalRef.current;
+    if (activeModal) {
+      if (activeModal.phase === 'select-objects') {
+        e.stopPropagation();
+        if (e.button !== 0 || node.locked) return;
+        const isSelected = selectedIds.includes(node.id);
+        const next = isSelected ? selectedIds.filter((id) => id !== node.id) : [...selectedIds, node.id];
+        onSelect(next);
+        return;
+      }
+      // pick-base / pick-target 阶段穿透节点，直接交给画布层按 OSNAP 精确定点
+      return;
+    }
     if (tool === 'pencil' || tool === 'brush' || tool === 'pixelBrush' || tool === 'pixelEraser' || tool === 'shapebuilder') {
       // 绘图类工具穿透对象节点，直接交给画布层接管连续绘制与形状生成器划选
       return;
@@ -935,6 +1837,11 @@ export function CanvasStage({
     if (deepest.type === 'text') {
       onSelect([deepest.id]);
       setEditing({ id: deepest.id, text: deepest.text });
+      return;
+    }
+    if (deepest.type === 'image' && !deepest.locked) {
+      onSelect([deepest.id]);
+      actions.openImageReplace?.(deepest.id);
       return;
     }
     if (deepest.id !== node.id) onSelect([deepest.id]);
@@ -1258,20 +2165,40 @@ export function CanvasStage({
     <div
       className={`canvas-area${prefs.canvasDark ? ' canvas-dark' : ''}${prefs.outlineMode ? ' outline-mode' : ''}`}
       ref={areaRef}
-      onWheel={onWheel}
-      style={{ cursor }}
+      style={{ cursor: cadModal ? (cadModal.phase === 'select-objects' ? 'pointer' : 'crosshair') : cursor }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('application/x-artverse-asset')) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
+          return;
+        }
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!fileDragActive) setFileDragActive(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!fileDragActive) return;
+        const related = e.relatedTarget as Node | null;
+        if (!related || !e.currentTarget.contains(related)) {
+          setFileDragActive(false);
         }
       }}
       onDrop={(e) => {
+        setFileDragActive(false);
         const assetId = e.dataTransfer.getData('application/x-artverse-asset');
-        if (!assetId) return;
-        e.preventDefault();
-        const w = toWorld(e.clientX, e.clientY);
-        actions.insertAssetAt(assetId, { x: round(w.x), y: round(w.y) });
+        if (assetId) {
+          e.preventDefault();
+          const w = toWorld(e.clientX, e.clientY);
+          actions.insertAssetAt(assetId, { x: round(w.x), y: round(w.y) });
+          return;
+        }
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && actions.importFilesAt) {
+          e.preventDefault();
+          const w = toWorld(e.clientX, e.clientY);
+          actions.importFilesAt(Array.from(e.dataTransfer.files), { x: round(w.x), y: round(w.y) });
+        }
       }}
       onPointerMove={(e) => {
         const r = areaRef.current?.getBoundingClientRect();
@@ -1282,6 +2209,68 @@ export function CanvasStage({
         setHoverWorld(w);
         onCursorWorld?.({ x: round((w.x - rulerOriginX) * scaleRatio), y: round((w.y - rulerOriginY) * scaleRatio) });
         if (tool === 'pen' && penAnchors.length > 0) setPenHover(w);
+        if (cadModalRef.current) {
+          const active = cadModalRef.current;
+          if (active.phase !== 'select-objects') {
+            const snapped = snapCadModalWorldPoint(w, active);
+            if (active.kind === 'trim') {
+              const curNodes = storeRef.current.doc.pages[pageIndex]?.nodes ?? [];
+              const trimPreview = computeTrimPreview(curNodes, w, 12 / zoom);
+              setCadModal((prev) =>
+                prev ? { ...prev, cursorPoint: snapped.pt, snappedPoint: snapped.osnap, trimPreview } : null,
+              );
+              return;
+            }
+            if (active.kind === 'extend') {
+              const curNodes = storeRef.current.doc.pages[pageIndex]?.nodes ?? [];
+              const extendPreview = computeExtendPreview(curNodes, w, 14 / zoom);
+              setCadModal((prev) =>
+                prev ? { ...prev, cursorPoint: snapped.pt, snappedPoint: snapped.osnap, extendPreview } : null,
+              );
+              return;
+            }
+            if (active.kind === 'area' && active.areaPoints.length >= 2) {
+              const polyRes = measurePolygonAreaAndPerimeter([...active.areaPoints, snapped.pt], unit, scaleRatio);
+              setCadModal((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      cursorPoint: snapped.pt,
+                      snappedPoint: snapped.osnap,
+                      areaResult: polyRes,
+                    }
+                  : null,
+              );
+              return;
+            }
+            setCadModal((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    cursorPoint: snapped.pt,
+                    snappedPoint: snapped.osnap,
+                    shiftKey: e.shiftKey,
+                    altKey: e.altKey,
+                  }
+                : null,
+            );
+          }
+          return;
+        }
+        if (cadDraftRef.current && !cadDraftRef.current.isDragMode) {
+          const snapped = snapDrawPoint(w);
+          setSnapGuides({ v: snapped.gv, h: snapped.gh });
+          setCadDraft((prev) =>
+            prev && !prev.isDragMode
+              ? { ...prev, cursor: snapped.pt, shiftKey: e.shiftKey, altKey: e.altKey }
+              : prev,
+          );
+        } else if (isShapeDrawTool(tool) && prefs.osnap) {
+          const hit = findNearestOsnap(w, nodes, { enabled: true, thresholdWorld: 10 / zoom }, { page });
+          setDrawOsnap(hit);
+        } else if (drawOsnap) {
+          setDrawOsnap(null);
+        }
       }}
       onPointerLeave={() => {
         setCursorScreen(null);
@@ -1296,6 +2285,23 @@ export function CanvasStage({
         onPointerDown={onBackgroundPointerDown}
         onContextMenu={(e) => {
           e.preventDefault();
+          if (cadModalRef.current) {
+            cancelCadModal();
+            return;
+          }
+          if (cadDraftRef.current) {
+            setCadDraft(null);
+            setSnapGuides({ v: [], h: [] });
+            return;
+          }
+          if (tool === 'pen' && penAnchors.length > 0) {
+            setPenAnchors([]);
+            return;
+          }
+          if (isShapeDrawTool(tool) || tool === 'pen') {
+            onSelectTool('select');
+            return;
+          }
           onOpenContextMenu?.({ clientX: e.clientX, clientY: e.clientY, kind: 'canvas' });
         }}
       >
@@ -1435,19 +2441,21 @@ export function CanvasStage({
             )}
           </g>
 
-          {/* 命中层（仅当前画板，大画板自动视口剔除） */}
+          {/* 命中层（仅当前画板，大画板自动视口剔除；细直线自动扩展点击热区） */}
           {visibleHitNodes.map((node) => {
             if (node.visible === false) return null;
             const b = nodeBounds(node);
+            const padX = node.type === 'line' && b.width * zoom < 10 ? 5 / zoom : 0;
+            const padY = node.type === 'line' && b.height * zoom < 10 ? 5 / zoom : 0;
             return (
               <rect
                 key={`hit-${node.id}`}
                 pointerEvents={tool === 'select' ? 'all' : 'none'}
                 data-node-id={node.id}
-                x={b.x}
-                y={b.y}
-                width={Math.max(b.width, 0.5)}
-                height={Math.max(b.height, 0.5)}
+                x={b.x - padX}
+                y={b.y - padY}
+                width={Math.max(b.width + padX * 2, 0.5)}
+                height={Math.max(b.height + padY * 2, 0.5)}
                 fill="transparent"
                 style={{ cursor: node.locked ? 'not-allowed' : tool === 'select' ? (altDown ? 'copy' : 'move') : 'crosshair' }}
                 onPointerDown={(e) => onNodePointerDown(e, node)}
@@ -1576,6 +2584,7 @@ export function CanvasStage({
                           const origRadii = [...radii] as [number, number, number, number];
                           const isSingleCorner = e.altKey || Boolean(single.cornerRadii);
                           let changed = false;
+                          onInteractingChange?.(true);
                           const move = (ev: PointerEvent) => {
                             const w = toWorld(ev.clientX, ev.clientY);
                             const dx = (w.x - c.cx) * c.ix;
@@ -1583,6 +2592,12 @@ export function CanvasStage({
                             const nextR = round(Math.max(0, Math.min(maxR, Math.min(dx, dy))));
                             changed = true;
                             const indep = ev.altKey || isSingleCorner;
+                            const ar = areaRef.current?.getBoundingClientRect();
+                            setLiveHud({
+                              x: ev.clientX - (ar?.left ?? 0),
+                              y: ev.clientY - (ar?.top ?? 0) + 18,
+                              text: `${indep ? c.title : '圆角'} R ${formatCleanNumber(nextR)} ${unit}`,
+                            });
                             storeRef.current.live((docNow) =>
                               withPageNodes(
                                 docNow,
@@ -1602,6 +2617,8 @@ export function CanvasStage({
                           const up = () => {
                             window.removeEventListener('pointermove', move);
                             window.removeEventListener('pointerup', up);
+                            setLiveHud(null);
+                            onInteractingChange?.(false);
                             if (changed) storeRef.current.pushHistory(snapshot, '调整圆角');
                           };
                           window.addEventListener('pointermove', move);
@@ -1642,6 +2659,7 @@ export function CanvasStage({
                           const startAngle = Math.atan2(w0.y - cy, w0.x - cx) * (180 / Math.PI);
                           const baseRot = single.rotation ?? 0;
                           let changed = false;
+                          onInteractingChange?.(true);
                           const move = (ev: PointerEvent) => {
                             const w = toWorld(ev.clientX, ev.clientY);
                             const curAngle = Math.atan2(w.y - cy, w.x - cx) * (180 / Math.PI);
@@ -1652,6 +2670,12 @@ export function CanvasStage({
                             const rounded = round(nextRot);
                             changed = true;
                             setRotateAngle(rounded);
+                            const ar = areaRef.current?.getBoundingClientRect();
+                            setLiveHud({
+                              x: ev.clientX - (ar?.left ?? 0),
+                              y: ev.clientY - (ar?.top ?? 0) - 34,
+                              text: `旋转 ${formatCleanNumber(rounded)}°`,
+                            });
                             storeRef.current.live((docNow) =>
                               withPageNodes(
                                 docNow,
@@ -1664,6 +2688,8 @@ export function CanvasStage({
                             window.removeEventListener('pointermove', move);
                             window.removeEventListener('pointerup', up);
                             setRotateAngle(null);
+                            setLiveHud(null);
+                            onInteractingChange?.(false);
                             if (changed) storeRef.current.pushHistory(snapshot, '旋转对象');
                           };
                           window.addEventListener('pointermove', move);
@@ -1929,14 +2955,18 @@ export function CanvasStage({
             <line key={`sh-${i}`} x1={page.x - 1000} y1={y} x2={page.x + page.width + 1000} y2={y} strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-pink)' }} />
           ))}
 
-          {/* Alt 悬停实时测距标尺 */}
+          {/* Alt 悬停实时测距标尺（带清晰胶囊底板，任何背景色均清晰可读） */}
           {measureLines.length > 0 && (
             <g data-measure-guides="1" pointerEvents="none">
               {measureLines.map((m, i) => {
                 const mx = (m.x1 + m.x2) / 2;
                 const my = (m.y1 + m.y2) / 2;
                 const tick = 4 / zoom;
-                const label = `${m.distance} ${unit}`;
+                const label = `${formatCleanNumber(m.distance)} ${unit}`;
+                const pillW = (label.length * 6.4 + 10) / zoom;
+                const pillH = 16 / zoom;
+                const lx = m.axis === 'v' ? mx + 6 / zoom + pillW / 2 : mx;
+                const ly = m.axis === 'h' ? my - 11 / zoom : my;
                 return (
                   <g key={i}>
                     <line x1={m.x1} y1={m.y1} x2={m.x2} y2={m.y2} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
@@ -1951,13 +2981,21 @@ export function CanvasStage({
                         <line x1={m.x2 - tick} y1={m.y2} x2={m.x2 + tick} y2={m.y2} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
                       </>
                     )}
-                    <text
-                      x={mx + (m.axis === 'v' ? 6 / zoom : 0)}
-                      y={my - (m.axis === 'h' ? 5 / zoom : 0)}
-                      textAnchor={m.axis === 'h' ? 'middle' : 'start'}
-                      fontSize={10.5 / zoom}
-                      fontWeight={600}
+                    <rect
+                      x={lx - pillW / 2}
+                      y={ly - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={4 / zoom}
                       style={{ fill: 'var(--c-pink)' }}
+                    />
+                    <text
+                      x={lx}
+                      y={ly + 3.6 / zoom}
+                      textAnchor="middle"
+                      fontSize={10 / zoom}
+                      fontWeight={600}
+                      style={{ fill: '#ffffff' }}
                     >
                       {label}
                     </text>
@@ -2000,49 +3038,94 @@ export function CanvasStage({
             </g>
           )}
 
-          {/* 拖拽绘制图形预览 */}
-          {drawDraft && (
-            <g pointerEvents="none">
-              {drawDraft.tool === 'ellipse' ? (
-                <ellipse
-                  cx={drawDraft.rect.x + drawDraft.rect.width / 2}
-                  cy={drawDraft.rect.y + drawDraft.rect.height / 2}
-                  rx={drawDraft.rect.width / 2}
-                  ry={drawDraft.rect.height / 2}
-                  strokeWidth={1.5 / zoom}
-                  strokeDasharray={`${4 / zoom} ${3 / zoom}`}
-                  style={{ fill: 'var(--c-brand-weak)', stroke: 'var(--c-brand)' }}
-                />
-              ) : drawDraft.tool === 'line' ? (
-                <line
-                  x1={drawDraft.rect.x}
-                  y1={drawDraft.rect.y}
-                  x2={drawDraft.rect.x + drawDraft.rect.width}
-                  y2={drawDraft.rect.y + drawDraft.rect.height}
-                  strokeWidth={2 / zoom}
-                  style={{ stroke: 'var(--c-brand)' }}
-                />
-              ) : (
-                <rect
-                  x={drawDraft.rect.x}
-                  y={drawDraft.rect.y}
-                  width={drawDraft.rect.width}
-                  height={drawDraft.rect.height}
-                  strokeWidth={1.5 / zoom}
-                  strokeDasharray={`${4 / zoom} ${3 / zoom}`}
-                  style={{ fill: 'var(--c-brand-weak)', stroke: 'var(--c-brand)' }}
-                />
-              )}
-              <text
-                x={drawDraft.rect.x + drawDraft.rect.width + 6 / zoom}
-                y={drawDraft.rect.y + drawDraft.rect.height + 12 / zoom}
-                fontSize={11 / zoom}
-                fontWeight={600}
-                style={{ fill: 'var(--c-brand-ink)' }}
-              >
-                {drawDraft.rect.width} × {drawDraft.rect.height} {unit}
-              </text>
-            </g>
+          {/* CAD 风格图形绘制实时预览（含精确直线/正多边形轮廓与起点锚标） */}
+          {cadDraft && (() => {
+            const geom = computeCadShapeGeometry({
+              tool: cadDraft.tool,
+              start: cadDraft.start,
+              cursor: cadDraft.cursor,
+              shiftKey: cadDraft.shiftKey,
+              altKey: cadDraft.altKey,
+              lockedFirst: cadDraft.lockedFirst,
+              lockedSecond: cadDraft.lockedSecond,
+            });
+            return (
+              <g data-cad-preview="1" pointerEvents="none">
+                {cadDraft.tool === 'ellipse' ? (
+                  <ellipse
+                    cx={geom.rect.x + geom.rect.width / 2}
+                    cy={geom.rect.y + geom.rect.height / 2}
+                    rx={Math.max(0.5, geom.rect.width / 2)}
+                    ry={Math.max(0.5, geom.rect.height / 2)}
+                    fill="none"
+                    strokeWidth={1.6 / zoom}
+                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                    style={{ stroke: 'var(--c-brand)' }}
+                  />
+                ) : cadDraft.tool === 'polygon' ? (
+                  <polygon
+                    points={regularPolygonPreviewPoints({
+                      ...geom.rect,
+                      width: Math.max(1, geom.rect.width),
+                      height: Math.max(1, geom.rect.height),
+                    })}
+                    fill="none"
+                    strokeWidth={1.6 / zoom}
+                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                    style={{ stroke: 'var(--c-brand)' }}
+                  />
+                ) : cadDraft.tool === 'line' ? (
+                  <>
+                    {/* 水平极轴参考虚线 */}
+                    <line
+                      x1={geom.p1.x}
+                      y1={geom.p1.y}
+                      x2={geom.p1.x + Math.max(24 / zoom, geom.length * 0.45)}
+                      y2={geom.p1.y}
+                      strokeWidth={0.9 / zoom}
+                      strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                      style={{ stroke: 'var(--c-muted)', opacity: 0.65 }}
+                    />
+                    <line
+                      x1={geom.p1.x}
+                      y1={geom.p1.y}
+                      x2={geom.p2.x}
+                      y2={geom.p2.y}
+                      strokeWidth={2 / zoom}
+                      style={{ stroke: 'var(--c-brand)' }}
+                    />
+                  </>
+                ) : (
+                  <rect
+                    x={geom.rect.x}
+                    y={geom.rect.y}
+                    width={Math.max(0.5, geom.rect.width)}
+                    height={Math.max(0.5, geom.rect.height)}
+                    fill="none"
+                    strokeWidth={1.6 / zoom}
+                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                    style={{ stroke: 'var(--c-brand)' }}
+                  />
+                )}
+                {/* 起点与终点 CAD 十字锚点标记 */}
+                <circle cx={cadDraft.start.x} cy={cadDraft.start.y} r={3.5 / zoom} strokeWidth={1.5 / zoom} style={{ fill: 'var(--c-surface)', stroke: 'var(--c-brand)' }} />
+                {cadDraft.tool === 'line' && (
+                  <circle cx={geom.p2.x} cy={geom.p2.y} r={3.5 / zoom} strokeWidth={1.5 / zoom} style={{ fill: 'var(--c-brand)', stroke: 'var(--c-surface)' }} />
+                )}
+              </g>
+            );
+          })()}
+
+          {/* CAD 模态命令叠加层（原位虚影、轴向锁与极轴导轨、测距线、OSNAP 特征点图标） */}
+          {(cadModal || drawOsnap) && (
+            <CadModalOverlay
+              session={cadModal}
+              evaluated={cadModal ? evaluateCadSession(cadModal, cadEvalOpts) : null}
+              osnapPoint={cadModal ? cadModal.snappedPoint : drawOsnap}
+              zoom={zoom}
+              unit={unit}
+              scaleRatio={scaleRatio}
+            />
           )}
 
           {/* 框选 */}
@@ -2052,10 +3135,11 @@ export function CanvasStage({
               y={marquee.y}
               width={marquee.width}
               height={marquee.height}
+              fillOpacity={0.08}
               strokeWidth={1 / zoom}
               strokeDasharray={`${4 / zoom} ${3 / zoom}`}
               pointerEvents="none"
-              style={{ fill: 'var(--c-brand-weak)', stroke: 'var(--c-brand)' }}
+              style={{ fill: 'var(--c-brand)', stroke: 'var(--c-brand)' }}
             />
           )}
         </g>
@@ -2078,10 +3162,80 @@ export function CanvasStage({
         />
       )}
 
+      {/* CAD 动态数值输入浮窗（两步自由绘制或按住拖拽时实时跟随光标） */}
+      {cadDraft && (() => {
+        const geom = computeCadShapeGeometry({
+          tool: cadDraft.tool,
+          start: cadDraft.start,
+          cursor: cadDraft.cursor,
+          shiftKey: cadDraft.shiftKey,
+          altKey: cadDraft.altKey,
+          lockedFirst: cadDraft.lockedFirst,
+          lockedSecond: cadDraft.lockedSecond,
+        });
+        const sx = cursorScreen ? cursorScreen.x : geom.p2.x * zoom + view.x;
+        const sy = cursorScreen ? cursorScreen.y : geom.p2.y * zoom + view.y;
+        return (
+          <CadDrawHud
+            tool={cadDraft.tool}
+            unit={unit}
+            screenX={sx}
+            screenY={sy}
+            areaW={area.w}
+            areaH={area.h}
+            firstValue={cadDraft.tool === 'line' ? geom.length : geom.rect.width}
+            secondValue={cadDraft.tool === 'line' ? geom.angleDeg : geom.rect.height}
+            firstLocked={cadDraft.lockedFirst !== null}
+            secondLocked={cadDraft.lockedSecond !== null}
+            activeField={cadDraft.activeField}
+            typingBuf={cadDraft.typingBuf}
+          />
+        );
+      })()}
+
+      {/* CAD 模态命令动态数值输入浮窗（M 移动 / CO 复制 / RO 旋转 / SC 缩放 / DI 测距） */}
+      {cadModal && (() => {
+        const evaluated = evaluateCadSession(cadModal, cadEvalOpts);
+        const sx = cursorScreen ? cursorScreen.x : evaluated.target.x * zoom + view.x;
+        const sy = cursorScreen ? cursorScreen.y : evaluated.target.y * zoom + view.y;
+        return (
+          <CadCommandHud
+            session={cadModal}
+            evaluated={evaluated}
+            unit={unit}
+            scaleRatio={scaleRatio}
+            ortho={prefs.ortho}
+            polar={prefs.polar}
+            screenX={sx}
+            screenY={sy}
+            areaW={area.w}
+            areaH={area.h}
+            originWorld={{ x: rulerOriginX, y: rulerOriginY }}
+          />
+        );
+      })()}
+
+      {/* 移动 / 缩放 / 旋转 / 圆角拖拽实时 HUD 胶囊 */}
+      {liveHud && (
+        <div className="canvas-hud-pill" data-live-hud="1" style={{ left: liveHud.x, top: liveHud.y }}>
+          {liveHud.text}
+        </div>
+      )}
+
       {/* 参考线 / 原点拖拽坐标气泡 */}
       {guideTip && (
         <div className="guide-tooltip" style={{ left: guideTip.x, top: guideTip.y }}>
           {guideTip.text}
+        </div>
+      )}
+
+      {/* 本地文件拖拽落位提示蒙层 */}
+      {fileDragActive && (
+        <div className="canvas-drop-overlay" data-file-drop-overlay="1" aria-live="polite">
+          <div className="canvas-drop-box">
+            <strong>松手导入文件到画布</strong>
+            <span>支持 PNG / JPG / WEBP / SVG 矢量 / DXF / DWG 图纸 / .artverse.json 源文件</span>
+          </div>
         </div>
       )}
 
@@ -2102,6 +3256,12 @@ export function CanvasStage({
           onBlur={commitText}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && editing.text === editingNode.text) {
+              e.preventDefault();
+              setEditing(null);
+              storeRef.current.undo();
+              return;
+            }
             if (e.key === 'Escape') {
               e.preventDefault();
               setEditing(null);
@@ -2126,13 +3286,20 @@ export function CanvasStage({
         />
       )}
 
-      {tool !== 'select' && tool !== 'pen' && (
-        <div className="canvas-hint">拖拽拉出尺寸或单击放置 · Shift 正比 · Alt 中心绘制 · <kbd>Esc</kbd> 退出</div>
+      {isShapeDrawTool(tool) && (
+        <div className="canvas-hint">
+          {cadDraft && !cadDraft.isDragMode
+            ? <>自由移动定第二点，或直接键入数值 · <kbd>Tab</kbd> 切字段 · <kbd>Enter</kbd> 确认 · <kbd>Shift</kbd> 正比/极轴 · <kbd>Alt</kbd> 中心 · <kbd>Esc</kbd>/右键 取消</>
+            : <>单击定起点自由拖动（支持直接输数值），或按住直接拖拽 · 右键/<kbd>Esc</kbd> 退出</>}
+        </div>
+      )}
+      {tool !== 'select' && tool !== 'pen' && !isShapeDrawTool(tool) && (
+        <div className="canvas-hint">按住自由绘制 · <kbd>Esc</kbd> 退出</div>
       )}
       {tool === 'pen' && (
         <div className="canvas-hint">点按尖角 · 按住拖拽拉出贝塞尔曲线 · Backspace 退回 · <kbd>Enter</kbd> 完成 · <kbd>C</kbd> 闭合</div>
       )}
-      {spaceDown && <div className="canvas-hint">拖动画布 · 滚轮平移 · <kbd>Ctrl</kbd>+滚轮缩放</div>}
+      {spaceDown && <div className="canvas-hint">拖动画布 · 滚轮{prefs.wheelMode === 'zoom' ? '缩放' : '平移'} · 中键双击适应画板</div>}
 
       {zoomDock &&
         createPortal(

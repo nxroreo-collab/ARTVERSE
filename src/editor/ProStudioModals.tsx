@@ -14,7 +14,7 @@ import { applyAiInstructionToDoc, autoFixDesignLint, runDesignLint } from '../ai
 import { applyMagicResize, MAGIC_RESIZE_PRESETS } from '../ai/magic-resize.ts';
 import { createGridArray, createLinearArray, createRadialArray } from './array-ops.ts';
 import { offsetNodeToPath } from './vector-engine.ts';
-import { Icon, Modal, Seg } from '../components/ui.tsx';
+import { CustomSelect, Icon, Modal, Seg } from '../components/ui.tsx';
 import type { EditorStore } from './store.ts';
 import type { DrawRulerMode, DrawSettings, EditorPrefs, Tool } from './types.ts';
 import { withPageNodes } from './ops.ts';
@@ -104,37 +104,35 @@ export function DrawToolbarStrip({
       </label>
 
       {(tool === 'brush' || prefs.workspaceMode === 'draw') && (
-        <select
-          className="select"
-          aria-label="笔刷预设"
+        <CustomSelect
+          size="sm"
+          ariaLabel="笔刷预设"
+          style={{ width: 102 }}
+          menuMinWidth={120}
           value={draw.brushPreset}
-          onChange={(e) => patchDraw({ brushPreset: e.target.value as DrawSettings['brushPreset'] })}
-          style={{ width: 96, height: 28, fontSize: 12 }}
-        >
-          <option value="round">圆头压感</option>
-          <option value="calligraphy">45° 书法</option>
-          <option value="marker">宽头马克</option>
-          <option value="dry">干笔飞白</option>
-        </select>
+          options={[
+            { value: 'round', label: '圆头压感' },
+            { value: 'calligraphy', label: '45° 书法' },
+            { value: 'marker', label: '宽头马克' },
+            { value: 'dry', label: '干笔飞白' },
+          ]}
+          onChange={(v) => patchDraw({ brushPreset: v })}
+        />
       )}
 
       <span className="fctx-sep" />
 
       <label className="draw-strip-field">
         <span>辅助尺</span>
-        <select
-          className="select"
-          aria-label="辅助绘图尺"
+        <CustomSelect
+          size="sm"
+          ariaLabel="辅助绘图尺"
+          style={{ width: 102 }}
+          menuMinWidth={124}
           value={draw.rulerMode}
-          onChange={(e) => patchDraw({ rulerMode: e.target.value as DrawRulerMode })}
-          style={{ width: 96, height: 28, fontSize: 12 }}
-        >
-          {RULER_LABELS.map((r) => (
-            <option key={r.value} value={r.value}>
-              {r.label}
-            </option>
-          ))}
-        </select>
+          options={RULER_LABELS}
+          onChange={(v) => patchDraw({ rulerMode: v })}
+        />
       </label>
 
       {draw.rulerMode === 'radial' && (

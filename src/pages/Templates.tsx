@@ -7,7 +7,7 @@ import { deleteTemplate, listTemplateCategories, listTemplates, useTemplate } fr
 import { TemplateTile } from '../components/cards.tsx';
 import { DocumentPreview } from '../components/SvgRenderer.tsx';
 import { EditTemplateDialog, SaveAsTemplateDialog } from '../components/TemplateDialogs.tsx';
-import { EmptyState, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useToast } from '../components/ui.tsx';
+import { EmptyState, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useDialog, useToast } from '../components/ui.tsx';
 
 type Scope = 'all' | 'custom' | 'builtin';
 
@@ -25,6 +25,7 @@ function blankTemplateDocument(): DesignDocument {
 export function Templates() {
   const navigate = useNavigate();
   const toast = useToast();
+  const dialog = useDialog();
   const [params] = useSearchParams();
   const projectId = params.get('projectId');
 
@@ -78,7 +79,7 @@ export function Templates() {
   }
 
   async function handleDelete(tpl: TemplateDetail) {
-    if (!window.confirm(`删除模板「${tpl.name}」？删除后不可恢复，已用它创建的设计稿不受影响。`)) return;
+    if (!(await dialog.confirm({ title: '删除模板', message: `删除模板「${tpl.name}」？删除后不可恢复，已用它创建的设计稿不受影响。`, confirmText: '确认删除', danger: true }))) return;
     setDeletingId(tpl.id);
     try {
       await deleteTemplate(tpl.id);

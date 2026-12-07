@@ -25,6 +25,7 @@ import {
   walkNodes,
 } from '../shared/design-schema.ts';
 import { flipPathD, scalePathD } from './path.ts';
+import { syncAssociativeDimensionsInDoc } from './annotations.ts';
 
 export type AlignKind = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
 export type OrderKind = 'front' | 'back' | 'up' | 'down';
@@ -125,6 +126,177 @@ export function moveNodes(nodes: SceneNode[], ids: readonly string[], dx: number
   if (dx === 0 && dy === 0) return nodes;
   const set = new Set(normalizeSelection(nodes, ids));
   return patchTree(nodes, set, (n) => translateNode(n, dx, dy));
+}
+
+const r2Op = (v: number) => {
+  const n = Math.round(v * 100) / 100;
+  return Object.is(n, -0) || Math.abs(n) < 1e-9 ? 0 : n;
+};
+
+function normRot(deg: number): number {
+  let d = ((deg % 360) + 360) % 360;
+  if (d > 180) d -= 360;
+  return r2Op(d);
+}
+
+/** 将单个节点绕任意世界坐标基点旋转 deltaDeg 度（含嵌套编组/布尔） */
+export function rotateNodeAround(node: SceneNode, pivot: { x: number; y: number }, deltaDeg: number): SceneNode {
+  if (Math.abs(deltaDeg) < 1e-6) return node;
+  if (hasChildren(node)) {
+    const children = node.children.map((c) => rotateNodeAround(c, pivot, deltaDeg));
+    const b = unionBounds(children);
+    return {
+      ...node,
+      x: b ? r2Op(b.x) : node.x,
+      y: b ? r2Op(b.y) : node.y,
+      width: b ? Math.max(0.5, r2Op(b.width)) : node.width,
+      height: b ? Math.max(0.5, r2Op(b.height)) : node.height,
+      children,
+    } as SceneNode;
+  }
+  const cx = node.x + node.width / 2;
+  const cy = node.y + node.height / 2;
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = cx - pivot.x;
+  const dy = cy - pivot.y;
+  const nextCx = pivot.x + dx * cos - dy * sin;
+  const nextCy = pivot.y + dx * sin + dy * cos;
+  return {
+    ...node,
+    x: r2Op(nextCx - node.width / 2),
+    y: r2Op(nextCy - node.height / 2),
+    rotation: normRot((node.rotation ?? 0) + deltaDeg),
+  } as SceneNode;
+}
+
+/** 将选中节点集合绕任意世界坐标基点旋转 deltaDeg 度 */
+export function rotateNodesAround(
+  nodes: SceneNode[],
+  ids: readonly string[],
+  pivot: { x: number; y: number },
+  deltaDeg: number,
+): SceneNode[] {
+  if (Math.abs(deltaDeg) < 1e-6) return nodes;
+  const set = new Set(normalizeSelection(nodes, ids));
+  return patchTree(nodes, set, (n) => (n.locked ? n : rotateNodeAround(n, pivot, deltaDeg)));
+}
+
+/** 将单个节点绕任意世界坐标基点等比缩放 factor 倍（精准缩放 path / brushPath / 圆角 / 编组） */
+export function scaleNodeAround(node: SceneNode, pivot: { x: number; y: number }, factor: number): SceneNode {
+  if (!Number.isFinite(factor) || factor <= 0 || Math.abs(factor - 1) < 1e-6) return node;
+  if (hasChildren(node)) {
+    const children = node.children.map((c) => scaleNodeAround(c, pivot, factor));
+    const b = unionBounds(children);
+    return {
+      ...node,
+      x: b ? r2Op(b.x) : r2Op(pivot.x + (node.x - pivot.x) * factor),
+      y: b ? r2Op(b.y) : r2Op(pivot.y + (node.y - pivot.y) * factor),
+      width: b ? Math.max(0.5, r2Op(b.width)) : Math.max(0.5, r2Op(node.width * factor)),
+      height: b ? Math.max(0.5, r2Op(b.height)) : Math.max(0.5, r2Op(node.height * factor)),
+      children,
+    } as SceneNode;
+  }
+
+  const cx = node.x + node.width / 2;
+  const cy = node.y + node.height / 2;
+  const nextW = Math.max(0.5, r2Op(node.width * factor));
+  const nextH = Math.max(0.5, r2Op(node.height * factor));
+  const nextCx = pivot.x + (cx - pivot.x) * factor;
+  const nextCy = pivot.y + (cy - pivot.y) * factor;
+  const nextX = r2Op(nextCx - nextW / 2);
+  const nextY = r2Op(nextCy - nextH / 2);
+
+  if (node.type === 'path') {
+    const sx = node.width > 0 ? nextW / node.width : factor;
+    const sy = node.height > 0 ? nextH / node.height : factor;
+    return { ...node, x: nextX, y: nextY, width: nextW, height: nextH, d: scalePathD(node.d, sx, sy) };
+  }
+  if (node.type === 'brushPath') {
+    const sx = node.width > 0 ? nextW / node.width : factor;
+    const sy = node.height > 0 ? nextH / node.height : factor;
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      width: nextW,
+      height: nextH,
+      d: scalePathD(node.d, sx, sy),
+      outlineD: scalePathD(node.outlineD, sx, sy),
+      baseWidth: Math.max(0.5, r2Op(node.baseWidth * factor)),
+    };
+  }
+  if (node.type === 'rect') {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      width: nextW,
+      height: nextH,
+      ...(node.cornerRadius ? { cornerRadius: r2Op(node.cornerRadius * factor) } : {}),
+      ...(node.cornerRadii
+        ? {
+            cornerRadii: node.cornerRadii.map((rv) => r2Op(rv * factor)) as [number, number, number, number],
+          }
+        : {}),
+    };
+  }
+  if (node.type === 'text') {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      width: nextW,
+      height: nextH,
+      fontSize: Math.max(1, r2Op(node.fontSize * factor)),
+    };
+  }
+  if (node.type === 'table') {
+    return {
+      ...node,
+      x: nextX,
+      y: nextY,
+      width: nextW,
+      height: nextH,
+      colWidths: node.colWidths.map((w) => Math.max(4, r2Op(w * factor))),
+      rowHeights: node.rowHeights.map((h) => Math.max(4, r2Op(h * factor))),
+    };
+  }
+  return { ...node, x: nextX, y: nextY, width: nextW, height: nextH } as SceneNode;
+}
+
+/** 将选中节点集合绕任意世界坐标基点等比缩放 */
+export function scaleNodesAround(
+  nodes: SceneNode[],
+  ids: readonly string[],
+  pivot: { x: number; y: number },
+  factor: number,
+): SceneNode[] {
+  if (!Number.isFinite(factor) || factor <= 0 || Math.abs(factor - 1) < 1e-6) return nodes;
+  const set = new Set(normalizeSelection(nodes, ids));
+  return patchTree(nodes, set, (n) => (n.locked ? n : scaleNodeAround(n, pivot, factor)));
+}
+
+/** 克隆选中节点并对其应用自定义几何变换（用于 CAD 复制移动/旋转/缩放） */
+export function cloneNodesWithTransform(
+  nodes: SceneNode[],
+  ids: readonly string[],
+  transform: (node: SceneNode) => SceneNode,
+): { nodes: SceneNode[]; newIds: string[] } {
+  const picked = normalizeSelection(nodes, ids);
+  const clones: SceneNode[] = [];
+  for (const id of picked) {
+    const src = findNode(nodes, id);
+    if (!src || src.locked) continue;
+    const cloned = cloneNodeWithNewIds(src, () => newId(src.type === 'group' || src.type === 'bool' ? 'g' : 'n'));
+    clones.push(transform(cloned));
+  }
+  if (clones.length === 0) return { nodes, newIds: [] };
+  return {
+    nodes: [...nodes, ...clones],
+    newIds: clones.map((c) => c.id),
+  };
 }
 
 export function resizeNodeTo(nodes: SceneNode[], id: string, rect: Rect): SceneNode[] {
@@ -715,9 +887,10 @@ function reflowTree(nodes: SceneNode[]): SceneNode[] {
   });
 }
 
-/** 对整个文档执行一次自动布局（提交后调用，保证开着的布局始终成立） */
+/** 对整个文档执行一次自动布局与动态关联尺寸标注同步（实时预览与提交后自动保持一致） */
 export function reflowAutoLayouts(doc: DesignDocument): DesignDocument {
-  return { ...doc, pages: doc.pages.map((p) => ({ ...p, nodes: reflowTree(p.nodes) })) };
+  const layouted = { ...doc, pages: doc.pages.map((p) => ({ ...p, nodes: reflowTree(p.nodes) })) };
+  return syncAssociativeDimensionsInDoc(layouted);
 }
 
 export function setGroupLayout(nodes: SceneNode[], id: string, layout: GroupNode['layout']): SceneNode[] {

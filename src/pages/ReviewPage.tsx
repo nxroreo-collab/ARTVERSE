@@ -11,9 +11,10 @@ import { useNavigate, useParams } from 'react-router-dom';
 import type { Design, DesignVersion } from '../shared/api-types.ts';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
-import { getDesign, listDesignVersions } from '../api.ts';
+import { getDesign, getSystemNetwork, listDesignVersions } from '../api.ts';
+import { copyText } from '../lib/clipboard.ts';
 import { DocumentPreview } from '../components/SvgRenderer.tsx';
-import { EmptyState, Field, Icon, Loading, Modal, Seg, formatDate, useAsync, useToast } from '../components/ui.tsx';
+import { CustomSelect, EmptyState, Field, Icon, Loading, Modal, Seg, formatDate, useAsync, useDialog, useToast } from '../components/ui.tsx';
 import type {
   ActivityLogEntry,
   CollabComment,
@@ -113,6 +114,7 @@ export function ReviewPage() {
   const { designId } = useParams<{ designId: string }>();
   const navigate = useNavigate();
   const toast = useToast();
+  const dialog = useDialog();
 
   const [tab, setTab] = useState<'comments' | 'reviews' | 'history'>('comments');
   const [commentFilter, setCommentFilter] = useState<CommentFilter>('all');
@@ -199,7 +201,7 @@ export function ReviewPage() {
   }
 
   async function removeComment(c: CollabComment) {
-    if (!window.confirm('删除这条批注？删除后不可恢复。')) return;
+    if (!(await dialog.confirm({ title: '删除批注', message: '删除这条批注？删除后不可恢复。', confirmText: '确认删除', danger: true }))) return;
     try {
       await deleteComment(c.id);
       toast('批注已删除', 'ok');
@@ -212,7 +214,7 @@ export function ReviewPage() {
 
   async function handleRestore(version: DesignVersion) {
     if (!designId) return;
-    if (!window.confirm(`恢复到 v${version.versionNo}？当前内容不会丢，会作为新版本保留。`)) return;
+    if (!(await dialog.confirm({ title: '恢复历史版本', message: `恢复到 v${version.versionNo}？当前内容不会丢，会作为新版本保留。`, confirmText: '确认恢复' }))) return;
     try {
       const created = await restoreVersion(designId, version.id);
       toast(`已恢复到 v${version.versionNo}，新版本 v${created.versionNo}`, 'ok');
@@ -712,14 +714,19 @@ function ReviewDialog({
     >
       <div className="form-grid">
         <Field label="送审版本">
-          <select className="select" value={versionId} onChange={(e) => setVersionId(e.target.value)}>
-            {versions.length === 0 && <option value="">当前版本</option>}
-            {versions.map((v) => (
-              <option key={v.id} value={v.id}>
-                v{v.versionNo} · {v.message || '保存'} · {formatDate(v.createdAt)}
-              </option>
-            ))}
-          </select>
+          <CustomSelect
+            ariaLabel="送审版本"
+            value={versionId}
+            options={
+              versions.length === 0
+                ? [{ value: '', label: '当前版本' }]
+                : versions.map((v) => ({
+                    value: v.id,
+                    label: `v${v.versionNo} · ${v.message || '保存'} · ${formatDate(v.createdAt)}`,
+                  }))
+            }
+            onChange={(v) => setVersionId(v)}
+          />
         </Field>
         <Field label="送审人">
           <input className="input" value={requester} maxLength={60} onChange={(e) => setRequester(e.target.value)} />
@@ -832,6 +839,7 @@ function shareStatus(link: ShareLinkInfo): { text: string; color: string } {
 
 function ShareDialog({ designId, onClose }: { designId: string; onClose: () => void }) {
   const toast = useToast();
+  const dialog = useDialog();
   const [links, setLinks] = useState<ShareLinkInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [created, setCreated] = useState<CreatedShareLink | null>(null);
@@ -839,6 +847,21 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
   const [hours, setHours] = useState<ExpiryHours>('168');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shareOrigin, setShareOrigin] = useState(() => window.location.origin);
+
+  useEffect(() => {
+    let alive = true;
+    getSystemNetwork()
+      .then((info) => {
+        if (alive && info.shareBaseUrl) setShareOrigin(info.shareBaseUrl);
+      })
+      .catch(() => {
+        /* 保持 window.location.origin 兜底 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -877,17 +900,17 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
   }
 
   async function copyLink(url: string) {
-    const absolute = url.startsWith('http') ? url : `${window.location.origin}${url}`;
-    try {
-      await navigator.clipboard.writeText(absolute);
+    const absolute = url.startsWith('http') ? url : `${shareOrigin}${url}`;
+    const copied = await copyText(absolute);
+    if (copied) {
       toast('链接已复制', 'ok');
-    } catch {
+    } else {
       toast('复制失败，请手动选中输入框内容复制', 'error');
     }
   }
 
   async function revoke(id: string) {
-    if (!window.confirm('撤销这条分享链接？撤销后对方打开会提示失效。')) return;
+    if (!(await dialog.confirm({ title: '撤销分享链接', message: '撤销这条分享链接？撤销后对方打开会提示失效。', confirmText: '确认撤销', danger: true }))) return;
     try {
       await revokeShareLink(id);
       setLinks((prev) => prev.map((l) => (l.id === id ? { ...l, revokedAt: new Date().toISOString() } : l)));
@@ -922,12 +945,17 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
             </label>
           </Field>
           <Field label="有效期" hint="到期后链接自动失效">
-            <select className="select" value={hours} onChange={(e) => setHours(e.target.value as ExpiryHours)}>
-              <option value="24">1 天</option>
-              <option value="168">7 天</option>
-              <option value="720">30 天</option>
-              <option value="0">长期有效</option>
-            </select>
+            <CustomSelect
+              ariaLabel="有效期"
+              value={hours}
+              options={[
+                { value: '24', label: '1 天' },
+                { value: '168', label: '7 天' },
+                { value: '720', label: '30 天' },
+                { value: '0', label: '长期有效' },
+              ]}
+              onChange={(v) => setHours(v as ExpiryHours)}
+            />
           </Field>
         </div>
 
@@ -935,7 +963,7 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
           <div className="card" style={{ padding: 12, background: 'var(--brand-weak)', borderColor: '#cddbfe' }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>链接已生成（明文只显示这一次）</div>
             <div className="inline">
-              <input className="input" readOnly value={`${window.location.origin}${created.url}`} onFocus={(e) => e.currentTarget.select()} />
+              <input className="input" readOnly value={`${shareOrigin}${created.url}`} onFocus={(e) => e.currentTarget.select()} />
               <button className="btn btn-primary" onClick={() => void copyLink(created.url)}>
                 <Icon name="copy" size={13} /> 复制
               </button>

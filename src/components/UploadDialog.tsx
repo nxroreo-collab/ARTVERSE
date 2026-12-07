@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
 import { computeAssetSignature, uploadAsset } from '../api.ts';
-import { Field, Icon, Modal } from './ui.tsx';
+import { CustomSelect, Field, Icon, Modal } from './ui.tsx';
 
 export function UploadDialog({
   defaultCategory,
@@ -160,25 +160,23 @@ export function UploadDialog({
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：门店实拍背景" />
           </Field>
           <Field label="分类">
-            <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-              {ASSET_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="分类"
+              value={category}
+              options={ASSET_CATEGORIES.map((c) => ({ value: c, label: c }))}
+              onChange={(v) => setCategory(v)}
+            />
           </Field>
         </div>
 
         <div className="form-grid cols-2">
           <Field label="授权" hint="按素材来源选择，方便后续核对使用范围">
-            <select className="select" value={license} onChange={(e) => setLicense(e.target.value)}>
-              {ASSET_LICENSES.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="授权"
+              value={license}
+              options={ASSET_LICENSES.map((l) => ({ value: l, label: l }))}
+              onChange={(v) => setLicense(v)}
+            />
           </Field>
           <Field label="标签" hint="多个标签用逗号或空格分隔，便于检索">
             <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="例如：红色 节日 背景" />

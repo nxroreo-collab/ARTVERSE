@@ -86,7 +86,10 @@ test('新建矩形 → 编组 → 撤销', step(page, '编组与撤销', async (
   const before = await page.count('[data-node-id]');
   await page.shortcut('r');
   const artboard = await page.centerOf('[data-artboard]');
-  await page.click(artboard.x + 120, artboard.y + 120);
+  // CAD 两步自由绘制：第一下定起点，移动后第二下确认落图
+  await page.click(artboard.x + 60, artboard.y + 60);
+  await page.waitFor(`!!document.querySelector('[data-cad-hud]')`, { label: 'CAD 动态数值浮窗弹出' });
+  await page.click(artboard.x + 160, artboard.y + 140);
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length === ${before + 1}`, { label: '矩形创建' });
 
   const points = await nodePoints(2);

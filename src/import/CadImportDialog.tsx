@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { convertDwgToDxf, getCadCapabilities, type CadCapabilitiesDto } from '../api.ts';
-import { Icon, Modal } from '../components/ui.tsx';
+import { CustomSelect, Icon, Modal } from '../components/ui.tsx';
 import type { Page, SceneNode, Unit } from '../shared/design-schema.ts';
 import { decodeDxfBytes } from './dxf-aci.ts';
 import { importDxfToNodes, inspectDxf, renderDxfPreviewSvg, type DxfSummary } from './dxf-importer.ts';
@@ -19,15 +19,18 @@ export interface CadImportCommitPayload {
 export function CadImportDialog({
   page,
   docUnit,
+  initialFile,
   onCommit,
   onClose,
 }: {
   page: Page;
   docUnit: Unit;
+  initialFile?: File | null;
   onCommit: (payload: CadImportCommitPayload) => void;
   onClose: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const initialLoadedRef = useRef<File | null>(null);
   const [caps, setCaps] = useState<CadCapabilitiesDto | null>(null);
   const [fileName, setFileName] = useState('');
   const [dxfText, setDxfText] = useState('');
@@ -47,6 +50,13 @@ export function CadImportDialog({
   useEffect(() => {
     getCadCapabilities().then(setCaps).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (initialFile && initialLoadedRef.current !== initialFile) {
+      initialLoadedRef.current = initialFile;
+      void loadFile(initialFile);
+    }
+  }, [initialFile]);
 
   async function loadFile(file: File) {
     setError('');
@@ -312,26 +322,32 @@ export function CadImportDialog({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <label style={{ fontSize: 12 }}>
                   源图纸单位
-                  <select
-                    className="select"
+                  <CustomSelect
+                    ariaLabel="源图纸单位"
                     value={sourceUnit}
-                    onChange={(e) => setSourceUnit(e.target.value as typeof sourceUnit)}
-                  >
-                    <option value="auto">自动（{summary.detectedUnit === 'unknown' ? '默认 mm' : summary.detectedUnit}）</option>
-                    <option value="mm">毫米 (mm)</option>
-                    <option value="cm">厘米 (cm)</option>
-                    <option value="m">米 (m)</option>
-                    <option value="inch">英寸 (inch)</option>
-                  </select>
+                    options={[
+                      { value: 'auto', label: `自动（${summary.detectedUnit === 'unknown' ? '默认 mm' : summary.detectedUnit}）` },
+                      { value: 'mm', label: '毫米 (mm)' },
+                      { value: 'cm', label: '厘米 (cm)' },
+                      { value: 'm', label: '米 (m)' },
+                      { value: 'inch', label: '英寸 (inch)' },
+                    ]}
+                    onChange={(v) => setSourceUnit(v as typeof sourceUnit)}
+                  />
                 </label>
 
                 <label style={{ fontSize: 12 }}>
                   落位与比例
-                  <select className="select" value={fitMode} onChange={(e) => setFitMode(e.target.value as typeof fitMode)}>
-                    <option value="fit">自适应居中画板</option>
-                    <option value="real-1to1">1:1 真实物理尺寸</option>
-                    <option value="scale">工程比例尺 (1:N)</option>
-                  </select>
+                  <CustomSelect
+                    ariaLabel="落位与比例"
+                    value={fitMode}
+                    options={[
+                      { value: 'fit', label: '自适应居中画板' },
+                      { value: 'real-1to1', label: '1:1 真实物理尺寸' },
+                      { value: 'scale', label: '工程比例尺 (1:N)' },
+                    ]}
+                    onChange={(v) => setFitMode(v as typeof fitMode)}
+                  />
                 </label>
 
                 {fitMode === 'scale' && (

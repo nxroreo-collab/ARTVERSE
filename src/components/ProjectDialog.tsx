@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Project, ProjectStatus } from '../shared/api-types.ts';
 import { PROJECT_STATUSES, PROJECT_STATUS_LABELS } from '../shared/api-types.ts';
 import { createProject, updateProject } from '../api.ts';
-import { Field, Modal } from './ui.tsx';
+import { CustomSelect, Field, Modal } from './ui.tsx';
 
 const COLORS = ['#3b82f6', '#7c3aed', '#db2777', '#ea580c', '#0d9488', '#475467'];
 
@@ -67,13 +67,15 @@ export function ProjectDialog({
             <input className="input" value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="例如：茶小满" />
           </Field>
           <Field label="状态">
-            <select className="select" value={status} onChange={(e) => setStatus(e.target.value as ProjectStatus)}>
-              {PROJECT_STATUSES.filter((s) => s !== 'archived').map((s) => (
-                <option key={s} value={s}>
-                  {PROJECT_STATUS_LABELS[s]}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              ariaLabel="状态"
+              value={status}
+              options={PROJECT_STATUSES.filter((s) => s !== 'archived').map((s) => ({
+                value: s,
+                label: PROJECT_STATUS_LABELS[s],
+              }))}
+              onChange={(v) => setStatus(v)}
+            />
           </Field>
         </div>
         <Field label="项目说明">

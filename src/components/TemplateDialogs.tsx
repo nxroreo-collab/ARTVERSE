@@ -11,7 +11,7 @@ import { TEMPLATE_CATEGORIES } from '../shared/api-types.ts';
 import type { SaveTemplateInput, TemplateDetail } from '../shared/api-types.ts';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import { createTemplate, updateTemplate } from '../api.ts';
-import { Field, Icon, Modal } from './ui.tsx';
+import { CustomSelect, Field, Icon, Modal } from './ui.tsx';
 
 const PRESET_CATEGORIES: readonly string[] = TEMPLATE_CATEGORIES;
 const CUSTOM_CATEGORY = '__custom__';
@@ -34,11 +34,14 @@ function CategoryField({ value, onChange }: { value: string; onChange: (v: strin
 
   return (
     <>
-      <select
-        className="select"
+      <CustomSelect
+        ariaLabel="模板分类"
         value={customMode ? CUSTOM_CATEGORY : value}
-        onChange={(e) => {
-          const next = e.target.value;
+        options={[
+          ...options.map((c) => ({ value: c, label: c })),
+          { value: CUSTOM_CATEGORY, label: '自定义分类…' },
+        ]}
+        onChange={(next) => {
           if (next === CUSTOM_CATEGORY) {
             setCustomMode(true);
             if (PRESET_CATEGORIES.includes(value)) onChange('');
@@ -47,14 +50,7 @@ function CategoryField({ value, onChange }: { value: string; onChange: (v: strin
             onChange(next);
           }
         }}
-      >
-        {options.map((c) => (
-          <option key={c} value={c}>
-            {c}
-          </option>
-        ))}
-        <option value={CUSTOM_CATEGORY}>自定义分类…</option>
-      </select>
+      />
       {customMode && (
         <input
           className="input"

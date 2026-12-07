@@ -1,7 +1,7 @@
 /** 品牌中心页面：管理多套品牌规范（标准色板、字体白名单、安全边距），供编辑器一键换肤与 AI 设计强绑定 */
 import { useEffect, useState } from 'react';
 import { createBrand, deleteBrand, listBrands, updateBrand, type BrandColorItem, type BrandKitDto } from '../api.ts';
-import { EmptyState, Icon, Loading, useToast } from '../components/ui.tsx';
+import { EmptyState, Icon, Loading, useDialog, useToast } from '../components/ui.tsx';
 
 const DEFAULT_COLORS: BrandColorItem[] = [
   { name: '品牌主色', hex: '#7c3aed', role: 'primary' },
@@ -13,6 +13,7 @@ const DEFAULT_COLORS: BrandColorItem[] = [
 
 export function BrandCenter() {
   const toast = useToast();
+  const dialog = useDialog();
   const [brands, setBrands] = useState<BrandKitDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -73,7 +74,7 @@ export function BrandCenter() {
   }
 
   async function handleDelete(id: string) {
-    if (!window.confirm('确认删除这套品牌规范吗？')) return;
+    if (!(await dialog.confirm({ title: '删除品牌规范', message: '确认删除这套品牌规范吗？删除后无法恢复。', confirmText: '确认删除', danger: true }))) return;
     try {
       await deleteBrand(id);
       await load();

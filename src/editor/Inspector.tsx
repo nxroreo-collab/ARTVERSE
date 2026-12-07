@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Asset } from '../shared/api-types.ts';
 import type { BoolOp, Effect, Paint, SceneNode, Stroke, TextNode, Unit } from '../shared/design-schema.ts';
-import { findNode, nodeBounds, unionBounds } from '../shared/design-schema.ts';
+import { CANVAS_PRESETS, findNode, nodeBounds, unionBounds } from '../shared/design-schema.ts';
 import type { BlendMode } from '../shared/design-schema.ts';
-import { Icon, Modal } from '../components/ui.tsx';
+import { Icon, Modal, useDialog, useToast } from '../components/ui.tsx';
 import type { LeftTab } from './LeftPanel.tsx';
 import {
   addGuidesBatchCommand,
@@ -33,7 +33,7 @@ import {
   toggleGuideLockCommand,
   ungroupCommand,
 } from './commands.ts';
-import { generateGuidePresets, resizeRectByAnchor } from './geometry-aids.ts';
+import { anchorFactors, generateGuidePresets, rectAnchorPoint, resizeRectByAnchor } from './geometry-aids.ts';
 import { AnchorMatrix } from './WorkspaceTools.tsx';
 import type { AlignKind } from './ops.ts';
 import { patchTree, registerImageAsset, withPageNodes } from './ops.ts';
@@ -53,6 +53,9 @@ const TYPE_LABEL: Record<string, string> = {
   image: '图片',
   polygon: '多边形',
   path: '路径',
+  brushPath: '压感笔触',
+  raster: '像素层',
+  table: '数据表格',
   bool: '布尔',
   group: '编组',
 };
@@ -98,13 +101,33 @@ interface Props {
   prefs: EditorPrefs;
   setPrefs: (p: EditorPrefs) => void;
   onSwitchLeftTab?: (tab: LeftTab) => void;
+  onReplaceImageFile?: (nodeId: string) => void;
+  externalAction?: { kind: 'batchText' | 'replaceText'; seq: number } | null;
 }
 
-export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, prefs, setPrefs, onSwitchLeftTab }: Props) {
+export function Inspector({
+  store,
+  pageIndex,
+  selectedIds,
+  onSelect,
+  assets,
+  prefs,
+  setPrefs,
+  onSwitchLeftTab,
+  onReplaceImageFile,
+  externalAction,
+}: Props) {
+  const toast = useToast();
   const [replaceFrom, setReplaceFrom] = useState('');
   const [replaceTo, setReplaceTo] = useState('#3b82f6');
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+
+  useEffect(() => {
+    if (!externalAction) return;
+    if (externalAction.kind === 'batchText') setBatchOpen(true);
+    else if (externalAction.kind === 'replaceText') setReplaceOpen(true);
+  }, [externalAction]);
   const [styleName, setStyleName] = useState('');
   const [repeatCount, setRepeatCount] = useState(3);
   const [repeatDx, setRepeatDx] = useState(20);
@@ -159,7 +182,54 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
             {/* 无选中：画板 + 辅助 + 批量文案 + Token */}
             {selected.length === 0 && (
               <>
-                <Group title="画板">
+                <Group
+                  title="画板"
+                  right={
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      title="对调当前画板的宽度与高度（横竖版互换）"
+                      onClick={() =>
+                        store.commit(
+                          (d) => ({
+                            ...d,
+                            pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, width: p.height, height: p.width } : p)),
+                          }),
+                          '画板横竖互换',
+                        )
+                      }
+                    >
+                      横竖互换
+                    </button>
+                  }
+                >
+                  <div style={{ marginBottom: 6 }}>
+                    <SelectField
+                      label="快速套用尺寸预设"
+                      value=""
+                      options={[
+                        { value: '', label: '选择常用广告 / 印刷 / 社媒尺寸…' },
+                        ...CANVAS_PRESETS.filter((p) => !p.freeform).map((p) => ({
+                          value: p.key,
+                          label: `${p.label}${p.note ? ` · ${p.note}` : ''}`,
+                        })),
+                      ]}
+                      onCommit={(key) => {
+                        const preset = CANVAS_PRESETS.find((p) => p.key === key);
+                        if (!preset) return;
+                        store.commit(
+                          (d) => ({
+                            ...d,
+                            canvas: { ...d.canvas, unit: preset.unit, width: preset.width, height: preset.height },
+                            pages: d.pages.map((p, i) =>
+                              i === pageIndex ? { ...p, width: preset.width, height: preset.height } : p,
+                            ),
+                          }),
+                          `套用尺寸预设：${preset.label}`,
+                        );
+                      }}
+                    />
+                  </div>
                   <Row>
                     <NumField label={`宽（${doc.canvas.unit}）`} value={page?.width ?? doc.canvas.width} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, width: v } : p)) }))} />
                     <NumField label="高" value={page?.height ?? doc.canvas.height} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, height: v } : p)) }))} />
@@ -353,7 +423,7 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                     style={{ marginTop: 8, width: '100%' }}
                     onClick={() => {
                       const n = replaceColorCommand(store, replaceFrom || '#000000', replaceTo);
-                      window.alert(n > 0 ? `已替换 ${n} 处颜色` : '没有找到这个颜色');
+                      toast(n > 0 ? `已替换 ${n} 处颜色` : '没有找到这个颜色', n > 0 ? 'ok' : 'info');
                     }}
                   >
                     执行替换
@@ -405,6 +475,40 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                     <button className="btn btn-sm" onClick={() => orderCommand(store, selectedIds, 'back', pageIndex)}>置底</button>
                     <button
                       className="btn btn-sm"
+                      onClick={() => {
+                        const allLocked = selected.every((n) => n.locked);
+                        store.commit(
+                          (d) =>
+                            withPageNodes(
+                              d,
+                              patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, locked: !allLocked })),
+                              pageIndex,
+                            ),
+                          allLocked ? '批量解锁' : '批量锁定',
+                        );
+                      }}
+                    >
+                      {selected.every((n) => n.locked) ? '全部解锁' : '批量锁定'}
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        store.commit(
+                          (d) =>
+                            withPageNodes(
+                              d,
+                              patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, visible: false })),
+                              pageIndex,
+                            ),
+                          '批量隐藏',
+                        );
+                        onSelect([]);
+                      }}
+                    >
+                      批量隐藏
+                    </button>
+                    <button
+                      className="btn btn-sm"
                       disabled={!hasStyleClipboard()}
                       onClick={() => pasteStyleCommand(store, selectedIds, pageIndex)}
                     >
@@ -420,6 +524,28 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                     >
                       存为组件
                     </button>
+                  </div>
+                  <div style={{ marginTop: 6 }}>
+                    <NumField
+                      label="统一不透明 %"
+                      value={Math.round(((selected[0]?.opacity ?? 1) * 100))}
+                      min={0}
+                      max={100}
+                      step={5}
+                      onCommit={(v) =>
+                        store.commit(
+                          (d) =>
+                            withPageNodes(
+                              d,
+                              patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) =>
+                                n.locked ? n : { ...n, opacity: Math.max(0, Math.min(1, v / 100)) },
+                              ),
+                              pageIndex,
+                            ),
+                          '批量调整不透明度',
+                        )
+                      }
+                    />
                   </div>
                   <button
                     className="btn btn-sm btn-danger"
@@ -448,24 +574,51 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                 >
                   <AlignBar store={store} pageIndex={pageIndex} ids={selectedIds} multi={false} canGroup={false} onSelect={onSelect} base={prefs.alignBase} />
                   <div style={{ marginTop: 6 }}>
-                    <Row>
-                      <NumField label="X" value={Math.round(nodeBounds(single).x * 10) / 10} onCommit={(v) => moveToCommand(store, [single.id], v, nodeBounds(single).y, pageIndex)} />
-                      <NumField label="Y" value={Math.round(nodeBounds(single).y * 10) / 10} onCommit={(v) => moveToCommand(store, [single.id], nodeBounds(single).x, v, pageIndex)} />
-                      <NumField
-                        label="宽"
-                        value={Math.round(nodeBounds(single).width * 10) / 10}
-                        min={0.5}
-                        onCommit={(v) => resizeCommand(store, single.id, resizeRectByAnchor(nodeBounds(single), v, nodeBounds(single).height, prefs.refAnchor), pageIndex)}
-                      />
-                      <NumField
-                        label="高"
-                        value={Math.round(nodeBounds(single).height * 10) / 10}
-                        min={0.5}
-                        onCommit={(v) => resizeCommand(store, single.id, resizeRectByAnchor(nodeBounds(single), nodeBounds(single).width, v, prefs.refAnchor), pageIndex)}
-                      />
-                      <NumField label="旋转°" value={single.rotation ?? 0} step={5} onCommit={(v) => patch({ rotation: v })} />
-                      <NumField label="不透明%" value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
-                    </Row>
+                    {(() => {
+                      const sb = nodeBounds(single);
+                      const ap = rectAnchorPoint(sb, prefs.refAnchor);
+                      const px = page?.x ?? 0;
+                      const py = page?.y ?? 0;
+                      const { fx, fy } = anchorFactors(prefs.refAnchor);
+                      return (
+                        <Row>
+                          <NumField
+                            label="X"
+                            disabled={single.locked}
+                            value={Math.round((ap.x - px) * 100) / 100}
+                            onCommit={(v) => moveToCommand(store, [single.id], v + px - sb.width * fx, sb.y, pageIndex)}
+                          />
+                          <NumField
+                            label="Y"
+                            disabled={single.locked}
+                            value={Math.round((ap.y - py) * 100) / 100}
+                            onCommit={(v) => moveToCommand(store, [single.id], sb.x, v + py - sb.height * fy, pageIndex)}
+                          />
+                          <NumField
+                            label="宽"
+                            disabled={single.locked}
+                            value={Math.round(sb.width * 100) / 100}
+                            min={single.type === 'line' ? 0 : 0.5}
+                            onCommit={(v) => {
+                              const nextH = prefs.aspectLock && sb.width > 0 ? (v * sb.height) / sb.width : sb.height;
+                              resizeCommand(store, single.id, resizeRectByAnchor(sb, v, nextH, prefs.refAnchor), pageIndex);
+                            }}
+                          />
+                          <NumField
+                            label="高"
+                            disabled={single.locked}
+                            value={Math.round(sb.height * 100) / 100}
+                            min={single.type === 'line' ? 0 : 0.5}
+                            onCommit={(v) => {
+                              const nextW = prefs.aspectLock && sb.height > 0 ? (v * sb.width) / sb.height : sb.width;
+                              resizeCommand(store, single.id, resizeRectByAnchor(sb, nextW, v, prefs.refAnchor), pageIndex);
+                            }}
+                          />
+                          <NumField label="旋转°" disabled={single.locked} value={single.rotation ?? 0} step={5} onCommit={(v) => patch({ rotation: v })} />
+                          <NumField label="不透明%" disabled={single.locked} value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
+                        </Row>
+                      );
+                    })()}
                   </div>
                 </Group>
 
@@ -541,8 +694,13 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                   </div>
                 </Group>
 
-                {/* 形状外观 */}
-                {(single.type === 'rect' || single.type === 'ellipse' || single.type === 'polygon' || single.type === 'path' || single.type === 'bool') && (
+                {/* 形状与压感笔触外观 */}
+                {(single.type === 'rect' ||
+                  single.type === 'ellipse' ||
+                  single.type === 'polygon' ||
+                  single.type === 'path' ||
+                  single.type === 'brushPath' ||
+                  single.type === 'bool') && (
                   <PaintEditor
                     title="填充"
                     paint={(single as { fill: Paint }).fill ?? { kind: 'none' }}
@@ -553,7 +711,13 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                   />
                 )}
 
-                {(single.type === 'rect' || single.type === 'ellipse' || single.type === 'polygon' || single.type === 'path' || single.type === 'line' || single.type === 'bool') && (
+                {(single.type === 'rect' ||
+                  single.type === 'ellipse' ||
+                  single.type === 'polygon' ||
+                  single.type === 'path' ||
+                  single.type === 'brushPath' ||
+                  single.type === 'line' ||
+                  single.type === 'bool') && (
                   <StrokeEditor stroke={(single as { stroke?: Stroke }).stroke} onChange={(s) => patch({ stroke: s } as Partial<SceneNode>)} />
                 )}
 
@@ -718,6 +882,16 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
 
                 {single.type === 'image' && (
                   <Group title="图片">
+                    {onReplaceImageFile && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        style={{ width: '100%', marginBottom: 8 }}
+                        onClick={() => onReplaceImageFile(single.id)}
+                      >
+                        <Icon name="upload" size={13} /> {single.src ? '上传本地图片替换' : '选择本地图片填充占位'}
+                      </button>
+                    )}
                     <SelectField
                       label="原位替换图片"
                       value=""
@@ -764,6 +938,20 @@ export function Inspector({ store, pageIndex, selectedIds, onSelect, assets, pre
                     <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={() => onSwitchLeftTab?.('assets')}>
                       <Icon name="image" size={12} /> 换一张素材
                     </button>
+                  </Group>
+                )}
+
+                {single.type === 'raster' && (
+                  <Group title="像素绘图层">
+                    <div className="hint" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      分辨率：{single.pixelWidth} × {single.pixelHeight} px · 可用像素画笔 (M) / 橡皮擦 (E) 持续涂绘。
+                    </div>
+                    <Row>
+                      <NumField label="亮度" value={single.adjustments?.brightness ?? 1} min={0} max={3} step={0.1} onCommit={(v) => patch({ adjustments: { ...single.adjustments, brightness: v } } as Partial<SceneNode>)} />
+                      <NumField label="对比" value={single.adjustments?.contrast ?? 1} min={0} max={3} step={0.1} onCommit={(v) => patch({ adjustments: { ...single.adjustments, contrast: v } } as Partial<SceneNode>)} />
+                      <NumField label="饱和" value={single.adjustments?.saturation ?? 1} min={0} max={3} step={0.1} onCommit={(v) => patch({ adjustments: { ...single.adjustments, saturation: v } } as Partial<SceneNode>)} />
+                      <NumField label="模糊" value={single.adjustments?.blur ?? 0} min={0} max={20} step={1} onCommit={(v) => patch({ adjustments: { ...single.adjustments, blur: v } } as Partial<SceneNode>)} />
+                    </Row>
                   </Group>
                 )}
 
@@ -1114,6 +1302,7 @@ function TextEditor({
   styleName: string;
   setStyleName: (v: string) => void;
 }) {
+  const dialog = useDialog();
   const [fontOpen, setFontOpen] = useState(false);
   const [outlining, setOutlining] = useState(false);
   const pathNodes = (store.doc.pages[pageIndex]?.nodes ?? []).filter((n) => n.type === 'path');
@@ -1129,7 +1318,10 @@ function TextEditor({
       if (res.outlined > 0 && outNode && outNode.type !== 'text') {
         store.commit((d) => withPageNodes(d, d.pages[pageIndex].nodes.map((n) => (n.id === node.id ? outNode : n)), pageIndex));
       } else {
-        window.alert('转曲失败：字体解析服务不可用，或该字体在本机找不到。文字已保持原样。');
+        void dialog.alert({
+          title: '文字转曲失败',
+          message: '字体解析服务不可用，或该字体在本机找不到。文字已保持原样。',
+        });
       }
     } finally {
       setOutlining(false);

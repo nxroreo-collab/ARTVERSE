@@ -42,7 +42,7 @@ import {
   pageTitle,
 } from '../export/types.ts';
 import { PreflightPanel } from './PreflightPanel.tsx';
-import { Modal, Seg } from './ui.tsx';
+import { CustomSelect, Modal, Seg } from './ui.tsx';
 
 /* ------------------------------------------------------------------ 小部件 */
 
@@ -579,7 +579,15 @@ export function ExportDialog(props: {
       }
     >
       <div className="delivery-layout"><aside className="delivery-preview"><h3>制作预览</h3>
-        {jobsPreview.length > 1 && <select aria-label="预览输出项" value={Math.min(previewIndex,jobsPreview.length-1)} onChange={e=>setPreviewIndex(Number(e.target.value))}>{jobsPreview.map((job,i)=><option key={job.id} value={i}>{job.label}</option>)}</select>}
+        {jobsPreview.length > 1 && (
+          <CustomSelect
+            size="sm"
+            ariaLabel="预览输出项"
+            value={String(Math.min(previewIndex, jobsPreview.length - 1))}
+            options={jobsPreview.map((job, i) => ({ value: String(i), label: job.label }))}
+            onChange={(v) => setPreviewIndex(Number(v))}
+          />
+        )}
         <div className="delivery-sheet" dangerouslySetInnerHTML={{__html:previewSvg}}/>
         {previewPage && <><strong>{previewJob.pageName}</strong><span>成品尺寸 · {previewPage.width} × {previewPage.height} {previewJob.doc.canvas.unit}</span>
         <span>出血 · {options.withBleed || options.cropMarks ? previewJob.doc.canvas.bleed : 0} {previewJob.doc.canvas.unit}</span></>}
@@ -738,19 +746,17 @@ export function ExportDialog(props: {
             {effectiveRange === 'page' && pageCount > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="hint">当前画板</span>
-                <select
-                  className="select"
-                  value={pageIndex}
-                  onChange={(event) => update('pageIndex', Number(event.target.value))}
-                  style={{ width: 180, height: 30 }}
-                  aria-label="选择当前画板"
-                >
-                  {doc.pages.map((page, index) => (
-                    <option key={page.id} value={index}>
-                      {index + 1}. {pageTitle(page, index)}
-                    </option>
-                  ))}
-                </select>
+                <CustomSelect
+                  size="sm"
+                  ariaLabel="选择当前画板"
+                  style={{ width: 180 }}
+                  value={String(pageIndex)}
+                  options={doc.pages.map((page, index) => ({
+                    value: String(index),
+                    label: `${index + 1}. ${pageTitle(page, index)}`,
+                  }))}
+                  onChange={(v) => update('pageIndex', Number(v))}
+                />
               </div>
             )}
             {effectiveRange === 'all' && (

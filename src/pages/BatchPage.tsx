@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { createDesign, getDesign, getTemplate, listDesigns, listDoorOrders, listTemplates, saveDesign } from '../api.ts';
 import { extractTemplateVariables, mergeTemplateWithRows, parseMergeCsv } from '../batch/data-merge.ts';
-import { EmptyState, Icon, useToast } from '../components/ui.tsx';
+import { CustomSelect, EmptyState, Icon, useToast } from '../components/ui.tsx';
 import type { Design, Template } from '../shared/api-types.ts';
 import type { DesignDocument } from '../shared/design-schema.ts';
 
@@ -113,22 +113,16 @@ export function BatchPage() {
         </div>
         <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <select className="select" value={mergeSourceId} onChange={(e) => setMergeSourceId(e.target.value)} style={{ flex: '1 1 240px' }}>
-              <optgroup label="模板库">
-                {templates.map((t) => (
-                  <option key={t.id} value={`tpl:${t.id}`}>
-                    [模板] {t.name}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="已有设计稿">
-                {designs.map((d) => (
-                  <option key={d.id} value={`des:${d.id}`}>
-                    [设计] {d.name}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+            <CustomSelect
+              ariaLabel="选择母版或设计稿"
+              style={{ flex: '1 1 240px' }}
+              value={mergeSourceId}
+              options={[
+                ...templates.map((t) => ({ value: `tpl:${t.id}`, label: `[模板] ${t.name}` })),
+                ...designs.map((d) => ({ value: `des:${d.id}`, label: `[设计] ${d.name}` })),
+              ]}
+              onChange={(v) => setMergeSourceId(v)}
+            />
             <input
               className="input"
               value={mergeName}

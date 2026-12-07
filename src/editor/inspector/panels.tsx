@@ -2,7 +2,7 @@
 import { newId } from '../../shared/design-schema.ts';
 import { useState } from 'react';
 import { DocumentPreview, PageThumb } from '../../components/SvgRenderer.tsx';
-import { Icon } from '../../components/ui.tsx';
+import { CustomSelect, Icon, useDialog } from '../../components/ui.tsx';
 import {
   addPageCommand,
   addVariantCommand,
@@ -20,6 +20,7 @@ import type { EditorStore } from '../store.ts';
 import { ColorField, Group, NumField, Row, TextField } from './controls.tsx';
 
 export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorStore; pageIndex: number; onPageSelect: (i: number) => void }) {
+  const dialog = useDialog();
   const doc = store.doc;
   return (
     <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -61,8 +62,10 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
           doc.pages.length > 1 ? (
             <button
               className="btn btn-xs btn-danger"
-              onClick={() => {
-                if (window.confirm('删除这个画板？画板内的元素会一起删除。')) onPageSelect(removePageCommand(store, pageIndex));
+              onClick={async () => {
+                if (await dialog.confirm({ title: '删除画板', message: '删除这个画板？画板内的元素会一起删除。', confirmText: '确认删除', danger: true })) {
+                  onPageSelect(removePageCommand(store, pageIndex));
+                }
               }}
             >
               删除画板
@@ -121,6 +124,7 @@ export function ComponentsPanel({
   selectedIds: string[];
   onSelect: (ids: string[]) => void;
 }) {
+  const dialog = useDialog();
   const [name, setName] = useState('');
   const [variantFor, setVariantFor] = useState<string | null>(null);
   const [variantName, setVariantName] = useState('');
@@ -164,17 +168,13 @@ export function ComponentsPanel({
           {instVariants.length > 1 && (
             <label className="field" style={{ gap: 3 }}>
               <span className="hint" style={{ fontSize: 11 }}>切换变体</span>
-              <select
-                className="select"
+              <CustomSelect
+                size="sm"
+                ariaLabel="切换变体"
                 value={instComp.id}
-                onChange={(e) => switchVariantCommand(store, instance.id, e.target.value)}
-              >
-                {instVariants.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.variant || '默认'}
-                  </option>
-                ))}
-              </select>
+                options={instVariants.map((v) => ({ value: v.id, label: v.variant || '默认' }))}
+                onChange={(val) => switchVariantCommand(store, instance.id, val)}
+              />
             </label>
           )}
           <button className="btn btn-sm" style={{ marginTop: 6, width: '100%' }} onClick={() => syncInstanceCommand(store, instance.id)}>
@@ -227,8 +227,10 @@ export function ComponentsPanel({
                         className="btn btn-ghost btn-icon"
                         style={{ width: 20, height: 22 }}
                         title="删除这个变体"
-                        onClick={() => {
-                          if (window.confirm(`删除变体「${c.variant || '默认'}」？已插入的实例会保留但不再同步。`)) deleteComponentCommand(store, c.id);
+                        onClick={async () => {
+                          if (await dialog.confirm({ title: '删除组件变体', message: `删除变体「${c.variant || '默认'}」？已插入的实例会保留但不再同步。`, confirmText: '确认删除', danger: true })) {
+                            deleteComponentCommand(store, c.id);
+                          }
                         }}
                       >
                         <Icon name="x" size={11} />

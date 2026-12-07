@@ -17,7 +17,7 @@ import {
 import { analyzeImageBufferOffline, extractPixelBufferFromDataUrl } from '../ai/vision-offline.ts';
 import type { ReplicaPlan } from '../ai/replicator.ts';
 import { PageThumb } from '../components/SvgRenderer.tsx';
-import { Icon, Seg, useToast } from '../components/ui.tsx';
+import { CustomSelect, Icon, Seg, useToast } from '../components/ui.tsx';
 
 const QUICK_PROMPTS = [
   '做一张 350x120cm 5栏「社区党建文明新风」红蓝宣传栏',
@@ -305,16 +305,17 @@ export function AiStudio() {
         <div className="card card-pad" style={{ marginBottom: 16, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
           <div>
             <div className="hint" style={{ marginBottom: 4 }}>推理引擎</div>
-            <select
-              className="select"
+            <CustomSelect
+              ariaLabel="推理引擎"
               value={config.provider}
-              onChange={(e) => setConfig({ ...config, provider: e.target.value as AiConfigDto['provider'] })}
-            >
-              <option value="offline">纯本地离线引擎（零依赖）</option>
-              <option value="gemini">Google Gemini API（推荐多模态复刻）</option>
-              <option value="openai">OpenAI 兼容接口（GPT-4o / Qwen-VL / DeepSeek）</option>
-              <option value="ollama">本机 Ollama（127.0.0.1:11434）</option>
-            </select>
+              options={[
+                { value: 'offline', label: '纯本地离线引擎（零依赖）' },
+                { value: 'gemini', label: 'Google Gemini API（推荐多模态复刻）' },
+                { value: 'openai', label: 'OpenAI 兼容接口（GPT-4o / Qwen-VL / DeepSeek）' },
+                { value: 'ollama', label: '本机 Ollama（127.0.0.1:11434）' },
+              ]}
+              onChange={(provider) => setConfig({ ...config, provider: provider as AiConfigDto['provider'] })}
+            />
           </div>
           <div>
             <div className="hint" style={{ marginBottom: 4 }}>接口地址（可选）</div>
@@ -404,14 +405,15 @@ export function AiStudio() {
 
             <div>
               <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>绑定品牌规范（可选）</label>
-              <select className="select" value={brandId} onChange={(e) => setBrandId(e.target.value)}>
-                <option value="">按提示词语义自动配色</option>
-                {brands.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+              <CustomSelect
+                ariaLabel="绑定品牌规范"
+                value={brandId}
+                options={[
+                  { value: '', label: '按提示词语义自动配色' },
+                  ...brands.map((b) => ({ value: b.id, label: b.name })),
+                ]}
+                onChange={(v) => setBrandId(v)}
+              />
             </div>
 
             <button className="btn btn-primary" type="submit" disabled={generating || !prompt.trim()}>
@@ -497,10 +499,15 @@ export function AiStudio() {
               </label>
               <label style={{ fontSize: 12 }}>
                 单位
-                <select className="select" value={refUnit} onChange={(e) => setRefUnit(e.target.value as 'px' | 'mm')}>
-                  <option value="px">px</option>
-                  <option value="mm">mm</option>
-                </select>
+                <CustomSelect
+                  ariaLabel="目标单位"
+                  value={refUnit}
+                  options={[
+                    { value: 'px', label: 'px' },
+                    { value: 'mm', label: 'mm' },
+                  ]}
+                  onChange={(v) => setRefUnit(v as 'px' | 'mm')}
+                />
               </label>
             </div>
 

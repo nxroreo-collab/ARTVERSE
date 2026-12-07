@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Papa from 'papaparse';
-import { Modal } from '../components/ui.tsx';
+import { CustomSelect, Modal } from '../components/ui.tsx';
 import type { Asset } from '../shared/api-types.ts';
 import type { DesignDocument, SceneNode } from '../shared/design-schema.ts';
 import { pageToSvgString } from '../render/svg.ts';
@@ -12,10 +12,11 @@ import type { Delivered } from './delivery.ts';
 import {
   SHEET_PRESETS,
   buildNestedDocument,
-  computeNesting,
   partsFromDeliveryItems,
   renderNestingSheetSvg,
+  type NestingResult,
 } from './nesting.ts';
+import { runNestingAsync } from '../workers/client.ts';
 import { MATERIAL_PRESETS, bomToCsv, bomToPrintableHtml, buildProductionBom, type MaterialPricing } from './bom.ts';
 
 export type DeliveryCache = Map<string, { signature: string; result: Delivered }>;
@@ -27,6 +28,18 @@ type Props = {
   cache: DeliveryCache;
   onClose: () => void;
   apply: (d: DesignDocument) => void;
+};
+
+const EMPTY_NESTING: NestingResult = {
+  sheets: [],
+  unplaced: [],
+  totalParts: 0,
+  placedParts: 0,
+  sheetCount: 0,
+  utilization: 0,
+  usedAreaSqm: 0,
+  sheetAreaSqm: 0,
+  totalCutMeters: 0,
 };
 
 export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onClose, apply }: Props) {
@@ -97,16 +110,38 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
     }
   }, [doc]);
 
-  const nesting = useMemo(() => {
+  const [nesting, setNesting] = useState<NestingResult>(EMPTY_NESTING);
+  const [nestingBusy, setNestingBusy] = useState(false);
+
+  useEffect(() => {
     const parts = partsFromDeliveryItems(currentItems);
-    return computeNesting(parts, {
+    if (parts.length === 0) {
+      setNesting(EMPTY_NESTING);
+      setNestingBusy(false);
+      return;
+    }
+    let cancelled = false;
+    setNestingBusy(true);
+    void runNestingAsync(parts, {
       sheetWidthMm: sheetW,
       sheetHeightMm: sheetH,
       marginMm: sheetMargin,
       gapMm: sheetGap,
       allowRotate90: allowRotate,
       registrationMarks: true,
-    });
+    })
+      .then((res) => {
+        if (!cancelled) setNesting(res);
+      })
+      .catch(() => {
+        if (!cancelled) setNesting(EMPTY_NESTING);
+      })
+      .finally(() => {
+        if (!cancelled) setNestingBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [currentItems, sheetW, sheetH, sheetMargin, sheetGap, allowRotate]);
 
   const bom = useMemo(
@@ -311,32 +346,34 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
               {columns.map((c) => (
                 <label key={c}>
                   {c}
-                  <select
-                    value={map[c] ?? parsed.header!.indexOf(c)}
-                    onChange={(e) => setMap({ ...map, [c]: Number(e.target.value) })}
-                  >
-                    <option value={-1}>未映射</option>
-                    {parsed.header!.map((h, i) => (
-                      <option key={i} value={i}>
-                        {h}
-                      </option>
-                    ))}
-                  </select>
+                  <CustomSelect
+                    size="sm"
+                    ariaLabel={c}
+                    value={String(map[c] ?? parsed.header!.indexOf(c))}
+                    options={[
+                      { value: '-1', label: '未映射' },
+                      ...parsed.header!.map((h, i) => ({ value: String(i), label: h })),
+                    ]}
+                    onChange={(v) => setMap({ ...map, [c]: Number(v) })}
+                  />
                 </label>
               ))}
             </div>
           )}
           <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-            <label>
-              统一标志　
-              <select value={logo} onChange={(e) => setLogo(e.target.value)}>
-                <option value="">无</option>
-                {assets.map((a) => (
-                  <option key={a.id} value={a.url}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span>统一标志</span>
+              <CustomSelect
+                size="sm"
+                ariaLabel="统一标志"
+                style={{ width: 160 }}
+                value={logo}
+                options={[
+                  { value: '', label: '无' },
+                  ...assets.map((a) => ({ value: a.url, label: a.name })),
+                ]}
+                onChange={(v) => setLogo(v)}
+              />
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input type="checkbox" checked={autoFitText} onChange={(e) => setAutoFitText(e.target.checked)} />
@@ -379,13 +416,13 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
           <div className="production-fields">
             <label>
               标准板材/卷材
-              <select value={sheetPresetId} onChange={(e) => selectSheetPreset(e.target.value)}>
-                {SHEET_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+              <CustomSelect
+                size="sm"
+                ariaLabel="标准板材/卷材"
+                value={sheetPresetId}
+                options={SHEET_PRESETS.map((p) => ({ value: p.id, label: p.name }))}
+                onChange={(v) => selectSheetPreset(v)}
+              />
             </label>
             <label>
               板宽 (mm)
@@ -410,6 +447,7 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
           </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 13 }}>
+            {nestingBusy && <span className="chip">后台排料计算中…</span>}
             <span className="chip active">共 {nesting.placedParts} / {nesting.totalParts} 块</span>
             <span className="chip">耗板 <b>{nesting.sheetCount}</b> 张</span>
             <span className="chip">总利用率 <b>{(nesting.utilization * 100).toFixed(1)}%</b></span>
@@ -464,19 +502,16 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
           <div className="production-fields">
             <label>
               工艺材质预设
-              <select
+              <CustomSelect
+                size="sm"
+                ariaLabel="工艺材质预设"
                 value={pricing.id}
-                onChange={(e) => {
-                  const found = MATERIAL_PRESETS.find((m) => m.id === e.target.value);
+                options={MATERIAL_PRESETS.map((m) => ({ value: m.id, label: m.name }))}
+                onChange={(v) => {
+                  const found = MATERIAL_PRESETS.find((m) => m.id === v);
                   if (found) setPricing(found);
                 }}
-              >
-                {MATERIAL_PRESETS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <label>
               板材单价 (元/张)
@@ -571,17 +606,21 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
           <p>
             当前画板 {page.name}，已选 {nodes.length} 个对象。差集按图层顺序从底层对象扣除其余形状。
           </p>
-          <label>
-            布尔运算　
-            <select value={op} onChange={(e) => setOp(e.target.value as typeof op)}>
-              {Object.entries({ union: '并集', subtract: '差集', intersect: '交集', exclude: '异或' }).map(
-                ([v, t]) => (
-                  <option key={v} value={v}>
-                    {t}
-                  </option>
-                ),
-              )}
-            </select>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span>布尔运算</span>
+            <CustomSelect
+              size="sm"
+              ariaLabel="布尔运算"
+              style={{ width: 120 }}
+              value={op}
+              options={[
+                { value: 'union', label: '并集' },
+                { value: 'subtract', label: '差集' },
+                { value: 'intersect', label: '交集' },
+                { value: 'exclude', label: '异或' },
+              ]}
+              onChange={(v) => setOp(v as typeof op)}
+            />
           </label>
           <label>
             轮廓偏移（{doc.canvas.unit}）　

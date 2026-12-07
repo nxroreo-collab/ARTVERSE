@@ -19,7 +19,12 @@ interface Props {
   onInsertAsset: (a: Asset) => void;
   onSearch: () => void;
   onUpload: () => void;
+  onImport?: () => void;
   onInsertShape: (kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'text') => void;
+  onInsertTable?: () => void;
+  onInsertQrCode?: () => void;
+  activeTab?: LeftTab;
+  onTabChange?: (tab: LeftTab) => void;
 }
 
 const ASSET_FILTERS = ['全部', '收藏', '图标', '装饰', '图片'] as const;
@@ -35,9 +40,19 @@ export function LeftPanel({
   onInsertAsset,
   onSearch,
   onUpload,
+  onImport,
   onInsertShape,
+  onInsertTable,
+  onInsertQrCode,
+  activeTab,
+  onTabChange,
 }: Props) {
-  const [tab, setTab] = useState<LeftTab>('layers');
+  const [innerTab, setInnerTab] = useState<LeftTab>('layers');
+  const tab = activeTab ?? innerTab;
+  const setTab = (next: LeftTab) => {
+    setInnerTab(next);
+    onTabChange?.(next);
+  };
   const [assetQuery, setAssetQuery] = useState('');
   const [assetFilter, setAssetFilter] = useState<(typeof ASSET_FILTERS)[number]>('全部');
 
@@ -97,7 +112,7 @@ export function LeftPanel({
         {tab === 'assets' && (
           <div className="assets-pane">
             <div className="assets-shape-strip">
-              <div className="assets-section-label">基础图形</div>
+              <div className="assets-section-label">基础图形与常用元件</div>
               <div className="shape-quick-grid">
                 {([
                   ['rect', '矩形'],
@@ -111,6 +126,21 @@ export function LeftPanel({
                     {label}
                   </button>
                 ))}
+                {onInsertTable && (
+                  <button type="button" className="btn btn-sm" onClick={onInsertTable}>
+                    表格
+                  </button>
+                )}
+                {onInsertQrCode && (
+                  <button type="button" className="btn btn-sm" onClick={onInsertQrCode}>
+                    二维码
+                  </button>
+                )}
+                {onImport && (
+                  <button type="button" className="btn btn-sm" onClick={onImport} title="导入图片 / SVG / CAD / 源文件">
+                    导入…
+                  </button>
+                )}
               </div>
             </div>
 

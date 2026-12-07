@@ -130,7 +130,8 @@ export async function removeImageUrlBackground(
   if (!ctx) throw new Error('Canvas 2D 不可用');
   ctx.drawImage(img, 0, 0, w, h);
   const imgData = ctx.getImageData(0, 0, w, h);
-  const result = removeBackgroundBuffer({ width: w, height: h, data: imgData.data }, opts);
+  const { runBgRemoveAsync } = await import('../workers/client.ts');
+  const result = await runBgRemoveAsync({ width: w, height: h, data: imgData.data }, opts);
   ctx.putImageData(new ImageData(new Uint8ClampedArray(result.data), w, h), 0, 0);
   return { dataUrl: canvas.toDataURL('image/png'), removedPixels: result.removedPixels };
 }

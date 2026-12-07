@@ -287,5 +287,6 @@ export async function traceImageUrlToPaths(
   if (!ctx) throw new Error('Canvas 2D 不可用');
   ctx.drawImage(img, 0, 0, w, h);
   const imgData = ctx.getImageData(0, 0, w, h);
-  return tracePixelBufferToPaths({ width: w, height: h, data: imgData.data }, targetRect, opts);
+  const { runImageTraceAsync } = await import('../workers/client.ts');
+  return runImageTraceAsync({ width: w, height: h, data: imgData.data }, targetRect, opts);
 }

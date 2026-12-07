@@ -158,20 +158,13 @@ test('贝塞尔钢笔：按住拖拽拉出曲线控制柄并可编辑锚点', st
 
 test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独立圆角、工程标注与剪贴蒙版', step(page, 'P0-P2 综合验证', async () => {
   await page.shortcut('escape');
-  // 1. 切换文档单位为 cm、比例尺为 1:10，并立刻按 R 验证下拉框不再吞掉快捷键（P0 回归）
-  await page.eval(`(() => {
-    const labels = [...document.querySelectorAll('.panel label.field')];
-    const unitSel = labels.find(l => l.textContent.includes('文档单位'))?.querySelector('select');
-    if (unitSel) {
-      unitSel.value = 'cm';
-      unitSel.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    const scaleSel = labels.find(l => l.textContent.includes('工程比例尺'))?.querySelector('select');
-    if (scaleSel) {
-      scaleSel.value = '10';
-      scaleSel.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  })()`);
+  // 1. 通过统一 CustomSelect 切换文档单位为 cm、比例尺为 1:10，并立刻按 R 验证下拉框不再吞掉快捷键（P0 回归）
+  await page.clickSelector('.panel [aria-label="文档单位"]');
+  await page.waitFor(`!!document.querySelector('.ui-select-menu [data-option-value="cm"]')`, { label: '单位下拉展开' });
+  await page.clickSelector('.ui-select-menu [data-option-value="cm"]');
+  await page.clickSelector('.panel [aria-label="工程比例尺"]');
+  await page.waitFor(`!!document.querySelector('.ui-select-menu [data-option-value="10"]')`, { label: '比例尺下拉展开' });
+  await page.clickSelector('.ui-select-menu [data-option-value="10"]');
   await page.waitFor(`document.querySelector('.dock-unit')?.textContent.includes('cm · 1:10')`, { label: '底栏显示 cm · 1:10' });
   await page.shortcut('r');
   await page.waitFor(`document.querySelector('.tool-btn.active')?.title.includes('矩形')`, { label: '切换下拉框后快捷键 R 立即可用' });
@@ -208,6 +201,80 @@ test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独�
   await page.click(pts[1].x, pts[1].y, { modifiers: 8 });
   await page.shortcut('ctrl+7');
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length < ${beforeMask}`, { label: 'Ctrl+7 创建剪贴蒙版编组' });
+}));
+
+test('CAD 自由绘制与动态数值输入、9 点锚点尺寸、算术表达式输入框与滚轮缩放', step(page, 'CAD 与顶部属性栏专项校验', async () => {
+  await page.shortcut('escape');
+  const board = await page.centerOf('[data-artboard]');
+  const before = await page.count('[data-node-id]');
+
+  // 1. CAD 两步绘制：按 R → 单击定起点 → 直接键盘盲打 200 Tab 120 Enter 精确创建 200×120 矩形
+  await page.shortcut('r');
+  await page.click(board.x - 100, board.y - 60);
+  await page.waitFor(`!!document.querySelector('[data-cad-hud]')`, { label: 'CAD 动态数值输入浮窗出现' });
+  for (const ch of ['2', '0', '0']) await page.key(ch);
+  await page.key('Tab');
+  for (const ch of ['1', '2', '0']) await page.key(ch);
+  await page.key('Enter');
+  await page.waitFor(`document.querySelectorAll('[data-node-id]').length === ${before + 1}`, { label: 'CAD 精确输入生成矩形' });
+
+  // 校验新矩形的顶部宽高显示为 200 × 120
+  const dimValues = await page.eval(`({
+    w: document.querySelector('[data-num-field="width"] input')?.value,
+    h: document.querySelector('[data-num-field="height"] input')?.value,
+  })`);
+  assert.equal(dimValues.w, '200', 'CAD 输入宽度应精确等于 200');
+  assert.equal(dimValues.h, '120', 'CAD 输入高度应精确等于 120');
+
+  // 2. 校验顶部属性栏 9 点锚点矩阵每个点尺寸 <= 12px 且不与相邻 X 输入框重叠
+  const anchorCheck = await page.eval(`(() => {
+    const matrix = document.querySelector('.geometry-bar .anchor-matrix')?.getBoundingClientRect();
+    const xField = document.querySelector('.geometry-bar [data-num-field="x"]')?.getBoundingClientRect();
+    const dots = [...document.querySelectorAll('.geometry-bar .anchor-matrix .anchor-dot')].map((d) => {
+      const r = d.getBoundingClientRect();
+      return { w: r.width, h: r.height };
+    });
+    return {
+      count: dots.length,
+      maxW: Math.max(...dots.map((d) => d.w)),
+      maxH: Math.max(...dots.map((d) => d.h)),
+      noOverlap: Boolean(matrix && xField && matrix.right <= xField.left + 1),
+    };
+  })()`);
+  assert.equal(anchorCheck.count, 9, '应有 9 个基准锚点');
+  assert.ok(anchorCheck.maxW <= 12 && anchorCheck.maxH <= 12, `锚点圆点不应被撑大，实际 ${anchorCheck.maxW}×${anchorCheck.maxH}`);
+  assert.equal(anchorCheck.noOverlap, true, '锚点矩阵不应遮挡 X 输入框');
+
+  // 3. 顶部宽输入框支持算术表达式（如 100+50 → 150）
+  await page.eval(`(() => {
+    const inp = document.querySelector('[data-num-field="width"] input');
+    inp.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(inp, '100+50');
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  })()`);
+  await page.waitFor(`document.querySelector('[data-num-field="width"] input')?.value === '150'`, { label: '算术表达式 100+50 计算为 150' });
+
+  // 4. CAD 直线绘制：按 L → 单击起笔 → 按 Esc 取消草稿（保持直线工具）→ 再按 Esc 退出回选择工具
+  await page.shortcut('l');
+  await page.click(board.x, board.y);
+  await page.waitFor(`!!document.querySelector('[data-cad-hud]')`, { label: '直线 CAD 浮窗出现' });
+  await page.shortcut('escape');
+  await page.waitFor(`!document.querySelector('[data-cad-hud]') && !!document.querySelector('.tool-btn.active')?.title.includes('直线')`, {
+    label: '首次 Esc 取消草稿但保留直线工具',
+  });
+  await page.shortcut('escape');
+  await page.waitFor(`!!document.querySelector('.tool-btn.active')?.title.includes('选择')`, {
+    label: '二次 Esc 退出回选择工具',
+  });
+
+  // 5. 默认 CAD 滚轮缩放验证：直接派发 wheel 事件改变画布缩放比例
+  const zoomBefore = await page.eval(`document.querySelector('.zoom-value')?.textContent || ''`);
+  await page.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: board.x, y: board.y, deltaX: 0, deltaY: -160 });
+  await page.waitFor(`(document.querySelector('.zoom-value')?.textContent || '') !== ${JSON.stringify(zoomBefore)}`, {
+    label: '直接滚轮触发 CAD 画布缩放',
+  });
 }));
 
 test('全过程无未捕获控制台异常', step(page, '控制台干净', async () => {

@@ -4,7 +4,7 @@ import type { Asset } from '../../shared/api-types.ts';
 import type { DesignDocument, Effect, Paint, Stroke } from '../../shared/design-schema.ts';
 import { BLEND_MODES } from '../../shared/design-schema.ts';
 import type { BlendMode } from '../../shared/design-schema.ts';
-import { Icon } from '../../components/ui.tsx';
+import { CustomSelect, Icon } from '../../components/ui.tsx';
 import { ColorField, Group, NumField, Row, SelectField, Toggle } from './controls.tsx';
 
 type PaintKind = Paint['kind'];
@@ -264,22 +264,25 @@ export function EffectsEditor({ effects, onChange }: { effects: Effect[] | undef
     <Group
       title="效果"
       right={
-        <select
-          className="select"
+        <CustomSelect
+          size="sm"
+          style={{ width: 84 }}
+          menuMinWidth={112}
+          ariaLabel="添加效果"
+          placeholder="+ 添加"
           value=""
-          onChange={(e) => {
-            const kind = e.target.value as Effect['kind'];
+          options={[
+            { value: 'shadow', label: '投影' },
+            { value: 'innerShadow', label: '内阴影' },
+            { value: 'glow', label: '外发光' },
+            { value: 'blur', label: '模糊' },
+          ]}
+          onChange={(val) => {
+            const kind = val as Effect['kind'];
             if (!kind) return;
             onChange([...list, { kind, blur: kind === 'blur' ? 6 : 10, x: 0, y: kind === 'shadow' || kind === 'innerShadow' ? 3 : 0, color: kind === 'glow' ? '#38bdf8' : 'rgba(15,23,42,0.35)' }]);
-            e.currentTarget.value = '';
           }}
-        >
-          <option value="">+ 添加</option>
-          <option value="shadow">投影</option>
-          <option value="innerShadow">内阴影</option>
-          <option value="glow">外发光</option>
-          <option value="blur">模糊</option>
-        </select>
+        />
       }
     >
       {list.length === 0 && <div className="hint" style={{ fontSize: 11.5 }}>没有效果。可从右上角添加投影 / 发光。</div>}

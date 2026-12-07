@@ -38,7 +38,9 @@ test('画板随窗口与活动页居中，属性栏和色板可编辑对象', as
     assert.equal(await editor.count('[data-node-id]'), count+1, '可直接在底色对象上叠加文字');
     await editor.shortcut('ctrl+z');
     assert.equal(await editor.count('[data-node-id]'), count);
-    await editor.eval("const picker = document.querySelector('[title=切换画板]'); picker.value = '1'; picker.dispatchEvent(new Event('change', { bubbles: true }))");
+    await editor.clickSelector('[data-custom-select="board-picker"]');
+    await editor.waitFor("!!document.querySelector('.ui-select-menu [data-option-value=\"1\"]')");
+    await editor.clickSelector('.ui-select-menu [data-option-value="1"]');
     await editor.waitFor("document.querySelector('[data-artboard]').getAttribute('x') !== '0'");
     await centered();
   } finally {
