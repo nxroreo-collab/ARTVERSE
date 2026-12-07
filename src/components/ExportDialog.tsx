@@ -43,6 +43,7 @@ import {
   pageTitle,
 } from '../export/types.ts';
 import { PreflightPanel } from './PreflightPanel.tsx';
+import type { FontReplaceRequest } from './PreflightPanel.tsx';
 import { CustomSelect, Modal, Seg } from './ui.tsx';
 
 /* ------------------------------------------------------------------ 小部件 */
@@ -129,9 +130,10 @@ export function ExportDialog(props: {
   selectedNodes?: SceneNode[];
   onClose: () => void;
   onLocate?: (nodeId: string) => void;
+  onReplaceFont?: (req: FontReplaceRequest) => void;
   batchDesigns?: { id: string; name: string; doc: DesignDocument }[];
 }): JSX.Element {
-  const { doc, designName, selectedNodes, onClose, onLocate, batchDesigns } = props;
+  const { doc, designName, selectedNodes, onClose, onLocate, onReplaceFont, batchDesigns } = props;
 
   const pageCount = Math.max(1, doc.pages.length);
   // px 稿的 1x 就应该是文档像素本身：DPI 只影响位图密度，默认按 96 换算；
@@ -231,6 +233,7 @@ export function ExportDialog(props: {
             withBleed: options.withBleed || options.cropMarks,
             dpi: options.dpi,
             scale: options.scale,
+            outlineText: outlineActive,
           });
           if (!cancelled) setPreflightIssues(result.issues);
         } catch (error) {
@@ -252,7 +255,7 @@ export function ExportDialog(props: {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [doc, options, effectiveRange, pageIndex, selectionAvailable, selectedNodes]);
+  }, [doc, options, effectiveRange, pageIndex, selectionAvailable, selectedNodes, outlineActive]);
 
   /* ---------------- 输出预览 ---------------- */
   const jobsPreview = useMemo(() => {
@@ -833,7 +836,7 @@ export function ExportDialog(props: {
                 onChange={setOutlineEnabled}
                 disabled={busy}
                 label="文字转曲（推荐用于印刷交付）"
-                hint="转曲后文字不可再编辑，但不会再因缺字体跑版；拉丁字符不做 kerning（字体没有 kerning 表解析）。"
+                hint="转曲后文字不可再编辑，但不会再因缺字体跑版；支持 TTF/OTF/TTC 多字面与 GPOS/kern 字距调整。"
               />
             )}
             {outlineActive && outlineProgress && (
@@ -952,7 +955,24 @@ export function ExportDialog(props: {
 
         {/* 印前检查 */}
         <Section title="印前检查" hint="修改选项后自动重新检查">
-          <PreflightPanel issues={preflightIssues} running={preflightRunning} onLocate={onLocate} />
+          <PreflightPanel
+            issues={preflightIssues}
+            running={preflightRunning}
+            onLocate={onLocate}
+            onReplaceFont={
+              onReplaceFont
+                ? (req) => {
+                    onReplaceFont(req);
+                    setNotice({
+                      kind: 'ok',
+                      text: req.applyAll
+                        ? `已将全稿同字体文本一键替换为「${req.toLabel}」，印前检查正在重新验证…`
+                        : `已将该文本字体替换为「${req.toLabel}」，印前检查正在重新验证…`,
+                    });
+                  }
+                : undefined
+            }
+          />
           {!preflightRunning && preflightErrors > 0 && (
             <div className="hint" style={{ color: 'var(--danger)' }}>
               存在 {preflightErrors} 项错误、{preflightWarns} 项警告；仍可导出，但建议先处理。

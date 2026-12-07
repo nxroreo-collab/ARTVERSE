@@ -2177,6 +2177,31 @@ function EditorInner({ design }: { design: Design }) {
             const target = searchIndex(doc).find(hit => !('nodes' in hit.object) && hit.object.id === nodeId);
             if(target) locate(target);
           }}
+          onReplaceFont={({ nodeId, fromFamily, toFamily, toLabel, applyAll }) => {
+            let replaced = 0;
+            const replaceInList = (list: SceneNode[]): SceneNode[] =>
+              list.map((item) => {
+                if (item.type === 'text') {
+                  const hit = applyAll ? item.fontFamily === fromFamily : item.id === nodeId;
+                  if (hit) {
+                    replaced += 1;
+                    return { ...item, fontFamily: toFamily };
+                  }
+                  return item;
+                }
+                if (item.type === 'group' || item.type === 'bool') {
+                  return { ...item, children: replaceInList(item.children) } as SceneNode;
+                }
+                return item;
+              });
+            store.commit((d) => ({
+              ...d,
+              pages: d.pages.map((p) => ({ ...p, nodes: replaceInList(p.nodes) })),
+            }));
+            if (replaced > 0) {
+              toast(`已将 ${replaced} 处文本替换为「${toLabel}」（可 Ctrl+Z 撤销）`, 'ok');
+            }
+          }}
         />
       )}
 

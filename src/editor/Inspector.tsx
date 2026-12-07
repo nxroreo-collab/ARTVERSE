@@ -37,7 +37,15 @@ import { anchorFactors, generateGuidePresets, rectAnchorPoint, resizeRectByAncho
 import { AnchorMatrix } from './WorkspaceTools.tsx';
 import type { AlignKind } from './ops.ts';
 import { patchTree, registerImageAsset, withPageNodes } from './ops.ts';
-import { documentWithOutlinedText } from '../fonts/outline.ts';
+import {
+  checkFontCoverageViaServer,
+  documentWithOutlinedText,
+  fontEntryToCssFamily,
+  listFonts,
+  suggestFontEntry,
+  suggestReplacementFonts,
+} from '../fonts/outline.ts';
+import type { FontCoverageReport, ServerFontListEntry } from '../fonts/outline.ts';
 import { buildTextStack } from './batch-text.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import type { EditorStore } from './store.ts';
@@ -1304,8 +1312,93 @@ function TextEditor({
 }) {
   const dialog = useDialog();
   const [fontOpen, setFontOpen] = useState(false);
+  const [fontQuery, setFontQuery] = useState('');
+  const [systemFonts, setSystemFonts] = useState<ServerFontListEntry[]>([]);
+  const [fontAudit, setFontAudit] = useState<{
+    status: 'idle' | 'ok' | 'uninstalled' | 'missing';
+    matched?: ServerFontListEntry;
+    coverage?: FontCoverageReport;
+    replacements: { name: string; fontFamily: string; format?: string }[];
+  }>({ status: 'idle', replacements: [] });
   const [outlining, setOutlining] = useState(false);
   const pathNodes = (store.doc.pages[pageIndex]?.nodes ?? []).filter((n) => n.type === 'path');
+
+  useEffect(() => {
+    let alive = true;
+    listFonts()
+      .then((list) => {
+        if (alive) setSystemFonts(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (systemFonts.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const suggested = suggestFontEntry(systemFonts, node);
+        const excludeFile = suggested?.matchedFamily ? suggested.entry.file : undefined;
+        const replacements = suggestReplacementFonts(systemFonts, node, excludeFile, 3).map((item) => ({
+          name: item.name,
+          fontFamily: item.fontFamily,
+          format: item.format,
+        }));
+        const rawFirst = node.fontFamily.split(',')[0]?.trim().replace(/^["']|["']$/g, '').toLowerCase() ?? '';
+        const isGeneric =
+          !rawFirst ||
+          ['sans-serif', 'serif', 'monospace', 'system-ui', 'cursive', 'fantasy', 'inherit'].includes(rawFirst);
+
+        if (!isGeneric && (!suggested || !suggested.matchedFamily)) {
+          if (!cancelled) {
+            setFontAudit({ status: 'uninstalled', matched: suggested?.entry, replacements });
+          }
+          return;
+        }
+        if (!suggested) return;
+        const report = node.text.trim()
+          ? await checkFontCoverageViaServer({
+              file: suggested.entry.file,
+              faceIndex: suggested.entry.faceIndex ?? 0,
+              text: node.text,
+            })
+          : null;
+        if (cancelled) return;
+        if (report && report.missing.length > 0) {
+          setFontAudit({ status: 'missing', matched: suggested.entry, coverage: report, replacements });
+        } else {
+          setFontAudit({ status: 'ok', matched: suggested.entry, coverage: report ?? undefined, replacements: [] });
+        }
+      })();
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [systemFonts, node.fontFamily, node.fontWeight, node.italic, node.text]);
+
+  const filteredSystemFonts = useMemo(() => {
+    if (!fontOpen || systemFonts.length === 0) return [];
+    const q = fontQuery.trim().toLowerCase();
+    const seen = new Set<string>();
+    const out: { entry: ServerFontListEntry; cssFamily: string; label: string }[] = [];
+    for (const entry of systemFonts) {
+      const cssFamily = fontEntryToCssFamily(entry);
+      const label = cssFamily.split(',')[0].replace(/^"|"$/g, '');
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      if (q && !label.toLowerCase().includes(q) && !entry.name.toLowerCase().includes(q) && !entry.file.toLowerCase().includes(q)) {
+        continue;
+      }
+      seen.add(key);
+      out.push({ entry, cssFamily, label });
+      if (out.length >= 40) break;
+    }
+    return out;
+  }, [fontOpen, systemFonts, fontQuery]);
 
   /** 把这个文字节点转成矢量路径（走本地字体解析服务） */
   const outlineThis = async () => {
@@ -1434,6 +1527,52 @@ function TextEditor({
                       <span style={{ fontFamily: 'var(--font)', fontSize: 10.5, color: 'var(--muted)', marginLeft: 8 }}>{f.label}</span>
                     </button>
                   ))}
+                  {systemFonts.length > 0 && (
+                    <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--line)', background: 'var(--c-surface-2, #f8fafc)' }}>
+                      <div className="hint" style={{ fontSize: 10.5, marginBottom: 4 }}>
+                        本机已装字体（{systemFonts.length} 个字面 · 支持 TTF / OTF / TTC）
+                      </div>
+                      <input
+                        className="input"
+                        style={{ width: '100%', height: 24, fontSize: 11.5, padding: '2px 7px' }}
+                        placeholder="搜索本机字体名或文件名…"
+                        value={fontQuery}
+                        onChange={(e) => setFontQuery(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </div>
+                  )}
+                  {filteredSystemFonts.map(({ entry, cssFamily, label }) => (
+                    <button
+                      key={`${entry.file}-${entry.faceIndex ?? 0}`}
+                      onClick={() => {
+                        onPatch({ fontFamily: cssFamily } as Partial<SceneNode>);
+                        setFontOpen(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '5px 8px',
+                        border: 0,
+                        borderBottom: '1px solid var(--line)',
+                        background: node.fontFamily === cssFamily ? 'var(--brand-weak)' : 'transparent',
+                        cursor: 'pointer',
+                        color: 'var(--ink)',
+                      }}
+                    >
+                      <span style={{ fontFamily: cssFamily, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {label}
+                      </span>
+                      <span style={{ fontFamily: 'var(--font)', fontSize: 10, color: 'var(--muted)', flex: 'none' }}>
+                        {(entry.format ?? 'ttf').toUpperCase()}
+                        {entry.hasKerning ? ' · 字距' : ''}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -1451,6 +1590,52 @@ function TextEditor({
               onCommit={(v) => onPatch({ fontWeight: Number(v) } as Partial<SceneNode>)}
             />
           </Row>
+          {fontAudit.status === 'ok' && fontAudit.matched && (
+            <div className="hint" style={{ fontSize: 10.5, marginTop: 4, color: 'var(--ok)' }}>
+              ✓ 已匹配本机字体：{fontAudit.matched.name} · {(fontAudit.matched.format ?? 'ttf').toUpperCase()}
+              {fontAudit.matched.hasKerning ? ' · 支持字距' : ''}
+            </div>
+          )}
+          {fontAudit.status === 'uninstalled' && (
+            <div className="text-overflow-warn" style={{ marginTop: 6 }}>
+              <div>本机未安装当前字体，转曲或跨设备导出可能回退跑版。</div>
+              {fontAudit.replacements.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                  {fontAudit.replacements.slice(0, 2).map((rep) => (
+                    <button
+                      key={rep.fontFamily}
+                      className="btn btn-sm"
+                      onClick={() => onPatch({ fontFamily: rep.fontFamily } as Partial<SceneNode>)}
+                    >
+                      换为 {rep.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {fontAudit.status === 'missing' && fontAudit.coverage && (
+            <div className="text-overflow-warn" style={{ marginTop: 6 }}>
+              <div>
+                当前字体「{fontAudit.coverage.fontName}」缺少 <b>{fontAudit.coverage.missing.length}</b> 个字形（
+                {fontAudit.coverage.missing.slice(0, 6).join('、')}
+                {fontAudit.coverage.missing.length > 6 ? '…' : ''}），转曲或导出可能缺字。
+              </div>
+              {fontAudit.replacements.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                  {fontAudit.replacements.slice(0, 2).map((rep) => (
+                    <button
+                      key={rep.fontFamily}
+                      className="btn btn-sm"
+                      onClick={() => onPatch({ fontFamily: rep.fontFamily } as Partial<SceneNode>)}
+                    >
+                      换为 {rep.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <div style={{ marginTop: 6 }}>
           <Row>

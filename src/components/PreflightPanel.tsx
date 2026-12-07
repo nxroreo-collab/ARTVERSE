@@ -3,8 +3,16 @@
  *
  * 只负责展示，不跑检查（检查在 ExportDialog 里自动触发）。
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { PreflightIssue, PreflightLevel } from '../export/preflight.ts';
+
+export interface FontReplaceRequest {
+  nodeId?: string;
+  fromFamily: string;
+  toFamily: string;
+  toLabel: string;
+  applyAll: boolean;
+}
 
 interface LevelMeta {
   label: string;
@@ -25,11 +33,14 @@ export function PreflightPanel({
   issues,
   running,
   onLocate,
+  onReplaceFont,
 }: {
   issues: PreflightIssue[];
   running?: boolean;
   onLocate?: (nodeId: string) => void;
+  onReplaceFont?: (req: FontReplaceRequest) => void;
 }) {
+  const [selectedTargets, setSelectedTargets] = useState<Record<string, string>>({});
   const groups = useMemo(
     () =>
       LEVELS.map((level) => ({
@@ -113,32 +124,122 @@ export function PreflightPanel({
                 {group.meta.label}（{group.items.length}）
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                {group.items.map((item, index) => (
-                  <div
-                    key={`${item.code}-${item.nodeId ?? 'page'}-${index}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 8,
-                      padding: '6px 8px',
-                      borderRadius: 7,
-                      background: '#f9fafb',
-                      border: '1px solid var(--line)',
-                    }}
-                  >
-                    <div style={{ flex: 1, fontSize: 12.3, lineHeight: 1.55, color: 'var(--ink-2)' }}>{item.message}</div>
-                    {item.nodeId && onLocate && (
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => onLocate(item.nodeId as string)}
-                        title="在画布中选中并定位到该元素"
-                        style={{ flex: 'none' }}
-                      >
-                        定位
-                      </button>
-                    )}
-                  </div>
-                ))}
+                {group.items.map((item, index) => {
+                  const rowKey = `${item.code}-${item.nodeId ?? 'page'}-${index}`;
+                  const fix = item.fontFix;
+                  const candidates = fix?.suggestedFonts ?? [];
+                  const chosenFamily =
+                    selectedTargets[rowKey] && candidates.some((c) => c.fontFamily === selectedTargets[rowKey])
+                      ? selectedTargets[rowKey]
+                      : (candidates[0]?.fontFamily ?? '');
+                  const chosenOption = candidates.find((c) => c.fontFamily === chosenFamily) ?? candidates[0];
+
+                  return (
+                    <div
+                      key={rowKey}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '6px 8px',
+                        borderRadius: 7,
+                        background: '#f9fafb',
+                        border: '1px solid var(--line)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                        <div style={{ flex: 1, fontSize: 12.3, lineHeight: 1.55, color: 'var(--ink-2)' }}>{item.message}</div>
+                        {item.nodeId && onLocate && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => onLocate(item.nodeId as string)}
+                            title="在画布中选中并定位到该元素"
+                            style={{ flex: 'none' }}
+                          >
+                            定位
+                          </button>
+                        )}
+                      </div>
+                      {fix && onReplaceFont && candidates.length > 0 && chosenOption && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            flexWrap: 'wrap',
+                            paddingTop: 5,
+                            borderTop: '1px dashed var(--line)',
+                          }}
+                        >
+                          <span className="hint" style={{ fontSize: 11.2, flex: 'none' }}>
+                            一键替换：
+                          </span>
+                          <select
+                            aria-label="选择替代字体"
+                            value={chosenOption.fontFamily}
+                            onChange={(e) =>
+                              setSelectedTargets((prev) => ({
+                                ...prev,
+                                [rowKey]: e.target.value,
+                              }))
+                            }
+                            style={{
+                              height: 24,
+                              fontSize: 11.5,
+                              borderRadius: 5,
+                              border: '1px solid var(--line)',
+                              background: '#fff',
+                              color: 'var(--ink)',
+                              padding: '0 6px',
+                              maxWidth: 190,
+                            }}
+                          >
+                            {candidates.map((cand) => (
+                              <option key={cand.fontFamily} value={cand.fontFamily}>
+                                {cand.name}
+                                {cand.format ? ` (${cand.format.toUpperCase()})` : ''}
+                                {cand.hasKerning ? ' · 字距' : ''}
+                              </option>
+                            ))}
+                          </select>
+                          {item.nodeId && (
+                            <button
+                              className="btn btn-sm"
+                              style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
+                              onClick={() =>
+                                onReplaceFont({
+                                  nodeId: item.nodeId,
+                                  fromFamily: fix.currentFamily,
+                                  toFamily: chosenOption.fontFamily,
+                                  toLabel: chosenOption.name,
+                                  applyAll: false,
+                                })
+                              }
+                            >
+                              替换此项
+                            </button>
+                          )}
+                          <button
+                            className="btn btn-sm"
+                            style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
+                            title="将整份文档中使用相同字体的文本全部替换为所选字体（支持 Ctrl+Z 撤销）"
+                            onClick={() =>
+                              onReplaceFont({
+                                nodeId: item.nodeId,
+                                fromFamily: fix.currentFamily,
+                                toFamily: chosenOption.fontFamily,
+                                toLabel: chosenOption.name,
+                                applyAll: true,
+                              })
+                            }
+                          >
+                            全稿替换
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}

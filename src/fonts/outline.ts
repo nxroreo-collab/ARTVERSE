@@ -13,8 +13,8 @@
  * - 文字基线在渲染器里是 `y = node.y + fontSize * 0.86`（renderText 的 tspan y），
  *   所以节点内的变换是：x' = dx + fontSize * x，y' = fontSize*0.86 + lineIndex*lineH + fontSize * y。
  *
- * 已知限制（如实说明）：
- * - 不读 GPOS/kern，拉丁字符没有 kerning；
+ * 能力与限制说明：
+ * - 支持 TrueType（.ttf / .ttc 多字面）与 OpenType CFF（.otf）解析，以及 kern + GPOS 字距调整；
  * - 富文本 runs（同一节点多字号/多色）只按节点基础样式转曲；
  * - 沿路径文字（pathId）、自动换行两端对齐、段间距等特殊排版只做近似。
  */
@@ -129,25 +129,52 @@ export async function outlineTextViaServer(opts: {
   }
 }
 
-/** 毫秒级缺字检测：查询指定字体文件对一段文案的字形覆盖率与缺字清单 */
+const coverageCache = new Map<string, FontCoverageReport>();
+const MAX_COVERAGE_CACHE = 400;
+
+/** 毫秒级缺字检测：查询指定字体文件对一段文案的字形覆盖率与缺字清单（含去重缓存） */
 export async function checkFontCoverageViaServer(opts: {
   file: string;
   text: string;
   faceIndex?: number;
 }): Promise<FontCoverageReport | null> {
+  const faceIndex = opts.faceIndex ?? 0;
+  // 按去重排序后的非空白字符作为缓存键，文案微调或重复检查直接零请求命中
+  const uniqueChars = [...new Set([...opts.text].filter((ch) => !/^\s$/.test(ch)))].sort().join('');
+  if (!uniqueChars) {
+    return {
+      file: opts.file,
+      faceIndex,
+      fontName: opts.file,
+      format: opts.file.toLowerCase().endsWith('.otf') ? 'otf' : opts.file.toLowerCase().endsWith('.ttc') ? 'ttc' : 'ttf',
+      hasKerning: false,
+      totalUnique: 0,
+      supported: 0,
+      missing: [],
+    };
+  }
+  const cacheKey = `${opts.file}#${faceIndex}|${uniqueChars}`;
+  const cached = coverageCache.get(cacheKey);
+  if (cached) return cached;
+
   try {
     const res = await fetch(`${API_BASE}/fonts/check`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         file: opts.file,
-        faceIndex: opts.faceIndex ?? 0,
-        text: opts.text,
+        faceIndex,
+        text: uniqueChars,
       }),
     });
     if (!res.ok) return null;
     const payload = (await res.json()) as { data?: FontCoverageReport };
-    return payload.data ?? null;
+    const report = payload.data ?? null;
+    if (report) {
+      if (coverageCache.size >= MAX_COVERAGE_CACHE) coverageCache.clear();
+      coverageCache.set(cacheKey, report);
+    }
+    return report;
   } catch {
     return null;
   }
@@ -331,13 +358,28 @@ function familyMatchScore(familyRaw: string, font: ServerFontListEntry): number 
   return 0;
 }
 
+export interface SuggestedFontMatch {
+  entry: ServerFontListEntry;
+  /** 是否与节点显式声明的 fontFamily 存在真实名称/别名匹配（false 表示仅靠回退规则推荐） */
+  matchedFamily: boolean;
+}
+
+/** 把服务端字体条目的显示名规范化为可直接写入 TextNode.fontFamily 的 CSS 字体栈 */
+export function fontEntryToCssFamily(entry: ServerFontListEntry): string {
+  // 去掉常见字重/斜体尾缀（如 "Microsoft YaHei Bold" -> "Microsoft YaHei"），确保浏览器 CSS fontFamily 可命中
+  const cleaned = entry.name
+    .replace(/\s+(Regular|Bold|Italic|Bold Italic|Light|Medium|SemiBold|Semibold|Black|Heavy|Thin|ExtraLight|ExtraBold|Oblique)$/i, '')
+    .trim();
+  const base = cleaned || entry.name || entry.file.replace(/\.(ttf|ttc|otf)$/i, '');
+  const quoted = /[\s"']/.test(base) ? `"${base.replace(/"/g, '')}"` : base;
+  return `${quoted}, sans-serif`;
+}
+
 /**
- * 给一个文字节点推荐最合适的本机字体文件（Inspector 字体下拉 / 转曲字体选择用）。
- * 规则：族名精确匹配 > 文件名匹配 > 拆词/中文别名 > 字重与斜体偏好 > 中文文本偏好中文字体。
- * 都匹配不上时：中文文本取最贴近字重的中文字体，否则取列表第一个。
+ * 给一个文字节点推荐最合适的本机字体条目（含 TTC faceIndex 与是否精确命中 fontFamily）。
  */
-export function suggestFontFile(fonts: ServerFontListEntry[], node: TextNode): string {
-  if (fonts.length === 0) return '';
+export function suggestFontEntry(fonts: ServerFontListEntry[], node: TextNode): SuggestedFontMatch | null {
+  if (fonts.length === 0) return null;
   const text = node.text ?? '';
   const cjkText = hasCjkText(text);
   const families = rawFamilyNames(node.fontFamily).filter((raw) => !GENERIC_FAMILIES.has(normalizeFontName(raw)));
@@ -376,9 +418,10 @@ export function suggestFontFile(fonts: ServerFontListEntry[], node: TextNode): s
       (a, b) =>
         familyScores[b.index] - familyScores[a.index] ||
         a.font.name.length - b.font.name.length ||
-        a.font.file.localeCompare(b.font.file, 'en'),
+        a.font.file.localeCompare(b.font.file, 'en') ||
+        (a.font.faceIndex ?? 0) - (b.font.faceIndex ?? 0),
     );
-    return pool[0].font.file;
+    return { entry: pool[0].font, matchedFamily: true };
   }
 
   // 没有可匹配的族名：中文文本优先中文字体（按常见程度），其次看字重
@@ -400,25 +443,94 @@ export function suggestFontFile(fonts: ServerFontListEntry[], node: TextNode): s
       (a, b) =>
         cjkFallbackPreference(b) - cjkFallbackPreference(a) ||
         a.name.length - b.name.length ||
-        a.file.localeCompare(b.file, 'en'),
+        a.file.localeCompare(b.file, 'en') ||
+        (a.faceIndex ?? 0) - (b.faceIndex ?? 0),
     );
   }
-  return candidates[0].file;
+  return { entry: candidates[0], matchedFamily: false };
+}
+
+/**
+ * 为存在缺字或未安装字体的文本节点推荐替代本机字体清单（按族名去重，优先覆盖中文与常用印刷字体）。
+ */
+export function suggestReplacementFonts(
+  fonts: ServerFontListEntry[],
+  node: TextNode,
+  excludeFile?: string,
+  limit = 5,
+): { name: string; fontFamily: string; file: string; faceIndex: number; format?: 'ttf' | 'ttc' | 'otf'; hasKerning?: boolean }[] {
+  if (fonts.length === 0) return [];
+  const cjkText = hasCjkText(node.text ?? '');
+  const wantBold = (node.fontWeight ?? 400) >= 600;
+  const sorted = [...fonts].sort((a, b) => {
+    const cjkA = cjkText ? (isCjkFont(a) ? 1 : 0) : 0;
+    const cjkB = cjkText ? (isCjkFont(b) ? 1 : 0) : 0;
+    if (cjkB !== cjkA) return cjkB - cjkA;
+    const prefDiff = cjkFallbackPreference(b) - cjkFallbackPreference(a);
+    if (prefDiff !== 0) return prefDiff;
+    const styleA = fontStyleHints(a);
+    const styleB = fontStyleHints(b);
+    const matchA = wantBold ? (styleA.bold ? 1 : 0) : !styleA.bold && !styleA.light && !styleA.italic ? 1 : 0;
+    const matchB = wantBold ? (styleB.bold ? 1 : 0) : !styleB.bold && !styleB.light && !styleB.italic ? 1 : 0;
+    if (matchB !== matchA) return matchB - matchA;
+    return a.name.length - b.name.length || a.file.localeCompare(b.file, 'en');
+  });
+
+  const out: { name: string; fontFamily: string; file: string; faceIndex: number; format?: 'ttf' | 'ttc' | 'otf'; hasKerning?: boolean }[] = [];
+  const seenFamily = new Set<string>();
+  const currentNorm = normalizeFontName(rawFamilyNames(node.fontFamily)[0] ?? '');
+  for (const font of sorted) {
+    if (excludeFile && font.file === excludeFile && (font.faceIndex ?? 0) === 0) continue;
+    const cssFamily = fontEntryToCssFamily(font);
+    const norm = normalizeFontName(cssFamily.split(',')[0]);
+    if (!norm || norm === currentNorm || seenFamily.has(norm)) continue;
+    seenFamily.add(norm);
+    out.push({
+      name: cssFamily.split(',')[0].replace(/^"|"$/g, ''),
+      fontFamily: cssFamily,
+      file: font.file,
+      faceIndex: font.faceIndex ?? 0,
+      format: font.format,
+      hasKerning: font.hasKerning,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * 给一个文字节点推荐最合适的本机字体文件（Inspector 字体下拉 / 转曲字体选择用）。
+ * 规则：族名精确匹配 > 文件名匹配 > 拆词/中文别名 > 字重与斜体偏好 > 中文文本偏好中文字体。
+ * 都匹配不上时：中文文本取最贴近字重的中文字体，否则取列表第一个。
+ */
+export function suggestFontFile(fonts: ServerFontListEntry[], node: TextNode): string {
+  return suggestFontEntry(fonts, node)?.entry.file ?? '';
+}
+
+interface FontRef {
+  file: string;
+  faceIndex: number;
 }
 
 interface NodeFontChoice {
-  primary: string;
-  fallback?: string;
+  primary: FontRef | null;
+  fallback?: FontRef;
 }
 
-/** 转曲时选字体：主字体用 suggestFontFile；中文文本再准备一个中文字体作为缺字备选 */
+/** 转曲时选字体：主字体用 suggestFontEntry（保留 TTC faceIndex）；中文文本再准备一个中文字体作为缺字备选 */
 function resolveNodeFont(fonts: ServerFontListEntry[], node: TextNode, explicit?: string): NodeFontChoice {
-  if (explicit) return { primary: explicit };
-  if (fonts.length === 0) return { primary: '' };
-  const primary = suggestFontFile(fonts, node);
+  if (explicit) return { primary: { file: explicit, faceIndex: 0 } };
+  if (fonts.length === 0) return { primary: null };
+  const suggested = suggestFontEntry(fonts, node);
+  if (!suggested) return { primary: null };
+  const primary: FontRef = { file: suggested.entry.file, faceIndex: suggested.entry.faceIndex ?? 0 };
   const cjkText = hasCjkText(node.text ?? '');
-  const fallback = cjkText ? pickCjkFont(fonts, node) : '';
-  return { primary, fallback: fallback && fallback !== primary ? fallback : undefined };
+  const fallbackEntry = cjkText ? pickCjkFontEntry(fonts, node) : null;
+  const fallback: FontRef | undefined =
+    fallbackEntry && (fallbackEntry.file !== primary.file || (fallbackEntry.faceIndex ?? 0) !== primary.faceIndex)
+      ? { file: fallbackEntry.file, faceIndex: fallbackEntry.faceIndex ?? 0 }
+      : undefined;
+  return { primary, fallback };
 }
 
 /** 没有族名线索时的中文回退优先级（按常见程度） */
@@ -443,9 +555,9 @@ function cjkFallbackPreference(font: ServerFontListEntry): number {
   return 0;
 }
 
-function pickCjkFont(fonts: ServerFontListEntry[], node: TextNode): string {
+function pickCjkFontEntry(fonts: ServerFontListEntry[], node: TextNode): ServerFontListEntry | null {
   const cjkFonts = fonts.filter(isCjkFont);
-  if (cjkFonts.length === 0) return '';
+  if (cjkFonts.length === 0) return null;
   const families = rawFamilyNames(node.fontFamily).filter((raw) => !GENERIC_FAMILIES.has(normalizeFontName(raw)));
   const scored = cjkFonts.map((font) => {
     let score = 0;
@@ -469,9 +581,10 @@ function pickCjkFont(fonts: ServerFontListEntry[], node: TextNode): string {
       b.score - a.score ||
       cjkFallbackPreference(b.font) - cjkFallbackPreference(a.font) ||
       a.font.name.length - b.font.name.length ||
-      a.font.file.localeCompare(b.font.file, 'en'),
+      a.font.file.localeCompare(b.font.file, 'en') ||
+      (a.font.faceIndex ?? 0) - (b.font.faceIndex ?? 0),
   );
-  return finalPool[0].font.file;
+  return finalPool[0].font;
 }
 
 /* ------------------------------------------------------------------ 单个文字节点 → PathNode */
@@ -484,7 +597,7 @@ interface OutlinedNodeResult {
   missing: number;
 }
 
-async function outlineOneTextNode(node: TextNode, file: string): Promise<OutlinedNodeResult | null> {
+async function outlineOneTextNode(node: TextNode, ref: FontRef): Promise<OutlinedNodeResult | null> {
   // 沿路径文字无法用直线 path 复刻，交给调用方按「跳过」处理
   if (node.pathId) return null;
 
@@ -501,7 +614,13 @@ async function outlineOneTextNode(node: TextNode, file: string): Promise<Outline
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line) continue;
-    const result = await outlineTextViaServer({ file, text: line, letterSpacing: letterSpacingEm });
+    const result = await outlineTextViaServer({
+      file: ref.file,
+      faceIndex: ref.faceIndex,
+      text: line,
+      letterSpacing: letterSpacingEm,
+      kerning: true,
+    });
     if (!result) return null;
     missing += result.missing.length;
     if (!result.d) continue;
@@ -544,13 +663,20 @@ async function outlineOneTextNode(node: TextNode, file: string): Promise<Outline
 async function outlineTextNode(node: TextNode, fonts: ServerFontListEntry[], explicit?: string, strict = false): Promise<PathNode | null> {
   const choice = resolveNodeFont(fonts, node, explicit);
   if (!choice.primary) return null;
-  if(strict && !explicit){
-    const chosen=fonts.find(f=>f.file===choice.primary);
-    if(!chosen || !rawFamilyNames(node.fontFamily).some(family=>familyMatchScore(family,chosen)>0)) return null;
+  if (strict && !explicit) {
+    const chosen = fonts.find(
+      (f) => f.file === choice.primary!.file && (f.faceIndex ?? 0) === choice.primary!.faceIndex,
+    );
+    if (!chosen || !rawFamilyNames(node.fontFamily).some((family) => familyMatchScore(family, chosen) > 0)) return null;
   }
   const first = await outlineOneTextNode(node, choice.primary);
   if (!first) return null;
-  if (!strict && first.missing > 0 && choice.fallback && choice.fallback !== choice.primary) {
+  if (
+    !strict &&
+    first.missing > 0 &&
+    choice.fallback &&
+    (choice.fallback.file !== choice.primary.file || choice.fallback.faceIndex !== choice.primary.faceIndex)
+  ) {
     const retry = await outlineOneTextNode(node, choice.fallback);
     if (retry && retry.missing < first.missing) return strict && retry.missing ? null : retry.pathNode;
   }

@@ -14,6 +14,13 @@
 import type { DesignDocument, Page, SceneNode, TextNode } from '../shared/design-schema.ts';
 import { unionBounds, walkNodes } from '../shared/design-schema.ts';
 import { measureTextBlock, textWidth, wrapLines } from '../render/svg.ts';
+import {
+  checkFontCoverageViaServer,
+  listFonts,
+  suggestFontEntry,
+  suggestReplacementFonts,
+} from '../fonts/outline.ts';
+import type { FontCoverageReport, ServerFontListEntry } from '../fonts/outline.ts';
 import type { ExportFormat, ExportRange } from './types.ts';
 import {
   RASTER_MAX_PIXELS,
@@ -25,12 +32,37 @@ import {
 
 export type PreflightLevel = 'error' | 'warn' | 'info';
 
+export interface FontReplacementOption {
+  name: string;
+  fontFamily: string;
+  format?: 'ttf' | 'ttc' | 'otf';
+  hasKerning?: boolean;
+}
+
+export interface PreflightFontFix {
+  /** 节点当前声明的 fontFamily */
+  currentFamily: string;
+  /** 本机实际匹配到的字体名（若已装但缺字） */
+  matchedFont?: string;
+  /** 缺失字符列表（仅缺字问题有） */
+  missingChars?: string[];
+  /** 可一键替换的本机已装推荐字体 */
+  suggestedFonts: FontReplacementOption[];
+}
+
 export interface PreflightIssue {
   level: PreflightLevel;
   code: string;
   message: string;
   /** 可定位的节点 id（仅元素级问题才有） */
   nodeId?: string;
+  /** 字体类问题的一键修复建议（供 PreflightPanel 渲染替换按钮） */
+  fontFix?: PreflightFontFix;
+}
+
+export interface PreflightFontAuditProvider {
+  listFonts: () => Promise<ServerFontListEntry[]>;
+  checkCoverage: (opts: { file: string; text: string; faceIndex?: number }) => Promise<FontCoverageReport | null>;
 }
 
 export interface PreflightOptions {
@@ -42,6 +74,12 @@ export interface PreflightOptions {
   withBleed: boolean;
   dpi: number;
   scale: number;
+  /** 是否开启了导出文字转曲（开启时缺字会升格为 error） */
+  outlineText?: boolean;
+  /** 是否调用服务端做本机字体存在性与缺字检查（浏览器环境默认 true，离线自动回落白名单） */
+  checkFonts?: boolean;
+  /** 可注入的字体校验实现（单测零网络验证用） */
+  fontAuditProvider?: PreflightFontAuditProvider;
 }
 
 export interface PreflightResult {
@@ -165,8 +203,20 @@ function probeImageSize(src: string): Promise<{ width: number; height: number } 
 
 /* ------------------------------------------------------------------ 主流程 */
 
-function issue(level: PreflightLevel, code: string, message: string, nodeId?: string): PreflightIssue {
-  return nodeId ? { level, code, message, nodeId } : { level, code, message };
+function issue(
+  level: PreflightLevel,
+  code: string,
+  message: string,
+  nodeId?: string,
+  fontFix?: PreflightFontFix,
+): PreflightIssue {
+  return {
+    level,
+    code,
+    message,
+    ...(nodeId ? { nodeId } : {}),
+    ...(fontFix ? { fontFix } : {}),
+  };
 }
 
 function nodeLabel(node: SceneNode, fallback: string): string {
@@ -196,6 +246,8 @@ interface CheckContext {
   opts: PreflightOptions;
   issues: PreflightIssue[];
   checked: number;
+  /** 收集可见文本节点，待页面遍历完成后统一做本机字体存在性与缺字检查 */
+  textNodes: TextNode[];
 }
 
 async function checkPageImagesAndText(ctx: CheckContext, page: Page, pageIndex: number): Promise<void> {
@@ -226,17 +278,7 @@ async function checkPageImagesAndText(ctx: CheckContext, page: Page, pageIndex: 
     if (node.type === 'text') {
       ctx.checked += 1;
       checkText(ctx, node, page, pageIndex);
-      const unlisted = firstUnlistedFamily(node.fontFamily);
-      if (unlisted) {
-        ctx.issues.push(
-          issue(
-            'warn',
-            'font-whitelist',
-            `文本「${nodeLabel(node, '文本')}」使用的字体族「${unlisted}」不在常见字体白名单内，导出环境可能回退字体导致跑版。`,
-            node.id,
-          ),
-        );
-      }
+      ctx.textNodes.push(node);
       return;
     }
     if ('fill' in node && node.fill.kind === 'image') {
@@ -445,8 +487,120 @@ function sortIssues(issues: PreflightIssue[]): PreflightIssue[] {
   return [...issues].sort((a, b) => order[a.level] - order[b.level]);
 }
 
+/**
+ * 真实本机字体验证与缺字探测：
+ * - 浏览器环境或注入了 fontAuditProvider 时，查询本机已安装字体清单并通过 /api/fonts/check 检测实际字形覆盖率；
+ * - 离线或纯 Node 单测环境下静默回落到常见字体白名单检查，不产生额外错误。
+ */
+async function checkFontsAndGlyphs(ctx: CheckContext): Promise<void> {
+  if (ctx.textNodes.length === 0) return;
+
+  const allowRemote =
+    ctx.opts.checkFonts !== false &&
+    (Boolean(ctx.opts.fontAuditProvider) || typeof window !== 'undefined');
+
+  const provider: PreflightFontAuditProvider | null = allowRemote
+    ? (ctx.opts.fontAuditProvider ?? {
+        listFonts,
+        checkCoverage: checkFontCoverageViaServer,
+      })
+    : null;
+
+  let installedFonts: ServerFontListEntry[] | null = null;
+  if (provider) {
+    try {
+      const list = await provider.listFonts();
+      if (list.length > 0) installedFonts = list;
+    } catch {
+      installedFonts = null;
+    }
+  }
+
+  // 服务端不可用时，回落到原有白名单提示
+  if (!installedFonts || !provider) {
+    for (const node of ctx.textNodes) {
+      const unlisted = firstUnlistedFamily(node.fontFamily);
+      if (unlisted) {
+        ctx.issues.push(
+          issue(
+            'warn',
+            'font-whitelist',
+            `文本「${nodeLabel(node, '文本')}」使用的字体族「${unlisted}」不在常见字体白名单内，导出环境可能回退字体导致跑版。`,
+            node.id,
+          ),
+        );
+      }
+    }
+    return;
+  }
+
+  // 逐文本节点做真实匹配与缺字检测（同字体+同字符集由 provider 内部缓存，毫秒级完成）
+  const strictGlyphs = Boolean(ctx.opts.outlineText) || ctx.opts.format === 'dxf';
+  const tasks = ctx.textNodes.map(async (node) => {
+    const concreteFamilies = parseFamilies(node.fontFamily).filter((family) => !GENERIC_FAMILIES.has(family));
+    const suggested = suggestFontEntry(installedFonts, node);
+    const excludeFile = suggested?.matchedFamily ? suggested.entry.file : undefined;
+    const replacements = suggestReplacementFonts(installedFonts, node, excludeFile, 5).map((item) => ({
+      name: item.name,
+      fontFamily: item.fontFamily,
+      format: item.format,
+      hasKerning: item.hasKerning,
+    }));
+
+    // 1. 声明了具体字体族，但在本机已装字体中未命中任何对应文件
+    if (concreteFamilies.length > 0 && (!suggested || !suggested.matchedFamily)) {
+      const declared = node.fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '') || concreteFamilies[0];
+      ctx.issues.push(
+        issue(
+          'warn',
+          'font-not-installed',
+          `文本「${nodeLabel(node, '文本')}」使用的字体「${declared}」在本机未找到对应字体文件，转曲或跨设备导出可能回退导致跑版。`,
+          node.id,
+          {
+            currentFamily: node.fontFamily,
+            suggestedFonts: replacements,
+          },
+        ),
+      );
+      return;
+    }
+
+    // 2. 已命中本机字体 → 调用 /api/fonts/check 检测文本是否有缺字
+    if (!suggested || !node.text.trim()) return;
+    const report = await provider.checkCoverage({
+      file: suggested.entry.file,
+      faceIndex: suggested.entry.faceIndex ?? 0,
+      text: node.text,
+    });
+    if (!report || report.missing.length === 0) return;
+
+    const preview =
+      report.missing.slice(0, 8).join('、') +
+      (report.missing.length > 8 ? ` 等 ${report.missing.length} 个` : '');
+    const fmtTag = report.format ? report.format.toUpperCase() : '';
+    ctx.issues.push(
+      issue(
+        strictGlyphs ? 'error' : 'warn',
+        'font-missing-glyphs',
+        `文本「${nodeLabel(node, '文本')}」在字体「${report.fontName}${fmtTag ? ` (${fmtTag})` : ''}」中缺少 ${report.missing.length} 个字形（${preview}），${
+          strictGlyphs ? '转曲或矢量导出将丢失字符' : '导出可能出现回退混排或豆腐块'
+        }。`,
+        node.id,
+        {
+          currentFamily: node.fontFamily,
+          matchedFont: report.fontName,
+          missingChars: report.missing,
+          suggestedFonts: replacements,
+        },
+      ),
+    );
+  });
+
+  await Promise.all(tasks);
+}
+
 export async function runPreflight(doc: DesignDocument, opts: PreflightOptions): Promise<PreflightResult> {
-  const ctx: CheckContext = { doc, opts, issues: [], checked: 0 };
+  const ctx: CheckContext = { doc, opts, issues: [], checked: 0, textNodes: [] };
   const pageIndices = opts.pageIndices.length > 0 ? opts.pageIndices : [0];
 
   for (const pageIndex of pageIndices) {
@@ -456,6 +610,7 @@ export async function runPreflight(doc: DesignDocument, opts: PreflightOptions):
     checkBleed(ctx, page, pageIndex);
     checkOutputSize(ctx, pageIndex);
   }
+  await checkFontsAndGlyphs(ctx);
 
   ctx.issues.push(
     issue(
