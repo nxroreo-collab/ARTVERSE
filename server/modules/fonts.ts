@@ -18,16 +18,16 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { OutlineResult } from '../lib/ttf.ts';
-import { FONT_DIR, listSystemFonts, outlineText } from '../lib/ttf.ts';
+import { FONT_DIR, checkFontCoverage, listSystemFonts, outlineText } from '../lib/ttf.ts';
 import { asRecord, badRequest, handler, HttpError, ok } from '../lib/http.ts';
 
 export const fontsRouter = Router();
 
 const MAX_TEXT_LENGTH = 2000;
-const MAX_FONTS = 300;
+const MAX_FONTS = 500;
 const MAX_FILE_NAME_LENGTH = 128;
 const CACHE_LIMIT = 400;
-const ALLOWED_EXT = /\.(ttf|ttc)$/i;
+const ALLOWED_EXT = /\.(ttf|ttc|otf)$/i;
 
 /* ------------------------------------------------------------------ 参数校验 */
 
@@ -42,7 +42,7 @@ function safeFontFile(raw: unknown): string {
   if (file.includes('/') || file.includes('\\')) throw badRequest('字段 file 只能是字体文件名，不能包含路径');
   if (file.includes(':')) throw badRequest('字段 file 不能包含盘符');
   if (path.isAbsolute(file) || file !== path.basename(file)) throw badRequest('字段 file 只能是字体文件名');
-  if (!ALLOWED_EXT.test(file)) throw badRequest('只支持 .ttf / .ttc 字体文件');
+  if (!ALLOWED_EXT.test(file)) throw badRequest('只支持 .ttf / .ttc / .otf 字体文件');
 
   const dir = path.resolve(FONT_DIR);
   const full = path.resolve(dir, file);
@@ -74,8 +74,8 @@ function optionalNumber(body: Record<string, unknown>, key: string, min: number,
 
 const outlineCache = new Map<string, OutlineResult>();
 
-function cacheKey(file: string, text: string, letterSpacing: number, lineHeight: number): string {
-  return `${file}\u0000${letterSpacing}\u0000${lineHeight}\u0000${text}`;
+function cacheKey(file: string, faceIndex: number, text: string, letterSpacing: number, lineHeight: number, kerning: boolean): string {
+  return `${file}#${faceIndex}\u0000${kerning ? 1 : 0}\u0000${letterSpacing}\u0000${lineHeight}\u0000${text}`;
 }
 
 function readCache(key: string): OutlineResult | undefined {
@@ -102,10 +102,36 @@ fontsRouter.get(
   handler((_req, res) => {
     const fonts = listSystemFonts()
       .filter((font) => ALLOWED_EXT.test(font.file))
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.file.localeCompare(b.file, 'en'))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN') || a.file.localeCompare(b.file, 'en') || a.faceIndex - b.faceIndex)
       .slice(0, MAX_FONTS)
-      .map((font) => ({ file: font.file, name: font.name, unitsPerEm: font.unitsPerEm, numGlyphs: font.numGlyphs }));
+      .map((font) => ({
+        file: font.file,
+        name: font.name,
+        faceIndex: font.faceIndex,
+        format: font.format,
+        unitsPerEm: font.unitsPerEm,
+        numGlyphs: font.numGlyphs,
+        hasKerning: font.hasKerning,
+      }));
     ok(res, fonts);
+  }),
+);
+
+fontsRouter.post(
+  '/fonts/check',
+  handler((req, res) => {
+    const body = asRecord(req.body);
+    if (typeof body.text !== 'string') throw badRequest('字段 text 必须是字符串');
+    if (body.text.length > MAX_TEXT_LENGTH) throw badRequest(`文字长度不能超过 ${MAX_TEXT_LENGTH} 个字符`);
+    const file = safeFontFile(body.file);
+    const faceIndex = Math.floor(optionalNumber(body, 'faceIndex', 0, 15) ?? 0);
+    try {
+      const coverage = checkFontCoverage({ file, faceIndex, text: body.text });
+      ok(res, coverage);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw badRequest(`字体解析失败：${reason}`);
+    }
   }),
 );
 
@@ -116,10 +142,12 @@ fontsRouter.post(
     if (typeof body.text !== 'string') throw badRequest('字段 text 必须是字符串');
     if (body.text.length > MAX_TEXT_LENGTH) throw badRequest(`文字长度不能超过 ${MAX_TEXT_LENGTH} 个字符`);
     const file = safeFontFile(body.file);
+    const faceIndex = Math.floor(optionalNumber(body, 'faceIndex', 0, 15) ?? 0);
     const letterSpacing = optionalNumber(body, 'letterSpacing', -100, 100) ?? 0;
     const lineHeight = optionalNumber(body, 'lineHeight', 0.1, 10) ?? 1.2;
+    const kerning = body.kerning !== false;
 
-    const key = cacheKey(file, body.text, letterSpacing, lineHeight);
+    const key = cacheKey(file, faceIndex, body.text, letterSpacing, lineHeight, kerning);
     const cached = readCache(key);
     if (cached) {
       ok(res, cached);
@@ -128,7 +156,7 @@ fontsRouter.post(
 
     let result: OutlineResult;
     try {
-      result = outlineText({ file, text: body.text, letterSpacing, lineHeight });
+      result = outlineText({ file, faceIndex, text: body.text, letterSpacing, lineHeight, kerning });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       throw badRequest(`字体解析失败：${reason}`);

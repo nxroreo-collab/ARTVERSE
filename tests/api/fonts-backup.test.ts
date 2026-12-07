@@ -44,9 +44,12 @@ test('GET /api/fonts 返回本机字体列表（数量 > 0，每条有 file/name
   for (const font of fonts) {
     assert.equal(typeof font.file, 'string');
     assert.ok(font.file.length > 0);
-    assert.match(font.file, /\.(ttf|ttc)$/i, `字体文件名应是 .ttf/.ttc：${font.file}`);
+    assert.match(font.file, /\.(ttf|ttc|otf)$/i, `字体文件名应是 .ttf/.ttc/.otf：${font.file}`);
     assert.equal(typeof font.name, 'string');
     assert.ok(font.name.length > 0, `字体 ${font.file} 缺少可读名称`);
+    assert.equal(typeof font.faceIndex, 'number');
+    assert.ok(['ttf', 'ttc', 'otf'].includes(font.format));
+    assert.equal(typeof font.hasKerning, 'boolean');
     assert.equal(typeof font.unitsPerEm, 'number');
     assert.ok(font.unitsPerEm > 0);
     assert.equal(typeof font.numGlyphs, 'number');
@@ -168,4 +171,61 @@ test('GET /api/backup → 200、application/zip、PK 开头，zip 内含 artvers
   );
   const firstUpload = zipEntry(entries, uploadEntries[0]);
   assert.ok(firstUpload.data.length > 0, '素材文件内容不应为空');
+});
+
+test('Phase 2 字体补强：POST /api/fonts/check 缺字探测、Kerning 字距生效与 TTC 多字面支持', async () => {
+  const fonts = await listFonts();
+  const asciiFont =
+    findFont(fonts, (font) => font.file.toLowerCase() === 'arial.ttf') ??
+    findFont(fonts, (font) => font.hasKerning && /\.ttf$/i.test(font.file)) ??
+    fonts[0];
+  assert.ok(asciiFont, '应能找到可用字体');
+
+  // 1) 缺字探测接口
+  const cov = await api(server.base, 'POST', '/fonts/check', {
+    file: asciiFont.file,
+    faceIndex: asciiFont.faceIndex,
+    text: 'ARTVERSE',
+  });
+  assert.equal(cov.status, 200);
+  assert.equal(cov.body.data.missing.length, 0);
+  assert.equal(cov.body.data.supported, cov.body.data.totalUnique);
+
+  // 路径穿越同样拦截
+  const badCov = await api(server.base, 'POST', '/fonts/check', { file: '..\\win.ini', text: 'A' });
+  assert.equal(badCov.status, 400);
+
+  // 2) Kerning 字距对比
+  const kernOn = await api(server.base, 'POST', '/fonts/outline', {
+    file: asciiFont.file,
+    faceIndex: asciiFont.faceIndex,
+    text: 'AVATAR WA To',
+    kerning: true,
+  });
+  const kernOff = await api(server.base, 'POST', '/fonts/outline', {
+    file: asciiFont.file,
+    faceIndex: asciiFont.faceIndex,
+    text: 'AVATAR WA To',
+    kerning: false,
+  });
+  assert.equal(kernOn.status, 200);
+  assert.equal(kernOff.status, 200);
+  if (asciiFont.hasKerning && kernOn.body.data.kerningApplied) {
+    assert.ok(
+      kernOn.body.data.advance < kernOff.body.data.advance,
+      `开启 kerning 后宽度应更紧凑（${kernOn.body.data.advance} vs ${kernOff.body.data.advance}）`,
+    );
+  }
+
+  // 3) 若本机存在多字面 TTC（如 Windows 的 msyh.ttc / simsun.ttc），验证 faceIndex > 0 也能正常枚举并转曲
+  const subFace = findFont(fonts, (font) => font.format === 'ttc' && font.faceIndex > 0);
+  if (subFace) {
+    const subOutline = await api(server.base, 'POST', '/fonts/outline', {
+      file: subFace.file,
+      faceIndex: subFace.faceIndex,
+      text: '标牌A',
+    });
+    assert.equal(subOutline.status, 200, `TTC 字面 #${subFace.faceIndex} 转曲失败`);
+    assert.ok(subOutline.body.data.d.length > 20);
+  }
 });

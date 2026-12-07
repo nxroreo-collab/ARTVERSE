@@ -27,11 +27,26 @@ const API_BASE = '/api';
 export interface ServerFontListEntry {
   file: string;
   name: string;
+  faceIndex?: number;
+  format?: 'ttf' | 'ttc' | 'otf';
+  hasKerning?: boolean;
 }
 
 export interface OutlinePathResult {
   d: string;
   advance: number;
+  missing: string[];
+  kerningApplied?: boolean;
+}
+
+export interface FontCoverageReport {
+  file: string;
+  faceIndex: number;
+  fontName: string;
+  format: 'ttf' | 'ttc' | 'otf';
+  hasKerning: boolean;
+  totalUnique: number;
+  supported: number;
   missing: string[];
 }
 
@@ -49,11 +64,21 @@ export async function listFonts(): Promise<ServerFontListEntry[]> {
         const list = Array.isArray(payload.data) ? payload.data : [];
         return list
           .map((item): ServerFontListEntry | null => {
-            const record = item as { file?: unknown; name?: unknown } | null;
+            const record = item as {
+              file?: unknown;
+              name?: unknown;
+              faceIndex?: unknown;
+              format?: unknown;
+              hasKerning?: unknown;
+            } | null;
             if (!record || typeof record.file !== 'string' || record.file === '') return null;
+            const fmt = record.format === 'ttf' || record.format === 'ttc' || record.format === 'otf' ? record.format : undefined;
             return {
               file: record.file,
               name: typeof record.name === 'string' && record.name !== '' ? record.name : record.file,
+              ...(typeof record.faceIndex === 'number' && Number.isInteger(record.faceIndex) ? { faceIndex: record.faceIndex } : {}),
+              ...(fmt ? { format: fmt } : {}),
+              ...(typeof record.hasKerning === 'boolean' ? { hasKerning: record.hasKerning } : {}),
             };
           })
           .filter((item): item is ServerFontListEntry => item !== null);
@@ -66,20 +91,30 @@ export async function listFonts(): Promise<ServerFontListEntry[]> {
   return fontListCache;
 }
 
-/** 单个文字串转 path；服务端不可用 / 解析失败返回 null（调用方按「跳过」处理） */
+/** 单个文字串转 path（支持 .ttf / .ttc 多字面 / .otf 及 kern/GPOS 字距调整）；服务端不可用返回 null */
 export async function outlineTextViaServer(opts: {
   file: string;
   text: string;
+  faceIndex?: number;
   letterSpacing?: number;
-}): Promise<{ d: string; advance: number; missing: string[] } | null> {
+  kerning?: boolean;
+}): Promise<OutlinePathResult | null> {
   try {
     const res = await fetch(`${API_BASE}/fonts/outline`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file: opts.file, text: opts.text, letterSpacing: opts.letterSpacing ?? 0 }),
+      body: JSON.stringify({
+        file: opts.file,
+        faceIndex: opts.faceIndex ?? 0,
+        text: opts.text,
+        letterSpacing: opts.letterSpacing ?? 0,
+        kerning: opts.kerning !== false,
+      }),
     });
     if (!res.ok) return null;
-    const payload = (await res.json()) as { data?: { d?: unknown; advance?: unknown; missing?: unknown } };
+    const payload = (await res.json()) as {
+      data?: { d?: unknown; advance?: unknown; missing?: unknown; kerningApplied?: unknown };
+    };
     const data = payload.data;
     if (!data || typeof data.d !== 'string') return null;
     const advance = Number(data.advance);
@@ -87,7 +122,32 @@ export async function outlineTextViaServer(opts: {
       d: data.d,
       advance: Number.isFinite(advance) ? advance : 0,
       missing: Array.isArray(data.missing) ? data.missing.map((item) => String(item)) : [],
+      kerningApplied: Boolean(data.kerningApplied),
     };
+  } catch {
+    return null;
+  }
+}
+
+/** 毫秒级缺字检测：查询指定字体文件对一段文案的字形覆盖率与缺字清单 */
+export async function checkFontCoverageViaServer(opts: {
+  file: string;
+  text: string;
+  faceIndex?: number;
+}): Promise<FontCoverageReport | null> {
+  try {
+    const res = await fetch(`${API_BASE}/fonts/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        file: opts.file,
+        faceIndex: opts.faceIndex ?? 0,
+        text: opts.text,
+      }),
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { data?: FontCoverageReport };
+    return payload.data ?? null;
   } catch {
     return null;
   }
@@ -250,7 +310,7 @@ function familyMatchScore(familyRaw: string, font: ServerFontListEntry): number 
   const familyNorm = normalizeFontName(familyRaw);
   if (!familyNorm) return 0;
   const nameNorm = normalizeFontName(font.name);
-  const fileNorm = normalizeFontName(font.file.replace(/\.(ttf|ttc)$/i, ''));
+  const fileNorm = normalizeFontName(font.file.replace(/\.(ttf|ttc|otf)$/i, ''));
   if (nameNorm === familyNorm) return 1000;
   if (fileNorm === familyNorm) return 900;
   if (nameNorm !== '' && (nameNorm.includes(familyNorm) || familyNorm.includes(nameNorm))) return 400;

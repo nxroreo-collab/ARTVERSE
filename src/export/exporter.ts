@@ -7,7 +7,7 @@ import type { DesignDocument, Page, SceneNode } from '../shared/design-schema.ts
 import { translateNode, unionBounds, walkNodes } from '../shared/design-schema.ts';
 import { pdfFromCanvas } from './pdf.ts';
 import type { PdfColorSpace } from './pdf.ts';
-import { buildDxfFromDocument } from './dxf.ts';
+import { buildDxfFromDocument, type DxfVersion } from './dxf.ts';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { canvasToBlob, rasterizeSvg } from './raster.ts';
 import { buildExportSvg } from './svg-file.ts';
@@ -198,6 +198,10 @@ export interface RenderExportExtras {
   vectorPdf?: boolean;
   /** 仅 DXF 有效：true 时仅输出刀版/专色层 */
   dxfCutOnly?: boolean;
+  /** 仅 DXF 有效：R12（AC1009 兼容模式，默认）或 R2000（AC1015 轻量 LWPOLYLINE + ELLIPSE） */
+  dxfVersion?: DxfVersion;
+  /** 仅 DXF 有效：是否在 ARTBOARD 辅助层附加画板外框 */
+  dxfIncludeArtboard?: boolean;
   /** 矢量 PDF / DXF 导出前自动在内存副本上执行文字转曲（不修改原稿），默认 true */
   autoOutlineText?: boolean;
 }
@@ -276,7 +280,12 @@ export async function renderExportJob(
   }
 
   if (format === 'dxf') {
-    const dxfOut = buildDxfFromDocument(doc, { pageIndex, cutOnly: extras.dxfCutOnly });
+    const dxfOut = buildDxfFromDocument(doc, {
+      pageIndex,
+      version: extras.dxfVersion,
+      cutOnly: extras.dxfCutOnly,
+      includeArtboardFrame: extras.dxfIncludeArtboard,
+    });
     warnings.push(...dxfOut.warnings);
     const blob = new Blob([dxfOut.dxf], { type: mimeFor(format) });
     reportProgress(1);

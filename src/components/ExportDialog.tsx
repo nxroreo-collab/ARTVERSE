@@ -29,6 +29,7 @@ import { ExportQueue } from '../export/queue.ts';
 import type { ExportTaskState } from '../export/queue.ts';
 import type { ExportArtifact, ExportFormat, ExportOptions, ExportPreset, ExportRange } from '../export/types.ts';
 import type { PdfColorSpace } from '../export/pdf.ts';
+import type { DxfVersion } from '../export/dxf.ts';
 import { documentWithOutlinedText, findNodesByIds } from '../fonts/outline.ts';
 import { loadPrefs as loadAppPrefs } from '../lib/prefs.ts';
 import {
@@ -156,6 +157,10 @@ export function ExportDialog(props: {
   const [vectorPdf, setVectorPdf] = useState(() => savedExport.pdfMode === 'vector');
   /** DXF 专用：仅导出刀版/专色层 */
   const [dxfCutOnly, setDxfCutOnly] = useState(false);
+  /** DXF 专用：标准版本（R12 最大兼容 / R2000 原生 LWPOLYLINE+ELLIPSE） */
+  const [dxfVersion, setDxfVersion] = useState<DxfVersion>('R12');
+  /** DXF 专用：是否附加 ARTBOARD 画板辅助外框 */
+  const [dxfIncludeArtboard, setDxfIncludeArtboard] = useState(false);
   /** 导出前把文字转曲（PDF / SVG 有效）；默认关闭 */
   const [outlineEnabled, setOutlineEnabled] = useState(() => savedExport.outlineText);
   const [outlineProgress, setOutlineProgress] = useState<{ done: number; total: number } | null>(null);
@@ -457,6 +462,8 @@ export function ExportDialog(props: {
             colorSpace: runColorSpace,
             vectorPdf: options.format === 'pdf' && vectorPdf,
             dxfCutOnly: options.format === 'dxf' && dxfCutOnly,
+            dxfVersion: options.format === 'dxf' ? dxfVersion : undefined,
+            dxfIncludeArtboard: options.format === 'dxf' && dxfIncludeArtboard,
             autoOutlineText: options.format === 'dxf' || (options.format === 'pdf' && vectorPdf),
           }),
       })),
@@ -643,12 +650,37 @@ export function ExportDialog(props: {
             )}
             {options.format === 'dxf' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="chip active">
+                    {dxfVersion === 'R2000' ? 'R2000 (AC1015 · LWPOLYLINE + ELLIPSE)' : 'R12 (AC1009 · 激光/雕刻机最大兼容)'}
+                  </span>
+                  <span className="chip">原生 CIRCLE · 圆角 bulge · 0.05mm 曲线容差</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="hint">CAD 版本</span>
+                  <Seg<DxfVersion>
+                    value={dxfVersion}
+                    options={[
+                      { value: 'R12', label: 'DXF R12（最大兼容）' },
+                      { value: 'R2000', label: 'DXF R2000（轻量现代）' },
+                    ]}
+                    onChange={setDxfVersion}
+                  />
+                </div>
                 <CheckRow
                   checked={dxfCutOnly}
                   onChange={setDxfCutOnly}
-                  label="仅导出刀版 / 专色轮廓层"
-                  hint="只输出名称含「刀线/CutContour」或带专色标记的路径；未勾选时会自动将文字转曲并输出全量矢量切割路径。"
+                  label="仅导出刀版 / 折痕 / 雕刻 / 专色工艺层"
+                  hint="只输出 CUTCONTOUR / SCORE / ENGRAVE / REGMARK 及专色路径；未勾选时自动将文字转曲（含 OTF/Kerning）并输出全量矢量切割路径。"
                 />
+                {!dxfCutOnly && (
+                  <CheckRow
+                    checked={dxfIncludeArtboard}
+                    onChange={setDxfIncludeArtboard}
+                    label="附加画板参考外框（ARTBOARD 图层）"
+                    hint="便于在 AutoCAD / CorelDRAW 中快速校对成品尺寸与裁切边距。"
+                  />
+                )}
               </div>
             )}
             {options.format === 'jpg' && <div className="hint">JPG 为有损压缩（质量 92%），透明区域自动填白。</div>}

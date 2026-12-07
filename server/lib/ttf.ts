@@ -23,10 +23,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseCffTable, renderCffGlyph, type CffFontData } from './cff.ts';
+import { parseKerningTables, type KerningTable } from './kerning.ts';
 
 function hasFontFiles(dir: string): boolean {
   try {
-    return fs.readdirSync(dir).some((name) => /\.(ttf|ttc)$/i.test(name) && !name.startsWith('.'));
+    return fs.readdirSync(dir).some((name) => /\.(ttf|ttc|otf)$/i.test(name) && !name.startsWith('.'));
   } catch {
     return false;
   }
@@ -61,17 +63,26 @@ export const FONT_DIR = detectDefaultFontDir();
 export interface FontInfo {
   file: string;
   name: string;
+  /** TTC 字体集合内的字面索引（单字体恒为 0） */
+  faceIndex: number;
+  format: 'ttf' | 'ttc' | 'otf';
   unitsPerEm: number;
   numGlyphs: number;
+  /** 是否包含 kern 或 GPOS 字距调整表 */
+  hasKerning: boolean;
 }
 
 export interface OutlineTextOptions {
   file: string;
   text: string;
+  /** TTC 集合字面索引（默认 0） */
+  faceIndex?: number;
   /** 每个字符之后额外增加的字距，单位 em（前端按 letterSpacing / fontSize 换算） */
   letterSpacing?: number;
   /** 行高，单位 em（默认 1.2；前端传 TextNode.lineHeight） */
   lineHeight?: number;
+  /** 是否启用字体内置 kern/GPOS 字距调整（默认 true） */
+  kerning?: boolean;
 }
 
 export interface OutlineResult {
@@ -81,6 +92,19 @@ export interface OutlineResult {
   advance: number;
   lines: number;
   /** 字体 cmap 里没有的字符（去重，按出现顺序） */
+  missing: string[];
+  /** 本次排布是否命中了至少一次字距调整 */
+  kerningApplied?: boolean;
+}
+
+export interface FontCoverageResult {
+  file: string;
+  faceIndex: number;
+  fontName: string;
+  format: 'ttf' | 'ttc' | 'otf';
+  hasKerning: boolean;
+  totalUnique: number;
+  supported: number;
   missing: string[];
 }
 
@@ -100,17 +124,24 @@ interface TableRec {
 
 interface ParsedFont {
   file: string;
+  faceIndex: number;
+  format: 'ttf' | 'ttc' | 'otf';
+  outlineKind: 'glyf' | 'cff';
   name: string;
   unitsPerEm: number;
   numGlyphs: number;
   indexToLocFormat: number;
   cmap: Map<number, number>;
-  /** 每个字形在 glyf 表内的字节偏移（长度 = numGlyphs + 1） */
+  /** TrueType glyf 偏移（CFF 字体为空数组） */
   loca: number[];
   glyfOffset: number;
   glyfLength: number;
+  /** OpenType CFF 轮廓数据（TrueType 字体为 null） */
+  cff: CffFontData | null;
   /** 每个字形的 advanceWidth（字体单位） */
   advances: number[];
+  /** kern / GPOS 字距调整表 */
+  kerning: KerningTable;
   buffer: Buffer;
 }
 
@@ -171,9 +202,8 @@ function sfntOffset(buf: Buffer, index: number): number {
     if (12 + index * 4 + 4 > buf.length) throw new Error('TTC 索引表越界');
     return u32(buf, 12 + index * 4);
   }
-  if (tag === 0x00010000 || tag === 0x74727565) return 0; // 0x00010000 / 'true'
-  if (tag === 0x4f54544f) throw new Error('该字体使用 CFF 轮廓（OTTO），当前解析器只支持 TrueType glyf 轮廓');
-  throw new Error('不是可识别的 TrueType 字体（sfnt 头不匹配）');
+  if (tag === 0x00010000 || tag === 0x74727565 || tag === 0x4f54544f) return 0; // TrueType / 'true' / CFF 'OTTO'
+  throw new Error('不是可识别的 TrueType / OpenType 字体（sfnt 头不匹配）');
 }
 
 function readTables(buf: Buffer, base: number): Map<string, TableRec> {
@@ -381,32 +411,61 @@ function parseFont(fullPath: string, ttcIndex = 0): ParsedFont {
   const head = requireTable(tables, 'head');
   const maxp = requireTable(tables, 'maxp');
   const cmapRec = requireTable(tables, 'cmap');
-  const locaRec = requireTable(tables, 'loca');
-  const glyfRec = requireTable(tables, 'glyf');
   const hmtxRec = requireTable(tables, 'hmtx');
   if (head.length < 54) throw new Error('head 表长度不足');
   const unitsPerEm = u16(buffer, head.offset + 18);
   if (unitsPerEm < 16 || unitsPerEm > 16384) throw new Error(`unitsPerEm 异常（${unitsPerEm}）`);
   const indexToLocFormat = i16(buffer, head.offset + 50);
-  if (indexToLocFormat !== 0 && indexToLocFormat !== 1) throw new Error(`indexToLocFormat 非法（${indexToLocFormat}）`);
   const numGlyphs = u16(buffer, maxp.offset + 4);
   if (numGlyphs === 0) throw new Error('字体没有字形（maxp.numGlyphs = 0）');
   const cmap = parseCmap(buffer, cmapRec, numGlyphs);
-  const loca = parseLoca(buffer, locaRec, glyfRec, numGlyphs, indexToLocFormat);
   const advances = parseHmtx(buffer, tables.get('hhea'), hmtxRec, numGlyphs);
+  const kerning = parseKerningTables(buffer, tables.get('kern'), tables.get('GPOS'));
   const nameRec = tables.get('name');
-  const name = (nameRec ? parseNameTable(readAtRange(buffer, nameRec, 1 << 16)) : null) ?? path.basename(fullPath).replace(/\.(ttf|ttc)$/i, '');
+  const name = (nameRec ? parseNameTable(readAtRange(buffer, nameRec, 1 << 16)) : null) ?? path.basename(fullPath).replace(/\.(ttf|ttc|otf)$/i, '');
+
+  const topTag = u32(buffer, 0);
+  const glyfRec = tables.get('glyf');
+  const locaRec = tables.get('loca');
+  const cffRec = tables.get('CFF ');
+
+  let outlineKind: 'glyf' | 'cff';
+  let loca: number[] = [];
+  let glyfOffset = 0;
+  let glyfLength = 0;
+  let cff: CffFontData | null = null;
+
+  if (glyfRec && locaRec) {
+    if (indexToLocFormat !== 0 && indexToLocFormat !== 1) throw new Error(`indexToLocFormat 非法（${indexToLocFormat}）`);
+    outlineKind = 'glyf';
+    loca = parseLoca(buffer, locaRec, glyfRec, numGlyphs, indexToLocFormat);
+    glyfOffset = glyfRec.offset;
+    glyfLength = glyfRec.length;
+  } else if (cffRec) {
+    outlineKind = 'cff';
+    cff = parseCffTable(buffer.subarray(cffRec.offset, cffRec.offset + cffRec.length));
+  } else {
+    throw new Error('字体既不包含 glyf 也不包含 CFF 轮廓表，无法轮廓化');
+  }
+
+  const format: 'ttf' | 'ttc' | 'otf' = topTag === 0x74746366 ? 'ttc' : outlineKind === 'cff' ? 'otf' : 'ttf';
+
   return {
     file: fullPath,
+    faceIndex: ttcIndex,
+    format,
+    outlineKind,
     name,
     unitsPerEm,
     numGlyphs,
     indexToLocFormat,
     cmap,
     loca,
-    glyfOffset: glyfRec.offset,
-    glyfLength: glyfRec.length,
+    glyfOffset,
+    glyfLength,
+    cff,
     advances,
+    kerning,
     buffer,
   };
 }
@@ -680,7 +739,7 @@ function buildContour(points: { x: number; y: number; on: boolean }[], out: stri
 /* ------------------------------------------------------------------ 字体缓存 */
 
 const fontCache = new Map<string, ParsedFont>();
-const FONT_CACHE_LIMIT = 3;
+const FONT_CACHE_LIMIT = 6;
 
 export function resolveFontPath(file: string): string {
   if (path.isAbsolute(file)) return path.normalize(file);
@@ -693,16 +752,18 @@ export function resolveFontPath(file: string): string {
   return full;
 }
 
-function loadFont(file: string): ParsedFont {
+function loadFont(file: string, faceIndex = 0): ParsedFont {
   const full = resolveFontPath(file);
-  const hit = fontCache.get(full);
+  const idx = Number.isInteger(faceIndex) && faceIndex >= 0 ? faceIndex : 0;
+  const cacheKey = `${full}#${idx}`;
+  const hit = fontCache.get(cacheKey);
   if (hit) return hit;
-  const parsed = parseFont(full);
+  const parsed = parseFont(full, idx);
   if (fontCache.size >= FONT_CACHE_LIMIT) {
     const oldest = fontCache.keys().next().value;
     if (typeof oldest === 'string') fontCache.delete(oldest);
   }
-  fontCache.set(full, parsed);
+  fontCache.set(cacheKey, parsed);
   return parsed;
 }
 
@@ -710,7 +771,7 @@ function loadFont(file: string): ParsedFont {
 
 let listCache: FontInfo[] | null = null;
 
-/** 扫描系统字体目录里的 .ttf / .ttc（带缓存）。TTC 只取第 0 个字体。 */
+/** 扫描系统字体目录里的 .ttf / .ttc / .otf（带缓存；TTC 枚举全部可用字面） */
 export function listSystemFonts(): FontInfo[] {
   if (listCache) return listCache;
   const out: FontInfo[] = [];
@@ -718,15 +779,24 @@ export function listSystemFonts(): FontInfo[] {
     const dir = path.resolve(FONT_DIR);
     const files = fs
       .readdirSync(dir)
-      .filter((name) => /\.(ttf|ttc)$/i.test(name) && !name.startsWith('.'))
+      .filter((name) => /\.(ttf|ttc|otf)$/i.test(name) && !name.startsWith('.'))
       .sort((a, b) => a.localeCompare(b, 'en'));
     for (const file of files) {
-      const info = readSfntInfo(path.join(dir, file));
-      if (!info) continue;
-      out.push({ file, name: info.name, unitsPerEm: info.unitsPerEm, numGlyphs: info.numGlyphs });
+      const faces = readSfntFaces(path.join(dir, file));
+      for (const info of faces) {
+        out.push({
+          file,
+          name: info.name,
+          faceIndex: info.faceIndex,
+          format: info.format,
+          unitsPerEm: info.unitsPerEm,
+          numGlyphs: info.numGlyphs,
+          hasKerning: info.hasKerning,
+        });
+      }
     }
   } catch {
-    // 字体目录不可读（非 Windows / 权限不足）→ 返回空列表
+    // 字体目录不可读（权限不足）→ 返回空列表
   }
   listCache = out;
   return out;
@@ -738,57 +808,82 @@ export function clearFontCaches(): void {
   fontCache.clear();
 }
 
-function readSfntInfo(full: string): { name: string; unitsPerEm: number; numGlyphs: number } | null {
+function readSingleSfntFace(
+  fd: number,
+  base: number,
+  full: string,
+  faceIndex: number,
+  isTtc: boolean,
+): { name: string; faceIndex: number; format: 'ttf' | 'ttc' | 'otf'; unitsPerEm: number; numGlyphs: number; hasKerning: boolean } | null {
+  const header = readAt(fd, base, 12);
+  if (header.length < 12) return null;
+  const sfntTag = u32(header, 0);
+  if (sfntTag !== 0x00010000 && sfntTag !== 0x74727565 && sfntTag !== 0x4f54544f) return null;
+  const numTables = u16(header, 4);
+  if (!numTables || numTables > 4096) return null;
+  const dir = readAt(fd, base + 12, numTables * 16);
+  if (dir.length < numTables * 16) return null;
+  const tables = new Map<string, TableRec>();
+  for (let i = 0; i < numTables; i++) {
+    const rec = i * 16;
+    tables.set(tagAt(dir, rec), { tag: tagAt(dir, rec), offset: u32(dir, rec + 8), length: u32(dir, rec + 12) });
+  }
+  const hasOutlines = (tables.has('glyf') && tables.has('loca')) || tables.has('CFF ');
+  const headRec = tables.get('head');
+  const maxpRec = tables.get('maxp');
+  if (!hasOutlines || !headRec || !maxpRec || !tables.has('cmap') || !tables.has('hmtx')) return null;
+  const headBuf = readAt(fd, headRec.offset, 54);
+  const maxpBuf = readAt(fd, maxpRec.offset, 6);
+  if (headBuf.length < 20 || maxpBuf.length < 6) return null;
+  const unitsPerEm = u16(headBuf, 18);
+  const numGlyphs = u16(maxpBuf, 4);
+  if (unitsPerEm === 0 || numGlyphs === 0) return null;
+  const nameRec = tables.get('name');
+  let name = path.basename(full).replace(/\.(ttf|ttc|otf)$/i, '');
+  if (nameRec) {
+    const nameBuf = readAt(fd, nameRec.offset, Math.min(nameRec.length, 1 << 16));
+    const parsed = parseNameTable(nameBuf);
+    if (parsed) name = parsed;
+  }
+  const format: 'ttf' | 'ttc' | 'otf' = isTtc ? 'ttc' : tables.has('CFF ') && !tables.has('glyf') ? 'otf' : 'ttf';
+  const hasKerning = tables.has('kern') || tables.has('GPOS');
+  return { name, faceIndex, format, unitsPerEm, numGlyphs, hasKerning };
+}
+
+function readSfntFaces(
+  full: string,
+): { name: string; faceIndex: number; format: 'ttf' | 'ttc' | 'otf'; unitsPerEm: number; numGlyphs: number; hasKerning: boolean }[] {
   let fd: number;
   try {
     fd = fs.openSync(full, 'r');
   } catch {
-    return null;
+    return [];
   }
   try {
     const head12 = readAt(fd, 0, 12);
-    if (head12.length < 12) return null;
+    if (head12.length < 12) return [];
     const tag = u32(head12, 0);
-    let base = 0;
     if (tag === 0x74746366) {
-      const numFonts = u32(head12, 8);
-      if (!numFonts) return null;
-      const offs = readAt(fd, 12, 4);
-      if (offs.length < 4) return null;
-      base = u32(offs, 0);
-    } else if (tag !== 0x00010000 && tag !== 0x74727565) {
-      return null;
+      const numFonts = Math.min(u32(head12, 8), 16);
+      if (!numFonts) return [];
+      const offs = readAt(fd, 12, numFonts * 4);
+      if (offs.length < numFonts * 4) return [];
+      const faces = [];
+      const seenNames = new Set<string>();
+      for (let i = 0; i < numFonts; i += 1) {
+        const base = u32(offs, i * 4);
+        const face = readSingleSfntFace(fd, base, full, i, true);
+        if (!face || face.name.startsWith('@')) continue;
+        if (seenNames.has(face.name)) continue;
+        seenNames.add(face.name);
+        faces.push(face);
+      }
+      return faces;
     }
-    const header = readAt(fd, base, 12);
-    if (header.length < 12) return null;
-    const numTables = u16(header, 4);
-    if (!numTables || numTables > 4096) return null;
-    const dir = readAt(fd, base + 12, numTables * 16);
-    if (dir.length < numTables * 16) return null;
-    const tables = new Map<string, TableRec>();
-    for (let i = 0; i < numTables; i++) {
-      const rec = i * 16;
-      tables.set(tagAt(dir, rec), { tag: tagAt(dir, rec), offset: u32(dir, rec + 8), length: u32(dir, rec + 12) });
-    }
-    const headRec = tables.get('head');
-    const maxpRec = tables.get('maxp');
-    if (!headRec || !maxpRec) return null;
-    const headBuf = readAt(fd, headRec.offset, 54);
-    const maxpBuf = readAt(fd, maxpRec.offset, 6);
-    if (headBuf.length < 20 || maxpBuf.length < 6) return null;
-    const unitsPerEm = u16(headBuf, 18);
-    const numGlyphs = u16(maxpBuf, 4);
-    if (unitsPerEm === 0 || numGlyphs === 0) return null;
-    const nameRec = tables.get('name');
-    let name = path.basename(full).replace(/\.(ttf|ttc)$/i, '');
-    if (nameRec) {
-      const nameBuf = readAt(fd, nameRec.offset, Math.min(nameRec.length, 1 << 16));
-      const parsed = parseNameTable(nameBuf);
-      if (parsed) name = parsed;
-    }
-    return { name, unitsPerEm, numGlyphs };
+    const single = readSingleSfntFace(fd, 0, full, 0, false);
+    return single ? [single] : [];
   } catch {
-    return null;
+    return [];
   } finally {
     try {
       fs.closeSync(fd);
@@ -798,18 +893,44 @@ function readSfntInfo(full: string): { name: string; unitsPerEm: number; numGlyp
   }
 }
 
-/* ------------------------------------------------------------------ 对外：文字 → path */
+/* ------------------------------------------------------------------ 对外：文字 → path & 缺字探测 */
+
+/** 毫秒级缺字探测：仅查字体 cmap 表，不解析轮廓 */
+export function checkFontCoverage(opts: { file: string; faceIndex?: number; text: string }): FontCoverageResult {
+  const font = loadFont(opts.file, opts.faceIndex ?? 0);
+  const chars = Array.from(String(opts.text ?? '').replace(/\s+/g, ''));
+  const unique = Array.from(new Set(chars));
+  const missing: string[] = [];
+  for (const ch of unique) {
+    const code = ch.codePointAt(0);
+    const gid = code === undefined ? undefined : font.cmap.get(code);
+    if (gid === undefined || gid <= 0 || gid >= font.numGlyphs) {
+      missing.push(ch);
+    }
+  }
+  return {
+    file: path.basename(font.file),
+    faceIndex: font.faceIndex,
+    fontName: font.name,
+    format: font.format,
+    hasKerning: font.kerning.hasKerning,
+    totalUnique: unique.length,
+    supported: unique.length - missing.length,
+    missing,
+  };
+}
 
 /**
- * 把一段文字转成单位 em 的 SVG path。
+ * 把一段文字转成单位 em 的 SVG path（支持 TrueType glyf 与 OpenType CFF/OTF、TTC 多字面与 kern/GPOS 字距调整）。
  * 一个 em = 1 单位长度，y 向下（字体坐标已翻转），基线在 y = 0；
  * 前端乘 fontSize 即可得到文档单位，垂直方向需把基线放到 textNode 的基线位置。
  */
 export function outlineText(opts: OutlineTextOptions): OutlineResult {
-  const font = loadFont(opts.file);
+  const font = loadFont(opts.file, opts.faceIndex ?? 0);
   const upem = font.unitsPerEm;
   const letterSpacing = Number.isFinite(opts.letterSpacing) ? (opts.letterSpacing as number) : 0;
   const lineHeight = Number.isFinite(opts.lineHeight) && (opts.lineHeight as number) > 0 ? (opts.lineHeight as number) : 1.2;
+  const useKerning = opts.kerning !== false && font.kerning.hasKerning;
   const text = String(opts.text ?? '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
   const rawLines = text.split('\n');
   const cmds: string[] = [];
@@ -817,10 +938,12 @@ export function outlineText(opts: OutlineTextOptions): OutlineResult {
   const seenMissing = new Set<string>();
   let maxAdvance = 0;
   let lineIndex = 0;
+  let kerningApplied = false;
   const defaultAdvance = font.advances[0] ?? upem / 2;
 
   for (const line of rawLines) {
     let cursor = 0; // em
+    let prevGid: number | null = null;
     const baselineY = lineIndex * lineHeight; // em，向下
     for (const ch of Array.from(line)) {
       const code = ch.codePointAt(0);
@@ -830,24 +953,40 @@ export function outlineText(opts: OutlineTextOptions): OutlineResult {
           seenMissing.add(ch);
           missing.push(ch);
         }
+        prevGid = null;
         continue;
       }
-      const contours = glyphContours(font, gid, 0);
-      for (const contour of contours) {
-        // 字体坐标 → em 坐标：x 平移 cursor，y 翻转并放到该行基线
-        const emPoints = contour.map((pt) => ({
-          x: cursor + pt.x / upem,
-          y: baselineY - pt.y / upem,
-          on: pt.on,
-        }));
-        buildContour(emPoints, cmds);
+
+      if (prevGid !== null && useKerning) {
+        const kernVal = font.kerning.get(prevGid, gid);
+        if (kernVal !== 0) {
+          cursor += kernVal / upem;
+          kerningApplied = true;
+        }
       }
+
+      if (font.outlineKind === 'cff' && font.cff) {
+        renderCffGlyph(font.cff, gid, { upem, cursorEm: cursor, baselineYEm: baselineY }, cmds);
+      } else {
+        const contours = glyphContours(font, gid, 0);
+        for (const contour of contours) {
+          // 字体坐标 → em 坐标：x 平移 cursor，y 翻转并放到该行基线
+          const emPoints = contour.map((pt) => ({
+            x: cursor + pt.x / upem,
+            y: baselineY - pt.y / upem,
+            on: pt.on,
+          }));
+          buildContour(emPoints, cmds);
+        }
+      }
+
       const advance = font.advances[gid];
       cursor += (Number.isFinite(advance) ? advance : defaultAdvance) / upem + letterSpacing;
+      prevGid = gid;
     }
     if (cursor > maxAdvance) maxAdvance = cursor;
     lineIndex += 1;
   }
 
-  return { d: cmds.join(' '), advance: maxAdvance, lines: rawLines.length, missing };
+  return { d: cmds.join(' '), advance: maxAdvance, lines: rawLines.length, missing, kerningApplied };
 }
