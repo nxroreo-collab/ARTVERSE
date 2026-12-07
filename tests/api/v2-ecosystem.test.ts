@@ -295,3 +295,71 @@ test('Phase 0 安全与数据完整性：SSRF 拦截、cm/m 单位保留、备�
   assert.equal(stillConfigured.body.data.hasApiKey, true);
   await api(server.base, 'PUT', '/ai/config', { provider: 'offline', endpoint: '', model: '', apiKey: '' });
 });
+
+test('Phase 1 架构与存储升级：轻量设计列表/素材分页、压缩版本往返与无重启热恢复', async () => {
+  // 1) GET /api/designs 默认轻量摘要 + 分页元信息；?includeDocument=1 返回全量文档
+  const summaryList = await api(server.base, 'GET', '/designs?page=1&limit=2');
+  assert.equal(summaryList.status, 200);
+  assert.ok(summaryList.body.data.length > 0 && summaryList.body.data.length <= 2);
+  assert.equal('document' in summaryList.body.data[0], false, '默认设计列表不应携带全量 document JSON');
+  assert.equal(typeof summaryList.body.meta.total, 'number');
+  assert.equal(typeof summaryList.body.meta.hasMore, 'boolean');
+
+  const fullList = await api(server.base, 'GET', '/designs?page=1&limit=1&includeDocument=1');
+  assert.equal(fullList.status, 200);
+  assert.ok(fullList.body.data[0]?.document?.pages, '?includeDocument=1 应返回完整文档');
+
+  // 2) GET /api/assets 分页查询
+  const assetPage = await api(server.base, 'GET', '/assets?page=1&limit=5');
+  assert.equal(assetPage.status, 200);
+  assert.equal(assetPage.body.data.length, 5);
+  assert.equal(assetPage.body.meta.page, 1);
+  assert.equal(assetPage.body.meta.limit, 5);
+  assert.equal(assetPage.body.meta.hasMore, true);
+
+  // 3) 大文档版本保存触发 gzip 压缩落库，详情与恢复透明解压往返无损
+  const big = await api(server.base, 'POST', '/designs', { name: '压缩版本验证稿', width: 210, height: 297, unit: 'mm' });
+  assert.equal(big.status, 200);
+  const bigDoc = big.body.data.document;
+  bigDoc.pages[0].nodes = Array.from({ length: 40 }, (_, i) => ({
+    id: `n_gz_${i}`,
+    type: 'rect',
+    name: `色块节点_${i}_用于触发大于4KB版本透明压缩存储验证`,
+    x: i * 5,
+    y: i * 3,
+    width: 40,
+    height: 20,
+    fill: { kind: 'solid', color: '#2563eb' },
+  }));
+  const savedBig = await api(server.base, 'PATCH', `/designs/${big.body.data.id}`, {
+    document: bigDoc,
+    saveVersion: true,
+    message: '大文档压缩里程碑',
+  });
+  assert.equal(savedBig.status, 200);
+  const vers = await api(server.base, 'GET', `/designs/${big.body.data.id}/versions`);
+  const v2 = vers.body.data.find((v: { versionNo: number }) => v.versionNo === 2);
+  assert.ok(v2, '应找到 v2 版本');
+  const v2Detail = await api(server.base, 'GET', `/designs/${big.body.data.id}/versions/${v2.id}`);
+  assert.equal(v2Detail.status, 200);
+  assert.equal(v2Detail.body.data.document.pages[0].nodes.length, 40, '压缩存储的版本读取应透明解压完整还原');
+
+  // 4) 备份 → 删除稿件 → 无重启热恢复 → 稿件立即重现
+  const bakBefore = await apiRaw(server.base, 'GET', '/api/backup');
+  assert.equal(bakBefore.status, 200);
+  assert.equal((await api(server.base, 'DELETE', `/designs/${big.body.data.id}`)).status, 204);
+  assert.equal((await api(server.base, 'GET', `/designs/${big.body.data.id}`)).status, 404);
+
+  const restored = await apiRaw(server.base, 'POST', '/api/restore', {
+    body: bakBefore.buffer,
+    contentType: 'application/zip',
+  });
+  assert.equal(restored.status, 200, `热恢复失败：${restored.buffer.toString('utf8')}`);
+  const restoredJson = JSON.parse(restored.buffer.toString('utf8')) as { data: { restored: boolean; needRestart: boolean } };
+  assert.equal(restoredJson.data.restored, true);
+  assert.equal(restoredJson.data.needRestart, false, '安全关闭并重连 SQLite 后应无需手动重启服务');
+
+  const resurrected = await api(server.base, 'GET', `/designs/${big.body.data.id}`);
+  assert.equal(resurrected.status, 200, '热恢复后无需重启服务即可立即读回已删除的稿件');
+  assert.equal(resurrected.body.data.name, '压缩版本验证稿');
+});

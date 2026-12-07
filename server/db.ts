@@ -27,9 +27,7 @@ for (const dir of [DATA_DIR, UPLOAD_DIR, RASTER_DIR, TMP_DIR, BACKUP_DIR, LOG_DI
 
 export const DB_FILE = process.env.ARTVERSE_DB ?? path.join(DATA_DIR, 'artverse.db');
 
-const raw = new DatabaseSync(DB_FILE);
-
-raw.exec(`
+const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
@@ -232,32 +230,59 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_sessions_token ON auth_sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
-`);
+`;
 
-/* ------------------------------------------------------------------ 迁移 */
+/* ------------------------------------------------------------------ 连接与迁移 */
 
 /**
  * 幂等加列迁移：只 ADD COLUMN，不重建表，老库数据原样保留。
- * 新列必须可空或带默认值，这样 seed.ts 与我改之前的历史 INSERT 不用改也能跑。
+ * 新列必须可空或带默认值，这样 seed.ts 与历史 INSERT 不用改也能跑。
  */
-function ensureColumn(table: string, column: string, ddl: string): void {
-  const columns = raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+function ensureColumn(conn: DatabaseSync, table: string, column: string, ddl: string): void {
+  const columns = conn.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (columns.some((c) => c.name === column)) return;
-  raw.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  conn.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
 }
 
-// 模板来源设计稿（可空）与更新时间（NOT NULL DEFAULT ''，由下面的回填兜底）
-ensureColumn('templates', 'source_design_id', 'source_design_id TEXT');
-ensureColumn('templates', 'updated_at', "updated_at TEXT NOT NULL DEFAULT ''");
+function initDatabase(conn: DatabaseSync): void {
+  conn.exec(SCHEMA_SQL);
+  ensureColumn(conn, 'templates', 'source_design_id', 'source_design_id TEXT');
+  ensureColumn(conn, 'templates', 'updated_at', "updated_at TEXT NOT NULL DEFAULT ''");
+  conn.exec(`UPDATE templates SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = ''`);
+  ensureColumn(conn, 'assets', 'favorite', 'favorite INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(conn, 'assets', 'used_at', 'used_at TEXT');
+  ensureColumn(conn, 'assets', 'license', "license TEXT NOT NULL DEFAULT '自有'");
+  ensureColumn(conn, 'assets', 'signature', 'signature TEXT');
+}
 
-// 旧数据没有更新时间，用创建时间回填；老库升级后不会出现空时间
-raw.exec(`UPDATE templates SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = ''`);
+let raw: DatabaseSync = new DatabaseSync(DB_FILE);
+let dbClosed = false;
+initDatabase(raw);
 
-// 素材库增强：收藏、最近使用、授权、颜色签名。全部可空或带默认值，老库 ADD COLUMN 后既有数据不丢。
-ensureColumn('assets', 'favorite', 'favorite INTEGER NOT NULL DEFAULT 0');
-ensureColumn('assets', 'used_at', 'used_at TEXT');
-ensureColumn('assets', 'license', "license TEXT NOT NULL DEFAULT '自有'");
-ensureColumn('assets', 'signature', 'signature TEXT');
+/** 安全关闭当前 SQLite 连接（供备份恢复/重置在原子替换文件前释放 Windows 文件句柄） */
+export function closeDatabase(): void {
+  if (dbClosed) return;
+  try {
+    raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch {
+    /* 忽略关闭前 checkpoint 异常 */
+  }
+  raw.close();
+  dbClosed = true;
+  txDepth = 0;
+}
+
+/** 重新打开 SQLite 连接并执行幂等迁移（恢复旧版本备份后自动补齐新表/新列） */
+export function reopenDatabase(): void {
+  if (!dbClosed) {
+    closeDatabase();
+  }
+  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+  raw = new DatabaseSync(DB_FILE);
+  dbClosed = false;
+  txDepth = 0;
+  initDatabase(raw);
+}
 
 /**
  * 类型适配层：node:sqlite 的返回值是 Record<string, SQLOutputValue>，

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import { db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, requireString } from '../lib/http.ts';
+import { encodeVersionDocument } from '../lib/version-codec.ts';
 import { extractTemplateVariables, mergeTemplateWithRows } from '../../src/batch/data-merge.ts';
 import { countNodes, ensureDocumentDefaults, validateDocument, type DesignDocument } from '../../src/shared/design-schema.ts';
 
@@ -153,7 +154,7 @@ function insertDesignRecord(input: {
     db.prepare(
       `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
        VALUES (?, ?, 1, ?, ?, ?, ?)`,
-    ).run(versionId, id, jsonText, input.message, nodeCount, now);
+    ).run(versionId, id, encodeVersionDocument(jsonText), input.message, nodeCount, now);
   });
 
   return {

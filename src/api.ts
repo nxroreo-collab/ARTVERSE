@@ -3,6 +3,7 @@ import type {
   Asset,
   CreateProjectInput,
   Design,
+  DesignSummary,
   DesignVersion,
   Project,
   SaveTemplateInput,
@@ -180,8 +181,9 @@ export const deleteAsset = (id: string, opts?: { force?: boolean }) =>
 
 /* ------------------------------------------------------------------ 设计 */
 
-export const listDoorOrders = () => request<Pick<Design,'id'|'name'>[]>('/designs/door-orders');
-export const listDesigns = (params: { project_id?: string; limit?: number } = {}) => request<Design[]>(`/designs${qs(params)}`);
+export const listDoorOrders = () => request<Pick<Design, 'id' | 'name'>[]>('/designs/door-orders');
+export const listDesigns = (params: { project_id?: string; limit?: number; page?: number; includeDocument?: boolean } = {}) =>
+  request<DesignSummary[]>(`/designs${qs({ ...params, includeDocument: params.includeDocument ? 1 : undefined })}`);
 export const getDesign = (id: string) => request<Design>(`/designs/${id}`);
 export const createDesign = (input: { name: string; kind?: 'door-order' | 'free' | 'poster' | 'boards'; projectId?: string | null; templateId?: string | null; width?: number; height?: number; unit?: 'mm' | 'cm' | 'm' | 'px' }) =>
   request<Design>('/designs', json(input));

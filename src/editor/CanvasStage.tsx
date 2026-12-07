@@ -10,7 +10,7 @@ import { SpatialIndex } from './spatial-index.ts';
 import { CanvasRulers } from './canvas/CanvasRulers.tsx';
 import { CadCommandHud } from './canvas/CadCommandHud.tsx';
 import { CadDrawHud } from './canvas/CadDrawHud.tsx';
-import { CadModalOverlay } from './canvas/CadModalOverlay.tsx';
+import { CanvasGuidesOverlay } from './canvas/CanvasGuidesOverlay.tsx';
 import { ZoomDockBar } from './canvas/ZoomDockBar.tsx';
 import { filterVisibleNodes, filterVisiblePages } from './canvas/viewport.ts';
 import {
@@ -133,19 +133,6 @@ interface CadDraftState {
 
 function isShapeDrawTool(t: Tool): t is ShapeTool {
   return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'image';
-}
-
-function regularPolygonPreviewPoints(rect: Rect, sides = 6): string {
-  const cx = rect.x + rect.width / 2;
-  const cy = rect.y + rect.height / 2;
-  const rx = rect.width / 2;
-  const ry = rect.height / 2;
-  const pts: string[] = [];
-  for (let i = 0; i < sides; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI * 2) / sides;
-    pts.push(`${round(cx + rx * Math.cos(a))},${round(cy + ry * Math.sin(a))}`);
-  }
-  return pts.join(' ');
 }
 
 interface Props {
@@ -2947,201 +2934,22 @@ export function CanvasStage({
             </g>
           )}
 
-          {/* 吸附提示线 */}
-          {snapGuides.v.map((x, i) => (
-            <line key={`sv-${i}`} x1={x} y1={page.y - 1000} x2={x} y2={page.y + page.height + 1000} strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-pink)' }} />
-          ))}
-          {snapGuides.h.map((y, i) => (
-            <line key={`sh-${i}`} x1={page.x - 1000} y1={y} x2={page.x + page.width + 1000} y2={y} strokeWidth={1 / zoom} pointerEvents="none" strokeDasharray={`${4 / zoom} ${3 / zoom}`} style={{ stroke: 'var(--c-pink)' }} />
-          ))}
-
-          {/* Alt 悬停实时测距标尺（带清晰胶囊底板，任何背景色均清晰可读） */}
-          {measureLines.length > 0 && (
-            <g data-measure-guides="1" pointerEvents="none">
-              {measureLines.map((m, i) => {
-                const mx = (m.x1 + m.x2) / 2;
-                const my = (m.y1 + m.y2) / 2;
-                const tick = 4 / zoom;
-                const label = `${formatCleanNumber(m.distance)} ${unit}`;
-                const pillW = (label.length * 6.4 + 10) / zoom;
-                const pillH = 16 / zoom;
-                const lx = m.axis === 'v' ? mx + 6 / zoom + pillW / 2 : mx;
-                const ly = m.axis === 'h' ? my - 11 / zoom : my;
-                return (
-                  <g key={i}>
-                    <line x1={m.x1} y1={m.y1} x2={m.x2} y2={m.y2} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
-                    {m.axis === 'h' ? (
-                      <>
-                        <line x1={m.x1} y1={m.y1 - tick} x2={m.x1} y2={m.y1 + tick} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
-                        <line x1={m.x2} y1={m.y2 - tick} x2={m.x2} y2={m.y2 + tick} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
-                      </>
-                    ) : (
-                      <>
-                        <line x1={m.x1 - tick} y1={m.y1} x2={m.x1 + tick} y2={m.y1} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
-                        <line x1={m.x2 - tick} y1={m.y2} x2={m.x2 + tick} y2={m.y2} strokeWidth={1.25 / zoom} style={{ stroke: 'var(--c-pink)' }} />
-                      </>
-                    )}
-                    <rect
-                      x={lx - pillW / 2}
-                      y={ly - pillH / 2}
-                      width={pillW}
-                      height={pillH}
-                      rx={4 / zoom}
-                      style={{ fill: 'var(--c-pink)' }}
-                    />
-                    <text
-                      x={lx}
-                      y={ly + 3.6 / zoom}
-                      textAnchor="middle"
-                      fontSize={10 / zoom}
-                      fontWeight={600}
-                      style={{ fill: '#ffffff' }}
-                    >
-                      {label}
-                    </text>
-                  </g>
-                );
-              })}
-            </g>
-          )}
-
-          {/* 钢笔贝塞尔实时草稿 */}
-          {penAnchors.length > 0 && (
-            <g pointerEvents="none">
-              <path d={penPreviewD} fill="none" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${4 / zoom}`} style={{ stroke: 'var(--c-brand)' }} />
-              {penAnchors.map((a, i) => (
-                <g key={i}>
-                  {a.inHandle && (
-                    <>
-                      <line x1={a.x} y1={a.y} x2={a.inHandle.x} y2={a.inHandle.y} strokeWidth={1 / zoom} style={{ stroke: 'var(--c-brand-weak-2)' }} />
-                      <circle cx={a.inHandle.x} cy={a.inHandle.y} r={3.5 / zoom} strokeWidth={1.25 / zoom} style={{ fill: 'var(--c-brand-weak-2)', stroke: 'var(--c-brand)' }} />
-                    </>
-                  )}
-                  {a.outHandle && (
-                    <>
-                      <line x1={a.x} y1={a.y} x2={a.outHandle.x} y2={a.outHandle.y} strokeWidth={1 / zoom} style={{ stroke: 'var(--c-brand-weak-2)' }} />
-                      <circle cx={a.outHandle.x} cy={a.outHandle.y} r={3.5 / zoom} strokeWidth={1.25 / zoom} style={{ fill: 'var(--c-brand-weak-2)', stroke: 'var(--c-brand)' }} />
-                    </>
-                  )}
-                  <circle
-                    cx={a.x}
-                    cy={a.y}
-                    r={(i === 0 && penSnapToStart ? 6.5 : 4) / zoom}
-                    strokeWidth={1.5 / zoom}
-                    style={{
-                      fill: i === 0 ? 'var(--c-brand)' : 'var(--c-surface)',
-                      stroke: i === 0 && penSnapToStart ? 'var(--c-ok)' : 'var(--c-brand)',
-                    }}
-                  />
-                </g>
-              ))}
-            </g>
-          )}
-
-          {/* CAD 风格图形绘制实时预览（含精确直线/正多边形轮廓与起点锚标） */}
-          {cadDraft && (() => {
-            const geom = computeCadShapeGeometry({
-              tool: cadDraft.tool,
-              start: cadDraft.start,
-              cursor: cadDraft.cursor,
-              shiftKey: cadDraft.shiftKey,
-              altKey: cadDraft.altKey,
-              lockedFirst: cadDraft.lockedFirst,
-              lockedSecond: cadDraft.lockedSecond,
-            });
-            return (
-              <g data-cad-preview="1" pointerEvents="none">
-                {cadDraft.tool === 'ellipse' ? (
-                  <ellipse
-                    cx={geom.rect.x + geom.rect.width / 2}
-                    cy={geom.rect.y + geom.rect.height / 2}
-                    rx={Math.max(0.5, geom.rect.width / 2)}
-                    ry={Math.max(0.5, geom.rect.height / 2)}
-                    fill="none"
-                    strokeWidth={1.6 / zoom}
-                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
-                    style={{ stroke: 'var(--c-brand)' }}
-                  />
-                ) : cadDraft.tool === 'polygon' ? (
-                  <polygon
-                    points={regularPolygonPreviewPoints({
-                      ...geom.rect,
-                      width: Math.max(1, geom.rect.width),
-                      height: Math.max(1, geom.rect.height),
-                    })}
-                    fill="none"
-                    strokeWidth={1.6 / zoom}
-                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
-                    style={{ stroke: 'var(--c-brand)' }}
-                  />
-                ) : cadDraft.tool === 'line' ? (
-                  <>
-                    {/* 水平极轴参考虚线 */}
-                    <line
-                      x1={geom.p1.x}
-                      y1={geom.p1.y}
-                      x2={geom.p1.x + Math.max(24 / zoom, geom.length * 0.45)}
-                      y2={geom.p1.y}
-                      strokeWidth={0.9 / zoom}
-                      strokeDasharray={`${3 / zoom} ${3 / zoom}`}
-                      style={{ stroke: 'var(--c-muted)', opacity: 0.65 }}
-                    />
-                    <line
-                      x1={geom.p1.x}
-                      y1={geom.p1.y}
-                      x2={geom.p2.x}
-                      y2={geom.p2.y}
-                      strokeWidth={2 / zoom}
-                      style={{ stroke: 'var(--c-brand)' }}
-                    />
-                  </>
-                ) : (
-                  <rect
-                    x={geom.rect.x}
-                    y={geom.rect.y}
-                    width={Math.max(0.5, geom.rect.width)}
-                    height={Math.max(0.5, geom.rect.height)}
-                    fill="none"
-                    strokeWidth={1.6 / zoom}
-                    strokeDasharray={`${5 / zoom} ${3 / zoom}`}
-                    style={{ stroke: 'var(--c-brand)' }}
-                  />
-                )}
-                {/* 起点与终点 CAD 十字锚点标记 */}
-                <circle cx={cadDraft.start.x} cy={cadDraft.start.y} r={3.5 / zoom} strokeWidth={1.5 / zoom} style={{ fill: 'var(--c-surface)', stroke: 'var(--c-brand)' }} />
-                {cadDraft.tool === 'line' && (
-                  <circle cx={geom.p2.x} cy={geom.p2.y} r={3.5 / zoom} strokeWidth={1.5 / zoom} style={{ fill: 'var(--c-brand)', stroke: 'var(--c-surface)' }} />
-                )}
-              </g>
-            );
-          })()}
-
-          {/* CAD 模态命令叠加层（原位虚影、轴向锁与极轴导轨、测距线、OSNAP 特征点图标） */}
-          {(cadModal || drawOsnap) && (
-            <CadModalOverlay
-              session={cadModal}
-              evaluated={cadModal ? evaluateCadSession(cadModal, cadEvalOpts) : null}
-              osnapPoint={cadModal ? cadModal.snappedPoint : drawOsnap}
-              zoom={zoom}
-              unit={unit}
-              scaleRatio={scaleRatio}
-            />
-          )}
-
-          {/* 框选 */}
-          {marquee && (
-            <rect
-              x={marquee.x}
-              y={marquee.y}
-              width={marquee.width}
-              height={marquee.height}
-              fillOpacity={0.08}
-              strokeWidth={1 / zoom}
-              strokeDasharray={`${4 / zoom} ${3 / zoom}`}
-              pointerEvents="none"
-              style={{ fill: 'var(--c-brand)', stroke: 'var(--c-brand)' }}
-            />
-          )}
+          <CanvasGuidesOverlay
+            page={page}
+            zoom={zoom}
+            unit={unit}
+            scaleRatio={scaleRatio}
+            snapGuides={snapGuides}
+            measureLines={measureLines}
+            penAnchors={penAnchors}
+            penPreviewD={penPreviewD}
+            penSnapToStart={penSnapToStart}
+            cadDraft={cadDraft}
+            cadModal={cadModal}
+            cadEvalOpts={cadEvalOpts}
+            drawOsnap={drawOsnap}
+            marquee={marquee}
+          />
         </g>
       </svg>
 

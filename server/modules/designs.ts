@@ -7,7 +7,18 @@ import type { DesignRow, TemplateRow, VersionRow } from '../db.ts';
 import { db, nowIso, runInTransaction } from '../db.ts';
 import { handler, HttpError, notFound, ok, optionalString, qInt, qString, asRecord, requireString } from '../lib/http.ts';
 import { toDesign, toDesignSummary, toVersion } from '../lib/mappers.ts';
+import { encodeVersionDocument, selectVersionsToPrune, type VersionRetentionRow } from '../lib/version-codec.ts';
 import { logActivity } from './collab.ts';
+
+function pruneExcessVersions(designId: string): void {
+  const rows = db
+    .prepare('SELECT id, version_no, message FROM design_versions WHERE design_id = ? ORDER BY version_no DESC')
+    .all(designId) as VersionRetentionRow[];
+  const ids = selectVersionsToPrune(rows, 50);
+  if (ids.length === 0) return;
+  const del = db.prepare('DELETE FROM design_versions WHERE id = ?');
+  for (const id of ids) del.run(id);
+}
 
 export const designsRouter = Router();
 
@@ -57,7 +68,7 @@ export function insertDesign(opts: {
     db.prepare(
       `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
        VALUES (?, ?, 1, ?, '创建', ?, ?)`,
-    ).run(`${opts.id}_v1`, opts.id, serialized, nodes, now);
+    ).run(`${opts.id}_v1`, opts.id, encodeVersionDocument(serialized), nodes, now);
   });
   return getDesignRow(opts.id);
 }
@@ -73,17 +84,31 @@ export function documentFromTemplate(templateId: string, title: string, projectI
 
 /* ------------------------------------------------------------------ 路由 */
 
+const DESIGN_SUMMARY_COLS =
+  'id, project_id, name, template_id, width, height, unit, thumbnail, node_count, version_no, created_at, updated_at';
+
 designsRouter.get(
   '/',
   handler(async (req, res) => {
     const projectId = qString(req.query.project_id);
-    const limit = Math.min(qInt(req.query.limit, 50), 100);
+    const includeDocument = req.query.includeDocument === '1' || req.query.includeDocument === 'true';
+    const limit = Math.min(Math.max(1, qInt(req.query.limit, 50)), 100);
+    const page = Math.max(1, qInt(req.query.page, 1));
+    const offset = (page - 1) * limit;
+
+    const total = (
+      projectId
+        ? db.prepare('SELECT COUNT(*) AS c FROM designs WHERE project_id = ?').get(projectId)
+        : db.prepare('SELECT COUNT(*) AS c FROM designs').get()
+    ) as { c: number };
+    const cols = includeDocument ? '*' : DESIGN_SUMMARY_COLS;
     const rows = (
       projectId
-        ? db.prepare('SELECT * FROM designs WHERE project_id = ? ORDER BY updated_at DESC LIMIT ?').all(projectId, limit)
-        : db.prepare('SELECT * FROM designs ORDER BY updated_at DESC LIMIT ?').all(limit)
+        ? db.prepare(`SELECT ${cols} FROM designs WHERE project_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`).all(projectId, limit, offset)
+        : db.prepare(`SELECT ${cols} FROM designs ORDER BY updated_at DESC LIMIT ? OFFSET ?`).all(limit, offset)
     ) as DesignRow[];
-    ok(res, rows.map(toDesign));
+    const items = includeDocument ? rows.map(toDesign) : rows.map(toDesignSummary);
+    ok(res, items, { total: Number(total.c), page, limit, hasMore: offset + rows.length < Number(total.c) });
   }),
 );
 
@@ -232,11 +257,12 @@ designsRouter.patch(
           `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
           row.id,
           versionNo,
-          document,
+          encodeVersionDocument(document),
           versionMessage,
           nodeCount,
           now,
         );
+        pruneExcessVersions(row.id);
       }
     });
 
@@ -276,18 +302,22 @@ designsRouter.post(
     const row = getDesignRow(req.params.id);
     const body = asRecord(req.body);
     const versionNo = row.version_no + 1;
-    db.prepare(
-      `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
-      row.id,
-      versionNo,
-      row.document,
-      optionalString(body, 'message', 200) ?? '手动快照',
-      row.node_count,
-      nowIso(),
-    );
-    db.prepare('UPDATE designs SET version_no = ?, updated_at = ? WHERE id = ?').run(versionNo, nowIso(), row.id);
+    const now = nowIso();
+    runInTransaction(() => {
+      db.prepare(
+        `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+        row.id,
+        versionNo,
+        encodeVersionDocument(row.document),
+        optionalString(body, 'message', 200) ?? '手动快照',
+        row.node_count,
+        now,
+      );
+      db.prepare('UPDATE designs SET version_no = ?, updated_at = ? WHERE id = ?').run(versionNo, now, row.id);
+      pruneExcessVersions(row.id);
+    });
     ok(res, toDesignSummary(getDesignRow(row.id)));
   }),
 );

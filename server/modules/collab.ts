@@ -34,6 +34,7 @@ import type { DesignRow, VersionRow } from '../db.ts';
 import { RASTER_DIR, db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, qInt, qString, requireString } from '../lib/http.ts';
 import { toDesign, toVersion } from '../lib/mappers.ts';
+import { decodeVersionDocument, encodeVersionDocument } from '../lib/version-codec.ts';
 import { createZip } from '../lib/zip.ts';
 
 export const collabRouter = Router();
@@ -122,7 +123,7 @@ function parsePermissions(raw: string): SharePermission[] {
 
 function parseStoredDocument(raw: string, what: string): DesignDocument {
   try {
-    return ensureDocumentDefaults(JSON.parse(raw) as DesignDocument);
+    return ensureDocumentDefaults(JSON.parse(decodeVersionDocument(raw)) as DesignDocument);
   } catch {
     throw new HttpError(500, 'INTERNAL_ERROR', `${what}数据损坏，无法解析`);
   }
@@ -682,7 +683,7 @@ collabRouter.post(
       db.prepare(
         `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(newVersionId, design.id, newVersionNo, serialized, `恢复到 v${version.version_no}`, nodeCount, now);
+      ).run(newVersionId, design.id, newVersionNo, encodeVersionDocument(serialized), `恢复到 v${version.version_no}`, nodeCount, now);
 
       // 恢复 = 把该版本文档写回设计本体，并联动画布尺寸，保证 designs 与 document 一致
       db.prepare('UPDATE designs SET document = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?').run(

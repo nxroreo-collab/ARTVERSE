@@ -9,6 +9,8 @@ import type { AssetRow } from '../db.ts';
 import { UPLOAD_DIR, db, like, nowIso } from '../db.ts';
 import { badRequest, handler, HttpError, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
 import { assetUrl, toAsset } from '../lib/mappers.ts';
+import { sanitizeSvg } from '../lib/svg-sanitize.ts';
+export { sanitizeSvg };
 
 export const assetsRouter = Router();
 
@@ -50,23 +52,6 @@ function decodeParam(v: unknown): string | undefined {
   } catch {
     return v;
   }
-}
-
-/**
- * SVG 可内嵌脚本与外链，直接回显到页面等于开了 XSS 口子。
- * 首版采用白名单式粗洗：去掉 script / foreignObject / 事件属性 / 外部与 data 引用。
- * 生产版应换成基于 AST 的清洗（见 docs/02-系统架构设计.md 第 8 节）。
- */
-export function sanitizeSvg(source: string): string {
-  return source
-    .replace(/<\s*script[\s\S]*?<\s*\/\s*script\s*>/gi, '')
-    .replace(/<\s*script[^>]*\/?>/gi, '')
-    .replace(/<\s*foreignObject[\s\S]*?<\s*\/\s*foreignObject\s*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
-    .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
-    .replace(/(xlink:)?href\s*=\s*"(?!#)[^"]*"/gi, '')
-    .replace(/(xlink:)?href\s*=\s*'(?!#)[^']*'/gi, '');
 }
 
 /* ------------------------------------------------------- 颜色签名（以图搜图） */
@@ -149,6 +134,20 @@ assetsRouter.get(
     const orderBy = recentOnly
       ? 'ORDER BY (used_at IS NULL) ASC, used_at DESC, created_at DESC'
       : 'ORDER BY favorite DESC, COALESCE(used_at, created_at) DESC';
+
+    const rawLimit = typeof req.query.limit === 'string' && req.query.limit.trim() !== '' ? Number(req.query.limit) : null;
+    if (rawLimit !== null && Number.isFinite(rawLimit) && rawLimit > 0) {
+      const limit = Math.min(Math.max(1, Math.floor(rawLimit)), 200);
+      const rawPage = typeof req.query.page === 'string' ? Number(req.query.page) : 1;
+      const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+      const offset = (page - 1) * limit;
+      const countRow = db.prepare(`SELECT COUNT(*) AS c FROM assets${where}`).get(...params) as { c: number };
+      const total = Number(countRow.c);
+      const rows = db.prepare(`SELECT * FROM assets${where} ${orderBy} LIMIT ? OFFSET ?`).all(...params, limit, offset) as AssetRow[];
+      ok(res, rows.map(toAsset), { total, page, limit, hasMore: offset + rows.length < total });
+      return;
+    }
+
     const rows = db.prepare(`SELECT * FROM assets${where} ${orderBy}`).all(...params) as AssetRow[];
     ok(res, rows.map(toAsset), { total: rows.length });
   }),

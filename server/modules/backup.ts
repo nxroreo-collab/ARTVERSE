@@ -18,7 +18,8 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, db } from '../db.ts';
+import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, reopenDatabase } from '../db.ts';
+import { seedIconsIfMissing, seedIfEmpty } from '../seed.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
 import { readZip as parseZipRaw, type ReadZipEntry } from '../lib/zip.ts';
 
@@ -446,46 +447,62 @@ backupRouter.post(
     if (entries.some((e) => e.name.replace(/\\/g, '/') === 'artverse.db-wal')) {
       warnings.push('备份包内含有 artverse.db-wal（未落盘的数据库增量），恢复时已忽略；如果恢复后数据不全，请用备份方工具的完整快照重试');
     }
-    const replace = replaceDatabase(dbEntry.data);
 
-    // 旧 WAL/SHM 必须清掉，否则重启时可能回放旧数据（被占用清不掉时明确告警）
-    for (const suffix of ['-wal', '-shm'] as const) {
-      const p = `${DB_FILE}${suffix}`;
-      if (!fs.existsSync(p)) continue;
-      try {
-        fs.rmSync(p, { force: true });
-      } catch {
-        warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用），重启前请确认服务已停止`);
+    // 关键：在替换数据库文件前先安全关闭 SQLite 连接（释放 Windows 文件锁），替换后再自动重连并跑幂等迁移
+    let reopenedCleanly = false;
+    let replace: { method: string };
+    try {
+      closeDatabase();
+      replace = replaceDatabase(dbEntry.data);
+
+      for (const suffix of ['-wal', '-shm'] as const) {
+        const p = `${DB_FILE}${suffix}`;
+        if (!fs.existsSync(p)) continue;
+        try {
+          fs.rmSync(p, { force: true });
+        } catch {
+          warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用）`);
+        }
       }
+
+      warnings.push(...clearUploads());
+      for (let i = 0; i < uploadEntries.length; i++) {
+        const dest = uploadTargets[i];
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, uploadEntries[i].data);
+      }
+      for (let i = 0; i < rasterEntries.length; i++) {
+        const dest = rasterTargets[i];
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, rasterEntries[i].data);
+      }
+
+      reopenDatabase();
+      reopenedCleanly = true;
+    } catch (err) {
+      // 若途中失败，尝试重新打开现有库避免服务陷入半关闭状态
+      try {
+        reopenDatabase();
+      } catch {
+        /* 忽略二次异常 */
+      }
+      throw err;
     }
 
-    warnings.push(...clearUploads());
-    for (let i = 0; i < uploadEntries.length; i++) {
-      const dest = uploadTargets[i];
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, uploadEntries[i].data);
-    }
-    for (let i = 0; i < rasterEntries.length; i++) {
-      const dest = rasterTargets[i];
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, rasterEntries[i].data);
-    }
-
-    console.log(`[backup] 从备份恢复：db ${dbEntry.data.length} 字节（${replace.method}），素材 ${uploadEntries.length} 个，像素图层 ${rasterEntries.length} 个，恢复前备份 ${preBackupDir}`);
+    console.log(`[backup] 从备份恢复：db ${dbEntry.data.length} 字节（${replace.method}，reopened=${reopenedCleanly}），素材 ${uploadEntries.length} 个，像素图层 ${rasterEntries.length} 个，恢复前备份 ${preBackupDir}`);
 
     ok(res, {
       restored: true,
-      needRestart: true,
+      needRestart: !reopenedCleanly,
       preBackupDir,
       dbBytes: dbEntry.data.length,
       dbReplaceMethod: replace.method,
       uploadsRestored: uploadEntries.length,
       rastersRestored: rasterEntries.length,
       warnings,
-      message:
-        `恢复完成（数据库 ${dbEntry.data.length} 字节、素材 ${uploadEntries.length} 个、像素图层 ${rasterEntries.length} 个，恢复前数据已备份到 ${preBackupDir}）。` +
-        '注意：当前服务里的数据库连接仍指向旧数据页缓存，必须重启服务（Ctrl+C 后重新 npm start）才会真正生效；' +
-        '请在重启前不要再进行保存操作。',
+      message: reopenedCleanly
+        ? `恢复完成并已自动重连数据库（数据库 ${dbEntry.data.length} 字节、素材 ${uploadEntries.length} 个、像素图层 ${rasterEntries.length} 个，恢复前数据已备份到 ${preBackupDir}）。刷新页面即可使用最新数据，无需重启服务。`
+        : `恢复完成（恢复前数据已备份到 ${preBackupDir}），建议重启服务后刷新页面。`,
     });
   }),
 );
@@ -502,30 +519,30 @@ backupRouter.post(
     // 1) 上传素材清空
     warnings.push(...clearUploads());
 
-    // 2) 数据库：能删文件就删（下次启动重建 + seed）；被占用则退化为清空所有表
+    // 2) 安全关闭数据库 → 删除文件 → 重建空库并自动回填内置模板与素材
     let dbDeleted = false;
+    let reinitialized = false;
     try {
+      closeDatabase();
       if (fs.existsSync(DB_FILE)) fs.rmSync(DB_FILE, { force: true });
-      dbDeleted = true;
-    } catch {
-      dbDeleted = false;
-    }
-
-    if (dbDeleted) {
       for (const suffix of ['-wal', '-shm'] as const) {
         const p = `${DB_FILE}${suffix}`;
-        if (!fs.existsSync(p)) continue;
-        try {
-          fs.rmSync(p, { force: true });
-        } catch {
-          warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用）`);
-        }
+        if (fs.existsSync(p)) fs.rmSync(p, { force: true });
       }
-    } else {
+      dbDeleted = true;
+      reopenDatabase();
+      seedIfEmpty();
+      seedIconsIfMissing();
+      reinitialized = true;
+    } catch {
       try {
+        reopenDatabase();
         clearAllTables();
         checkpoint();
-        warnings.push('数据库文件正被服务占用，已改为清空所有表数据（重启后会重新写入内置模板）');
+        seedIfEmpty();
+        seedIconsIfMissing();
+        reinitialized = true;
+        warnings.push('数据库文件被外部进程占用，已改为清空所有表并重新初始化内置素材');
       } catch (e) {
         throw new HttpError(
           500,
@@ -535,19 +552,17 @@ backupRouter.post(
       }
     }
 
-    console.log(`[backup] 已清空数据（dbDeleted=${dbDeleted}），恢复前备份 ${preBackupDir}`);
+    console.log(`[backup] 已清空数据（dbDeleted=${dbDeleted}，reinitialized=${reinitialized}），恢复前备份 ${preBackupDir}`);
 
     ok(res, {
       reset: true,
-      needRestart: true,
+      needRestart: !reinitialized,
       dbDeleted,
       preBackupDir,
       warnings,
-      message:
-        `已清空全部数据（清空前备份在 ${preBackupDir}）。` +
-        (dbDeleted
-          ? '数据库文件已删除，重启服务后会重新初始化内置模板与示例素材。'
-          : '数据库文件被运行中的服务占用，已清空所有表数据；建议立刻重启服务以重新初始化内置模板与示例素材。'),
+      message: reinitialized
+        ? `已清空全部数据并重新初始化内置模板与示例素材（清空前备份在 ${preBackupDir}），刷新页面即可继续使用。`
+        : `已清空全部数据（清空前备份在 ${preBackupDir}），建议重启服务。`,
     });
   }),
 );

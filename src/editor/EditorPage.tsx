@@ -8,12 +8,15 @@ import type { DesignDocument, ImageNode, LeafType, RasterNode, SceneNode, TextNo
 import { cloneNodeWithNewIds, createNode, ensureDocumentDefaults, findNode, newId, nodeBounds, translateNode, unionBounds } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import { downloadArtifact } from '../export/exporter.ts';
-import { CustomSelect, Icon, Loading, Modal, useDialog, useToast } from '../components/ui.tsx';
+import { CustomSelect, Icon, Loading, useDialog, useToast } from '../components/ui.tsx';
 import { UploadDialog } from '../components/UploadDialog.tsx';
 import { SaveAsTemplateDialog } from '../components/TemplateDialogs.tsx';
 import { ExportDialog } from '../components/ExportDialog.tsx';
 import { CanvasStage } from './CanvasStage.tsx';
 import type { StageActions, StageContextMenuEvent } from './CanvasStage.tsx';
+import { EditorBottomDock } from './EditorBottomDock.tsx';
+import { EditorToolDock } from './EditorToolDock.tsx';
+import { EditorVersionModals, type PendingDesignImport } from './EditorVersionModals.tsx';
 import { parseCadCommandAlias, type CadCommandKind } from './cad/command-machine.ts';
 import { ContextMenu } from './ContextMenu.tsx';
 import type { ContextMenuItem } from './ContextMenu.tsx';
@@ -221,11 +224,7 @@ function EditorInner({ design }: { design: Design }) {
     },
     [toast, triggerCadCommand],
   );
-  const [pendingDesignImport, setPendingDesignImport] = useState<{
-    fileName: string;
-    name?: string;
-    document: DesignDocument;
-  } | null>(null);
+  const [pendingDesignImport, setPendingDesignImport] = useState<PendingDesignImport | null>(null);
   const [inspectorAction, setInspectorAction] = useState<{ kind: 'batchText' | 'replaceText'; seq: number } | null>(null);
   const [brands, setBrands] = useState<BrandKitDto[]>([]);
   const svgFileInputRef = useRef<HTMLInputElement>(null);
@@ -2068,53 +2067,17 @@ function EditorInner({ design }: { design: Design }) {
                 />
               )}
 
-              <div className="floating-tool-dock" role="toolbar" aria-label="绘图工具">
-                {TOOL_META.map((t, i) => (
-                  <div key={t.tool} style={{ display: 'contents' }}>
-                    {(i === 1 || t.tool === 'text' || t.tool === 'eyedropper') && <span className="dock-sep" />}
-                    <button className={`tool-btn ${tool === t.tool ? 'active' : ''}`} title={`${t.label}（${t.key}）`} onClick={() => setTool(t.tool)}>
-                      <Icon name={t.icon} size={20} />
-                      <span className="tool-key" aria-hidden="true">{t.key}</span>
-                    </button>
-                  </div>
-                ))}
-                <span className="dock-sep" />
-                <button className="tool-btn" title="编组 (Ctrl+G)" disabled={selectedIds.length < 2} onClick={() => setSelectedIds(groupCommand(store, selectedIds, pageIndex))}>
-                  <Icon name="layers" size={20} />
-                </button>
-                <button className="tool-btn" title="删除选中 (Delete)" disabled={!selectedIds.length} onClick={deleteSelection}>
-                  <Icon name="trash" size={20} />
-                </button>
-                <button className="tool-btn" title="导入图片 / SVG / CAD / 源文件 (Ctrl+Shift+I)" onClick={() => setImportOpen(true)}>
-                  <Icon name="upload" size={20} />
-                </button>
-                <div style={{ position: 'relative', display: 'inline-flex' }}>
-                  <button
-                    className={`tool-btn ${dimMenuOpen ? 'active' : ''}`}
-                    title="工程尺寸标注与工艺引线（水平 / 垂直 / 引出线）"
-                    aria-expanded={dimMenuOpen}
-                    onClick={() => setDimMenuOpen((v) => !v)}
-                  >
-                    <Icon name="dimension" size={20} />
-                  </button>
-                  {dimMenuOpen && (
-                    <div className="dim-popover" role="menu" aria-label="工程标注工具">
-                      <button type="button" role="menuitem" onClick={() => addDimension('h')}>
-                        水平尺寸标注
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => addDimension('v')}>
-                        垂直尺寸标注
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => addDimension('both')}>
-                        水平 + 垂直双向标注
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => addDimension('callout')}>
-                        工艺引出线标注
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
+              <EditorToolDock
+                tool={tool}
+                selectedCount={selectedIds.length}
+                dimMenuOpen={dimMenuOpen}
+                onSelectTool={setTool}
+                onGroup={() => setSelectedIds(groupCommand(store, selectedIds, pageIndex))}
+                onDelete={deleteSelection}
+                onOpenImport={() => setImportOpen(true)}
+                onToggleDimMenu={() => setDimMenuOpen((v) => !v)}
+                onAddDimension={addDimension}
+              />
 
               {!colorRailOpen && (
                 <button
@@ -2154,120 +2117,31 @@ function EditorInner({ design }: { design: Design }) {
         )}
       </div>
 
-      <footer className="board-dock"><button className="btn btn-sm" title="新建画板" onClick={()=>{setSelectedIds([]);setManualViewport(false);setPageIndex(addPageCommand(store));}}>＋</button>
-        <nav aria-label="画板标签">{doc.pages.map((p,i)=><button key={p.id} aria-current={pageIndex===i?'page':undefined} onClick={()=>{setPageIndex(i);setSelectedIds([]);setManualViewport(false);}}>{p.name}</button>)}</nav>
-        <CustomSelect
-          size="sm"
-          className="editor-top-select"
-          style={{ width: 'auto', minWidth: 128 }}
-          menuMinWidth={168}
-          value={String(pageIndex)}
-          title="切换画板"
-          ariaLabel="切换画板"
-          dataSelect="board-picker"
-          options={doc.pages.map((p, i) => ({
-            value: String(i),
-            label: `${p.name}（${Math.round(p.width)}×${Math.round(p.height)}）`,
-          }))}
-          onChange={(val) => {
-            setManualViewport(false);
-            setPageIndex(Number(val));
-            setSelectedIds([]);
-          }}
-        />
-
-        {cursorWorld && (
-          <span className="dock-coords" data-cursor-coords="1" title="相对当前标尺零点的鼠标坐标">
-            X {cursorWorld.x.toFixed(1)} · Y {cursorWorld.y.toFixed(1)}
-          </span>
-        )}
-        <span className="dock-unit">
-          {doc.canvas.unit}
-          {doc.canvas.scaleRatio && doc.canvas.scaleRatio > 1 ? ` · 1:${doc.canvas.scaleRatio}` : ''}
-        </span>
-
-        {/* 轻量 CAD 命令行胶囊（输入 M / CO / RO / SC / DI 回车，激活时展示实时步骤指引） */}
-        <form
-          className={`cad-dock-cmd${cadPrompt?.active ? ' is-active' : ''}`}
-          data-cad-cmdbar="1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitCadAlias(cadCmdText);
-          }}
-        >
-          <span className="cad-dock-prefix" title="按 / 聚焦 CAD 命令输入">
-            {cadPrompt?.active ? 'CAD' : '⌘'}
-          </span>
-          {cadPrompt?.active ? (
-            <span className="cad-dock-prompt" title={cadPrompt.prompt}>
-              {cadPrompt.prompt}
-            </span>
-          ) : (
-            <input
-              ref={cadCmdInputRef}
-              type="text"
-              className="cad-dock-input"
-              value={cadCmdText}
-              onChange={(e) => setCadCmdText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setCadCmdText('');
-                  e.currentTarget.blur();
-                } else if (e.key === ' ' && cadCmdText.trim()) {
-                  e.preventDefault();
-                  submitCadAlias(cadCmdText);
-                }
-              }}
-              placeholder="CAD命令 (/) M·CO·RO·SC·MI·O·PL·TR·EX·AA"
-              aria-label="CAD 命令输入"
-            />
-          )}
-        </form>
-
-        <button
-          type="button"
-          data-cad-osnap-btn="1"
-          aria-pressed={prefs.osnap}
-          title="CAD 几何对象特征点捕捉（端点 / 中点 / 圆心 / 象限点 / 交点，快捷键 F3）"
-          onClick={() => setPrefs({ ...prefs, osnap: !prefs.osnap })}
-        >
-          捕捉
-        </button>
-        <button
-          type="button"
-          data-cad-ortho-btn="1"
-          aria-pressed={prefs.ortho}
-          title="CAD 正交模式（强制水平/垂直 0°/90° 方向锁定，快捷键 F8）"
-          onClick={() => setPrefs({ ...prefs, ortho: !prefs.ortho })}
-        >
-          正交
-        </button>
-        <button
-          type="button"
-          data-cad-polar-btn="1"
-          aria-pressed={prefs.polar}
-          title={`CAD 极轴追踪（按 ${prefs.polarStep ?? 15}° 步进角吸附延长线，快捷键 F10）`}
-          onClick={() => setPrefs({ ...prefs, polar: !prefs.polar })}
-        >
-          极轴
-        </button>
-        <button type="button" aria-pressed={prefs.snap} title="智能吸附对齐" onClick={() => setPrefs({ ...prefs, snap: !prefs.snap })}>
-          吸附
-        </button>
-        <button
-          type="button"
-          data-wheel-mode={prefs.wheelMode}
-          aria-pressed={prefs.wheelMode === 'zoom'}
-          title={prefs.wheelMode === 'zoom' ? '当前：CAD 滚轮直接缩放（点击切换为滚轮平移）' : '当前：滚轮平移、Ctrl+滚轮缩放（点击切换为 CAD 滚轮缩放）'}
-          onClick={() => setPrefs({ ...prefs, wheelMode: prefs.wheelMode === 'zoom' ? 'pan' : 'zoom' })}
-        >
-          {prefs.wheelMode === 'zoom' ? '滚轮:缩放' : '滚轮:平移'}
-        </button>
-        <button type="button" aria-pressed={prefs.outlineMode} title="轮廓线框视图 (Ctrl+Shift+O)" onClick={() => setPrefs({ ...prefs, outlineMode: !prefs.outlineMode })}>
-          线框
-        </button>
-        <div ref={setZoomDock} />
-      </footer>
+      <EditorBottomDock
+        pages={doc.pages}
+        pageIndex={pageIndex}
+        unit={doc.canvas.unit}
+        scaleRatio={doc.canvas.scaleRatio}
+        cursorWorld={cursorWorld}
+        cadPrompt={cadPrompt}
+        cadCmdText={cadCmdText}
+        cadCmdInputRef={cadCmdInputRef}
+        prefs={prefs}
+        onAddPage={() => {
+          setSelectedIds([]);
+          setManualViewport(false);
+          setPageIndex(addPageCommand(store));
+        }}
+        onSelectPage={(idx) => {
+          setManualViewport(false);
+          setPageIndex(idx);
+          setSelectedIds([]);
+        }}
+        onCadCmdTextChange={setCadCmdText}
+        onSubmitCadAlias={submitCadAlias}
+        onChangePrefs={setPrefs}
+        onZoomDockMount={setZoomDock}
+      />
 
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
 
@@ -2334,62 +2208,6 @@ function EditorInner({ design }: { design: Design }) {
         />
       )}
 
-      {pendingDesignImport && (
-        <Modal
-          title="导入设计源文件"
-          onClose={() => setPendingDesignImport(null)}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => setPendingDesignImport(null)}>
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  const imported = pendingDesignImport;
-                  store.commit(() => imported.document, `替换文档 (${imported.fileName})`);
-                  setPageIndex(0);
-                  setSelectedIds([]);
-                  setManualViewport(false);
-                  setPendingDesignImport(null);
-                  toast(`已载入「${imported.name || imported.fileName}」，可随时 Ctrl+Z 撤销`, 'ok');
-                }}
-              >
-                替换当前文档
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  const imported = pendingDesignImport;
-                  const merged = mergeImportedPages(store.doc, imported.document);
-                  store.commit(() => merged.doc, `追加画板 (${imported.fileName})`);
-                  setPageIndex(merged.firstAddedIndex);
-                  setSelectedIds([]);
-                  setManualViewport(false);
-                  setPendingDesignImport(null);
-                  toast(`已追加 ${merged.addedCount} 个画板到当前设计`, 'ok');
-                }}
-              >
-                追加为新画板（推荐）
-              </button>
-            </>
-          }
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div>
-              已解析设计源文件 <strong>{pendingDesignImport.fileName}</strong>
-              {pendingDesignImport.name ? `（${pendingDesignImport.name}）` : ''}，包含{' '}
-              <strong>{pendingDesignImport.document.pages.length}</strong> 个画板。
-            </div>
-            <div className="hint" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
-              推荐选择「追加为新画板」以保留现有内容；两种方式均进入撤销栈，随时可按 Ctrl+Z 回退。
-            </div>
-          </div>
-        </Modal>
-      )}
-
       {cadImportOpen && (
         <CadImportDialog
           page={page}
@@ -2418,55 +2236,36 @@ function EditorInner({ design }: { design: Design }) {
         />
       )}
 
-      {shareUrl && (
-        <Modal title="分享链接" onClose={() => setShareUrl(null)}>
-          <div className="hint" style={{ marginBottom: 8 }}>拿到链接的人无需登录即可查看并留批注，7 天后失效。</div>
-          <input className="input" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} />
-        </Modal>
-      )}
-
-      {versionsOpen && (
-        <Modal title={`历史版本 · ${versions.length} 个`} wide onClose={() => setVersionsOpen(false)}>
-          {versions.length === 0 ? (
-            <div className="hint">还没有版本。点「保存」会生成第一个版本。</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {versions.map((v) => (
-                <div key={v.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 8 }}>
-                  <span className="badge badge-in_progress">v{v.versionNo}</span>
-                  <span style={{ fontSize: 12.5 }}>{v.message || '保存'}</span>
-                  <span className="hint" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-                    {v.nodeCount} 元素 · {new Date(v.createdAt).toLocaleString('zh-CN')}
-                  </span>
-                  <button className="btn btn-sm" onClick={() => compareVersion(v.id)}>
-                    对比
-                  </button>
-                  <button className="btn btn-sm" onClick={() => restoreVersion(v.id)}>
-                    回滚
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </Modal>
-      )}
-
-      {compare && (
-        <Modal title="版本对比" onClose={() => setCompare(null)}>
-          {compare.diff.length === 0 ? (
-            <div className="hint">与这个版本没有差异。</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 380, overflowY: 'auto' }}>
-              {compare.diff.map((d, i) => (
-                <div key={i} className="hint" style={{ fontSize: 12.5, color: d.startsWith('新增') ? 'var(--ok)' : d.startsWith('删除') ? 'var(--danger)' : 'var(--ink-2)' }}>
-                  {d}
-                </div>
-              ))}
-              <div className="hint" style={{ marginTop: 6 }}>对比基于顶层对象集合；子元素变更会合并显示为上层的「修改」。</div>
-            </div>
-          )}
-        </Modal>
-      )}
+      <EditorVersionModals
+        pendingDesignImport={pendingDesignImport}
+        onClosePendingImport={() => setPendingDesignImport(null)}
+        onReplacePendingImport={(imported) => {
+          store.commit(() => imported.document, `替换文档 (${imported.fileName})`);
+          setPageIndex(0);
+          setSelectedIds([]);
+          setManualViewport(false);
+          setPendingDesignImport(null);
+          toast(`已载入「${imported.name || imported.fileName}」，可随时 Ctrl+Z 撤销`, 'ok');
+        }}
+        onAppendPendingImport={(imported) => {
+          const merged = mergeImportedPages(store.doc, imported.document);
+          store.commit(() => merged.doc, `追加画板 (${imported.fileName})`);
+          setPageIndex(merged.firstAddedIndex);
+          setSelectedIds([]);
+          setManualViewport(false);
+          setPendingDesignImport(null);
+          toast(`已追加 ${merged.addedCount} 个画板到当前设计`, 'ok');
+        }}
+        shareUrl={shareUrl}
+        onCloseShareUrl={() => setShareUrl(null)}
+        versionsOpen={versionsOpen}
+        versions={versions}
+        onCloseVersions={() => setVersionsOpen(false)}
+        onCompareVersion={compareVersion}
+        onRestoreVersion={restoreVersion}
+        compare={compare}
+        onCloseCompare={() => setCompare(null)}
+      />
     </div>
   );
 }

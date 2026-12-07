@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { createDesign, getDesign, getTemplate, listDesigns, listDoorOrders, listTemplates, saveDesign } from '../api.ts';
 import { extractTemplateVariables, mergeTemplateWithRows, parseMergeCsv } from '../batch/data-merge.ts';
 import { CustomSelect, EmptyState, Icon, useToast } from '../components/ui.tsx';
-import type { Design, Template } from '../shared/api-types.ts';
+import type { Design, DesignSummary, Template } from '../shared/api-types.ts';
 import type { DesignDocument } from '../shared/design-schema.ts';
 
 const SAMPLE_CSV = `门店名称,活动标题,优惠价
@@ -16,7 +16,7 @@ export function BatchPage() {
   const [name, setName] = useState('门牌订单');
   const [orders, setOrders] = useState<Pick<Design, 'id' | 'name'>[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [designs, setDesigns] = useState<Design[]>([]);
+  const [designs, setDesigns] = useState<DesignSummary[]>([]);
   const [mergeSourceId, setMergeSourceId] = useState('');
   const [mergeName, setMergeName] = useState('万能批量合并稿');
   const [csvText, setCsvText] = useState(SAMPLE_CSV);
