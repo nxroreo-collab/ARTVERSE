@@ -64,3 +64,60 @@ jobs:
 
       - name: Functional E2E tests (headless Chrome, excluding visual baseline)
         run: node --test --test-concurrency=1 $(ls tests/e2e/*.test.mjs | grep -v 'visual\.test\.mjs')
+
+  # 视觉回归：只跑 visual.test.mjs，基线是 tests/baselines/linux/（由 visual-baseline 工作流生成后提交）。
+  # 与 Windows 本地基线互不影响；Chrome 版本固定，升级时必须同时重生成 Linux 基线。
+  visual:
+    runs-on: ubuntu-24.04
+    needs: verify
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install rendering fonts (DejaVu Latin + Noto CJK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
+          fc-cache -f
+
+      - name: Setup pinned Chrome 158.0.8127.107
+        id: chrome
+        continue-on-error: true
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: '158.0.8127.107'
+          install-chromedriver: false
+
+      - name: Resolve CHROME_PATH
+        run: |
+          CANDIDATE="${{ steps.chrome.outputs.chrome-path }}"
+          if [ -z "$CANDIDATE" ] || [ ! -x "$CANDIDATE" ]; then
+            CANDIDATE="$(command -v google-chrome || command -v google-chrome-stable || echo /usr/bin/google-chrome)"
+            echo "::warning::固定版本 Chrome 158.0.8127.107 不可用，回退 runner 自带浏览器：$CANDIDATE（Linux 基线可能因版本不同而失真）"
+          fi
+          echo "CHROME_PATH=$CANDIDATE" >> "$GITHUB_ENV"
+          "$CANDIDATE" --version
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Visual regression (pixel diff vs committed linux baseline)
+        run: node --test --test-concurrency=1 tests/e2e/visual.test.mjs
+
+      - name: Upload diff screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-diff-screenshots
+          path: docs/screenshots/tests/*.png
+          if-no-files-found: ignore
+          retention-days: 14

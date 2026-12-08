@@ -1,0 +1,78 @@
+name: Visual Baseline
+
+# 只生成不比较：用固定版本 Chrome 在 Linux 上重算 tests/baselines/linux/*.png，
+# 产物以 artifact 形式下载后提交进仓库（CI 的 visual job 之后才会拿它做像素对比）。
+# 触发：Actions → Visual Baseline → Run workflow（可覆盖 chrome-version）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      chrome-version:
+        description: 'Chrome version used to render the Linux baselines (must match ci.yml visual job)'
+        required: false
+        default: '158.0.8127.107'
+        type: string
+
+permissions:
+  contents: read
+
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install rendering fonts (DejaVu Latin + Noto CJK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
+          fc-cache -f
+
+      - name: Setup pinned Chrome
+        id: chrome
+        continue-on-error: true
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: ${{ inputs['chrome-version'] }}
+          install-chromedriver: false
+
+      - name: Resolve CHROME_PATH
+        run: |
+          CANDIDATE="${{ steps.chrome.outputs.chrome-path }}"
+          if [ -z "$CANDIDATE" ] || [ ! -x "$CANDIDATE" ]; then
+            CANDIDATE="$(command -v google-chrome || command -v google-chrome-stable || echo /usr/bin/google-chrome)"
+            echo "::warning::固定版本 Chrome 不可用，回退 runner 自带浏览器：$CANDIDATE"
+          fi
+          echo "CHROME_PATH=$CANDIDATE" >> "$GITHUB_ENV"
+          "$CANDIDATE" --version
+
+      - name: Build frontend
+        run: npm run build
+
+      # UPDATE_VISUAL=1：只写基线，不做像素比较；两个用例都会覆盖各自基线文件。
+      - name: Generate Linux visual baselines
+        run: UPDATE_VISUAL=1 node --test --test-concurrency=1 tests/e2e/visual.test.mjs
+
+      - name: Show generated baselines
+        if: always()
+        run: ls -l tests/baselines/linux/ || true
+
+      - name: Upload Linux visual baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-baselines-linux
+          path: tests/baselines/linux/
+          retention-days: 90
+          if-no-files-found: warn

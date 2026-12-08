@@ -512,6 +512,9 @@ async function launchChrome(tag, onDownloadDir) {
       '--hide-scrollbars',
       '--mute-audio',
       '--window-size=1680,1000',
+      // Linux CI（容器/非 root 无 user namespace）默认沙箱起不来；只关沙箱，不改渲染参数。
+      // --disable-dev-shm-usage 规避 CI 上 /dev/shm 过小导致的偶发崩溃。
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
       'about:blank',
     ],
     { stdio: 'ignore' },

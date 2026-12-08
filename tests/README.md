@@ -8,6 +8,7 @@
 tests/
 ├─ unit/                  纯函数单元测试（不起服务、不开浏览器，毫秒级）
 ├─ api/                   后端接口集成测试（真起 Express + 临时 SQLite，秒级）
+├─ baselines/             视觉基线，按平台分目录：win32/（本机）· linux/（CI）
 └─ e2e/                   端到端测试（真起服务 + 真开 headless Chrome，分钟级）
    ├─ harness.mjs         E2E 基础设施（隔离环境 / CDP 封装 / 失败截图 / 临时目录清理）
    ├─ editor.test.mjs     编辑器核心 + 转曲 + 智能布局 + 组件变体 + 批量导入文案
@@ -17,7 +18,7 @@ tests/
    ├─ studio.test.mjs     首页多画板制作稿、模板入口与规格导出
    ├─ export.test.mjs     导出对话框 / 格式 / CMYK / 转曲开关 / 真实下载
    ├─ pages.test.mjs      工作台 / 项目 / 模板 / 素材 / 设置 / 分享 / 审阅
-   └─ visual.test.mjs     视觉回归基线对比（依赖本机字体，CI 功能 E2E 排除）
+   └─ visual.test.mjs     视觉回归（按平台基线的像素对比，CI 由独立 visual job 跑）
 ```
 
 ## 命令
@@ -80,7 +81,7 @@ E2E 的每个步骤都包了 `step()`：失败会自动截图到 `docs/screensho
 
 - 运行 `npm run typecheck` 会同时校验业务代码（`tsconfig.json`）与测试代码（`tsconfig.test.json`）。
 - 运行 `npm run gate:fast` / `npm run gate:full` 执行本地测试闸门（由 `scripts/test-gate.mjs` 驱动，缺少 `tsc` 或 `vite` 时会直接阻断）。
-- CI（`.github/workflows/ci.yml`）会在 Node 22 与 24 上执行类型检查、单元测试、接口测试与前端构建，并在 headless Chrome 中执行功能 E2E 测试（排除依赖特定系统字体的 `visual.test.mjs`）。
+- CI（`.github/workflows/ci.yml`）会在 Node 22 与 24 上执行类型检查、单元测试、接口测试与前端构建；`e2e` job 在 headless Chrome 中执行功能 E2E 测试（排除 `visual.test.mjs`）；独立的 `visual` job 用固定版本 Chrome 与本仓库的 Linux 基线做像素对比（见下文「视觉回归基线」）。
 
 ## 测试反过来抓到并已修复的 bug
 
@@ -106,23 +107,55 @@ E2E 的每个步骤都包了 `step()`：失败会自动截图到 `docs/screensho
 
 `tests/e2e/visual.test.mjs` 把一份确定性文档渲染两次并做**像素级对比**：
 
-| 基线 | 渲染路径 | 覆盖 |
+| 用例 | 渲染路径 | 覆盖 |
 |---|---|---|
-| `tests/baselines/share-doc.png` | 分享页 → 纯 SVG 序列化器 | 渐变/径向渐变/投影/混合模式/星形多边形/贝塞尔路径/非破坏布尔/编组/自动换行文字 |
-| `tests/baselines/editor-canvas.png` | 编辑器画布 | 缩放定位、画板背景、控件叠加层（选区框不影响裁剪区） |
+| `share-doc.png` | 分享页 → 纯 SVG 序列化器 | 渐变/径向渐变/投影/混合模式/星形多边形/贝塞尔路径/非破坏布尔/编组/自动换行文字 |
+| `editor-canvas.png` | 编辑器画布 | 缩放定位、画板背景、控件叠加层（选区框不影响裁剪区） |
 
 ```powershell
-npm run test:visual     # 与基线对比（差异 > 0.5% 判失败）
-npm run test:baseline   # 有意改外观后重新生成基线
+npm run test:visual     # 与「本平台」基线对比（差异 > 0.5% 判失败）
+npm run test:baseline   # 有意改外观后重新生成本平台基线
 ```
+
+### 两套基线（按平台分目录）
+
+像素结果由 **Chrome 版本 + 系统字体** 共同决定，所以基线按 `process.platform` 分目录，互不覆盖：
+
+| 平台 | 基线目录 | 由谁生成 | 用途 |
+|---|---|---|---|
+| Windows（本地） | `tests/baselines/win32/` | 本机 `npm run test:baseline` | 日常开发回归 |
+| Linux（CI） | `tests/baselines/linux/` | GitHub Actions `Visual Baseline` 工作流 | CI 门禁 |
+
+仓库不提交 darwin 基线；macOS 上首次运行会按「本平台基线缺失」报错，到 macOS 本机跑一次 `npm run test:baseline` 生成即可。
+
+### 基线刷新流程
+
+**Windows 本地基线**：确认 `dist/` 是最新构建 → `npm run test:baseline` → 提交 `tests/baselines/win32/*.png`。
+
+**Linux CI 基线**（**不要**在本机硬造，也不要把 win32 基线拷到 linux 目录）：
+
+1. GitHub → Actions → `Visual Baseline` → Run workflow（`chrome-version` 默认 `158.0.8127.107`，正常情况下不用改）。
+2. 该工作流只生成不比较，跑完从 run 页面下载 artifact `visual-baselines-linux`（保留 90 天）。
+3. 解压后把两张 png 放进 `tests/baselines/linux/` 并提交。
+4. 之后 `CI` 的 `visual` job 就会用这套 Linux 基线做像素对比。
+
+CI 视觉失败时，`visual` job 会自动把实际渲染图 `docs/screenshots/tests/<用例>-linux-actual.png` 作为 artifact `visual-diff-screenshots` 上传，下载后与基线并排对比即可定位。
+
+### Chrome 版本固定策略
+
+- CI 用 `browser-actions/setup-chrome@v1` 安装**固定版本** Chrome：`158.0.8127.107`，并通过 `CHROME_PATH` 交给 `tests/e2e/harness.mjs`。
+- 版本号写在两处：`.github/workflows/ci.yml` 的 `visual` job 与 `.github/workflows/visual-baseline.yml`，**必须保持一致**——Linux 基线由哪版 Chrome 渲染，CI 就必须用同一版去对比，否则像素差异没有意义。
+- 若 `setup-chrome` 安装失败，工作流会回退到 runner 自带 `/usr/bin/google-chrome` 并打 warning；回退浏览器版本通常与基线不一致，**不要把回退跑出来的基线提交**，应先修复固定版本安装。
+- **升级 Chrome**：同时改 `ci.yml`、`visual-baseline.yml`（以及本 README 里的版本号）→ 重跑 `Visual Baseline` → 提交新的 Linux 基线；Windows 基线用本机同版本 Chrome 跑 `npm run test:baseline` 重新生成。两边一起提交，避免 CI 与本地互相打架。
+- 字体同理：CI 安装 `fonts-dejavu-core` + `fonts-noto-cjk`（CJK 回退），Windows 用系统 Microsoft YaHei；字体变化会让对应平台基线失效，需在该平台重生成。
 
 实现细节：
 
 - **零依赖**：`tests/e2e/png.mjs` 自己解 PNG（IHDR/IDAT + 5 种行过滤器 + colorType 0/2/4/6），用 `node:zlib` inflate，再逐像素比较；不支持隔行/16bit 时直接报错而不是假通过。
 - 阈值 **0.5%** 像素差异，容忍抗锯齿抖动。
-- 基线缺失时**直接失败**并提示生成命令，不会「第一次自动生成所以永远绿」。
+- 基线缺失时**直接失败**，错误信息写明当前平台、基线目录与生成方式（CI 用 visual-baseline / 本机用 `npm run test:baseline`），不会「第一次自动生成所以永远绿」。
 - 已实测确定性：同一环境连跑两次均为 **0.000%**；把渐变起始色改一个值，差异升到 **0.86%（分享页）/ 2.01%（编辑器）** 并被拦下——证明不是空测试。
-- 基线依赖 Chrome 版本与系统字体，**换机器/升级浏览器需重新生成**，不追求跨机可移植。
+- 基线依赖 Chrome 版本与系统字体，**换机器/升级浏览器需重新生成**，不追求跨机可移植；平台之间只共享测试代码，不共享基线图片。
 
 ## 覆盖了什么（当前）
 

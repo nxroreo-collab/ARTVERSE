@@ -4,10 +4,13 @@
  * 思路：把一份**确定的**文档分别用「分享页（纯 SVG 渲染器）」和「编辑器画布」渲染，
  * 截图像素与基线比较。像素级对比能抓到 DOM 结构断言看不出来的样式/排版回归。
  *
+ * 基线按平台分目录（依赖 Chrome 版本与系统字体，win32/linux 各一套）：
+ *   tests/baselines/${process.platform}/{share-doc,editor-canvas}.png
+ *
  * 首次生成或有意改动外观后重算基线：
  *   PowerShell: $env:UPDATE_VISUAL='1'; npm run test:visual
- *
- * 注意：基线依赖 Chrome 版本与系统字体，换机器需要重新生成（不追求跨机可移植）。
+ *   Linux/macOS: UPDATE_VISUAL=1 npm run test:visual
+ * Linux 基线统一由 CI 的 Visual Baseline 工作流生成（见 tests/README.md）。
  */
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +19,8 @@ import path from 'node:path';
 import { ROOT, createEnv } from './harness.mjs';
 import { decodePng, diffImages } from './png.mjs';
 
-const BASELINE_DIR = path.join(ROOT, 'tests', 'baselines');
+const PLATFORM = process.platform; // win32 / linux / darwin
+const BASELINE_DIR = path.join(ROOT, 'tests', 'baselines', PLATFORM);
 const DIFF_DIR = path.join(ROOT, 'docs', 'screenshots', 'tests');
 const THRESHOLD = 0.005; // 允许 0.5% 像素差异（抗锯齿抖动）
 const UPDATE = process.env.UPDATE_VISUAL === '1';
@@ -160,11 +164,24 @@ function checkBaseline(name, png, image) {
     // 缺基线直接失败，避免「第一次跑自动生成所以永远绿」的假安全感
     assert.fail(
       `缺少视觉基线：${file}\n` +
-        `生成基线：$env:UPDATE_VISUAL='1'; npm run test:visual\n` +
-        `（基线依赖 Chrome 版本与系统字体，换机器需重新生成）`,
+        `当前平台：${PLATFORM}（基线按平台分目录：tests/baselines/<win32|linux|darwin>/）\n` +
+        `本平台基线缺失，先在 CI 用 visual-baseline 工作流生成并提交：` +
+        `Actions → Visual Baseline → Run workflow，下载 artifact visual-baselines-linux，` +
+        `解压后放进 tests/baselines/linux/ 并提交。\n` +
+        `在本机重算（会直接覆盖本平台基线）：\n` +
+        `  PowerShell: $env:UPDATE_VISUAL='1'; npm run test:visual\n` +
+        `  Linux/macOS: UPDATE_VISUAL=1 npm run test:visual\n` +
+        `（基线依赖 Chrome 版本与系统字体，每个平台各一套，换机器需重新生成）`,
     );
   }
   const diff = diffImages(image, decodePng(fs.readFileSync(file)));
+  if (diff.ratio > THRESHOLD) {
+    // 失败现场留档：CI 的 visual job 会把这里上传成 artifact，便于定位差异
+    fs.mkdirSync(DIFF_DIR, { recursive: true });
+    const actualFile = path.join(DIFF_DIR, `${name}-${PLATFORM}-actual.png`);
+    fs.writeFileSync(actualFile, png);
+    diff.actualFile = actualFile;
+  }
   return { created: false, file, diff };
 }
 
@@ -197,10 +214,11 @@ test('分享页渲染（纯 SVG 序列化器）与基线一致', async () => {
   const { image, png } = await captureElement(page, 'svg', '分享页');
   const result = checkBaseline('share-doc', png, image);
   if (result.created) {
-    console.log(`  · 已生成基线 share-doc.png（${result.size}）`);
+    console.log(`  · 已生成基线 ${path.relative(ROOT, result.file)}（${result.size}）`);
     return;
   }
-  assert.ok(result.diff.ratio <= THRESHOLD, `分享页视觉回归：${result.diff.message}（阈值 ${(THRESHOLD * 100).toFixed(1)}%）`);
+  const actualHint = result.diff.actualFile ? `\n实际截图：${result.diff.actualFile}` : '';
+  assert.ok(result.diff.ratio <= THRESHOLD, `分享页视觉回归：${result.diff.message}（阈值 ${(THRESHOLD * 100).toFixed(1)}%）${actualHint}`);
   console.log(`  · 分享页差异 ${result.diff.message}`);
 });
 
@@ -212,9 +230,10 @@ test('编辑器画布与基线一致', async () => {
   const { image, png } = await captureElement(page, '[data-artboard]', '编辑器画布');
   const result = checkBaseline('editor-canvas', png, image);
   if (result.created) {
-    console.log(`  · 已生成基线 editor-canvas.png（${result.size}）`);
+    console.log(`  · 已生成基线 ${path.relative(ROOT, result.file)}（${result.size}）`);
     return;
   }
-  assert.ok(result.diff.ratio <= THRESHOLD, `编辑器画布视觉回归：${result.diff.message}（阈值 ${(THRESHOLD * 100).toFixed(1)}%）`);
+  const actualHint = result.diff.actualFile ? `\n实际截图：${result.diff.actualFile}` : '';
+  assert.ok(result.diff.ratio <= THRESHOLD, `编辑器画布视觉回归：${result.diff.message}（阈值 ${(THRESHOLD * 100).toFixed(1)}%）${actualHint}`);
   console.log(`  · 编辑器差异 ${result.diff.message}`);
 });
