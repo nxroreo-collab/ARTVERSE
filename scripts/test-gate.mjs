@@ -98,6 +98,7 @@ async function main() {
   // 一律用 process.execPath 去跑真正的 JS 入口。
   const tsc = pickBin('node_modules/typescript/lib/tsc.js');
   const vite = pickBin('node_modules/vite/bin/vite.js');
+  const runTests = pickBin('scripts/run-tests.mjs');
 
   const steps = [];
   if (!tsc) {
@@ -110,8 +111,13 @@ async function main() {
     steps.push(['测试类型检查', process.execPath, [tsc, '-p', 'tsconfig.test.json', '--noEmit']]);
   }
 
-  steps.push(['单元测试', process.execPath, ['--test', 'tests/unit/']]);
-  steps.push(['接口测试', process.execPath, ['--test', 'tests/api/']]);
+  if (!runTests) {
+    log(`${C.red}✗ 未找到 scripts/run-tests.mjs，无法执行测试${C.reset}`);
+    process.exitCode = 1;
+    return;
+  }
+  steps.push(['单元测试', process.execPath, [runTests, 'tests/unit']]);
+  steps.push(['接口测试', process.execPath, [runTests, 'tests/api']]);
 
   if (MODE === 'full') {
     if (!vite) {
@@ -120,7 +126,7 @@ async function main() {
       return;
     }
     steps.push(['构建前端', process.execPath, [vite, 'build']]);
-    steps.push(['端到端测试', process.execPath, ['--test', '--test-concurrency=1', 'tests/e2e/']]);
+    steps.push(['端到端测试', process.execPath, [runTests, '--concurrency=1', 'tests/e2e']]);
   }
 
   const results = [];
