@@ -92,8 +92,14 @@ function parseBaseVersion(raw: unknown): number | undefined {
   return n;
 }
 
-/** 按 designId + versionNo 记录最近一次 autosave 的 client_seq，防止乱序旧包覆盖新内容 */
-const autosaveSeqMap = new Map<string, { versionNo: number; seq: number }>();
+function parseDraftRevision(raw: unknown): number {
+  // Clients predating draft revisions may save from a version with no subsequent draft writes.
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw badRequest('草稿修订号必须为非负整数');
+  }
+  return raw;
+}
 
 /* ------------------------------------------------------------------ 路由 */
 
@@ -201,44 +207,29 @@ designsRouter.post(
     if (!result.ok) throw new HttpError(400, 'SCHEMA_INVALID', '设计文档结构不合法', result.errors);
     const doc = result.document;
     const base = parseBaseVersion(body.base_version_id ?? body.baseVersionNo);
-
-    const clientSeqRaw = body.client_seq;
-    const clientSeq =
-      typeof clientSeqRaw === 'number' && Number.isInteger(clientSeqRaw) && clientSeqRaw >= 0 ? clientSeqRaw : null;
+    if (base === undefined) throw badRequest('自动保存必须提供基础版本号');
+    const baseDraft = parseDraftRevision(body.baseDraftRevision);
 
     const now = nowIso();
     const nodeCount = countNodes(doc);
     const serialized = JSON.stringify(doc);
 
-    const savedVersionNo = runInTransaction(() => {
+    const saved = runInTransaction(() => {
       const row = getDesignRow(req.params.id);
-      if (base !== undefined && base !== row.version_no) {
-        throw new HttpError(409, 'CONFLICT', '设计稿已被更新，请刷新后再保存', { serverVersionNo: row.version_no });
-      }
-      if (clientSeq !== null) {
-        const prev = autosaveSeqMap.get(row.id);
-        if (prev && prev.versionNo === row.version_no && clientSeq < prev.seq) {
-          throw new HttpError(409, 'CONFLICT', '检测到过期的自动保存序号，已跳过覆盖', {
-            serverVersionNo: row.version_no,
-            lastClientSeq: prev.seq,
-          });
-        }
-      }
       const info = db
-        .prepare('UPDATE designs SET document = ?, node_count = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ? AND version_no = ?')
-        .run(serialized, nodeCount, doc.canvas.width, doc.canvas.height, doc.canvas.unit, now, row.id, row.version_no) as {
+        .prepare('UPDATE designs SET document = ?, node_count = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ? AND version_no = ? AND draft_revision = ?')
+        .run(serialized, nodeCount, doc.canvas.width, doc.canvas.height, doc.canvas.unit, now, row.id, base, baseDraft) as {
         changes?: number;
       };
       if (Number(info.changes ?? 0) !== 1) {
-        throw new HttpError(409, 'CONFLICT', '设计稿已被更新，请刷新后再保存', { serverVersionNo: row.version_no });
+        throw new HttpError(409, 'CONFLICT', '设计稿或草稿已被更新，请刷新后再保存', {
+          serverVersionNo: row.version_no, serverDraftRevision: row.draft_revision,
+        });
       }
-      if (clientSeq !== null) {
-        autosaveSeqMap.set(row.id, { versionNo: row.version_no, seq: clientSeq });
-      }
-      return row.version_no;
+      return db.prepare('SELECT version_no, draft_revision FROM designs WHERE id = ?').get(row.id) as Pick<DesignRow, 'version_no' | 'draft_revision'>;
     });
 
-    ok(res, { savedAt: now, versionNo: savedVersionNo, nodeCount, clientSeq: body.client_seq ?? null });
+    ok(res, { savedAt: now, versionNo: saved.version_no, draftRevision: saved.draft_revision, nodeCount, clientSeq: body.client_seq ?? null });
   }),
 );
 
@@ -248,6 +239,7 @@ designsRouter.patch(
     const body = asRecord(req.body);
     const now = nowIso();
     const baseVersion = parseBaseVersion(body.baseVersionNo ?? body.base_version_no);
+    const baseDraft = parseDraftRevision(body.baseDraftRevision);
 
     let validatedDoc: DesignDocument | undefined;
     if (body.document !== undefined) {
@@ -280,12 +272,13 @@ designsRouter.patch(
 
     const versionNo = runInTransaction(() => {
       const row = getDesignRow(req.params.id);
-      if (baseVersion !== undefined && baseVersion !== row.version_no) {
+      if ((baseVersion !== undefined && baseVersion !== row.version_no)
+        || ((baseVersion !== undefined || body.baseDraftRevision !== undefined) && baseDraft !== row.draft_revision)) {
         throw new HttpError(
           409,
           'CONFLICT',
-          `设计稿已被其他设备更新至 v${row.version_no}，请刷新获取最新稿件后再保存`,
-          { serverVersionNo: row.version_no, updatedAt: row.updated_at },
+          '设计稿或草稿已被其他设备更新，请刷新获取最新稿件后再保存',
+          { serverVersionNo: row.version_no, serverDraftRevision: row.draft_revision, updatedAt: row.updated_at },
         );
       }
 

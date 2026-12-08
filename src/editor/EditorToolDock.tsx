@@ -247,8 +247,8 @@ export const EditorToolDock = memo(function EditorToolDock({
       saveRemembered(next);
       return next;
     });
+    setOpenMenu(null);
     onAddDimension(mode);
-    closeAllMenus();
   };
 
   const activeMediaItem =

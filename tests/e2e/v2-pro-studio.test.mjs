@@ -40,14 +40,20 @@ test('v2.0 全能创作台 E2E：品牌中心、开放平台、AI 工坊、绘�
     await waitForEditor(p, { nodes: 1 });
 
     // 4. 切换至「绘图」工作区模式，验证绘图笔刷与辅助尺浮条出现
-    await p.clickText('绘图', { scope: '.view-switch button' });
+    const openCommands = async () => {
+      await p.shortcut('ctrl+k');
+      await p.waitFor(`!!document.querySelector('[data-command-palette]')`);
+    };
+    await openCommands();
+    await p.fill('.cmd-palette-input', '自由绘图');
+    await p.clickText('切换到「自由绘图」', { scope: '.cmd-palette-item' });
     await p.waitFor("!!document.querySelector('[data-draw-strip=\"1\"]')");
 
-    // 5. 切回「专业」模式，打开 ⌘K 全局命令面板
-    await p.clickText('专业', { scope: '.view-switch button' });
-    await p.clickText('⌘K');
-    await p.waitFor("!!document.querySelector('[data-command-palette=\"1\"]')");
-    await p.eval(`document.querySelector('.cmd-palette-mask')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+    // 5. 用命令面板切回专业工作区
+    await openCommands();
+    await p.fill('.cmd-palette-input', '专业设计');
+    await p.clickText('切换到「专业设计」', { scope: '.cmd-palette-item' });
+    await p.waitFor(`!!document.querySelector('[data-workspace-mode="pro"]') && !document.querySelector('[data-command-palette]')`);
 
     // 6. 打开 AI 副驾与离线版式体检弹窗
     await p.clickText('AI', { scope: '.editor-actions button' });

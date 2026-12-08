@@ -4,6 +4,7 @@ import type { DesignDocument, Guide, RasterNode, Rect, SceneNode, TableNode, Tex
 import { cloneNodeWithNewIds, newId, nodeBounds, translateNode } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import { PageSvg } from '../components/SvgRenderer.tsx';
+import { useToast } from '../components/ui.tsx';
 import { saveRasterLayer } from '../api.ts';
 import { DirectHandles } from './DirectHandles.tsx';
 import { SpatialIndex } from './spatial-index.ts';
@@ -241,6 +242,7 @@ export function CanvasStage({
   onCadToast,
 }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
+  const toast = useToast();
   const storeRef = useRef(store);
   storeRef.current = store;
   const startWindowDrag = useWindowDrag();
@@ -283,6 +285,10 @@ export function CanvasStage({
   const [freehandPreview, setFreehandPreview] = useState<{ paths: string[]; color: string; width: number; dashed?: boolean } | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const rasterCacheRef = useRef<Map<string, { src: string; canvas: SparseTileCanvas }>>(new Map());
+  const rasterLoadsRef = useRef(new Map<string, { src: string; strokes: {
+    paint: (canvas: SparseTileCanvas) => void;
+    label: string;
+  }[] }>());
 
   const doc = store.doc;
   const page = doc.pages[Math.min(pageIndex, doc.pages.length - 1)] ?? doc.pages[0];
@@ -318,8 +324,10 @@ export function CanvasStage({
   // 组件卸载时释放像素画布缓存
   useEffect(() => {
     const cache = rasterCacheRef.current;
+    const loads = rasterLoadsRef.current;
     return () => {
       cache.clear();
+      loads.clear();
     };
   }, []);
 
@@ -1770,42 +1778,80 @@ export function CanvasStage({
               pixelHeight: pixelH,
             };
           }
-          const cached = rasterCacheRef.current.get(target.rasterId);
-          let canvasTiles: SparseTileCanvas;
-          if (!cached || cached.src !== target.src) {
-            canvasTiles = new SparseTileCanvas(target.pixelWidth, target.pixelHeight);
-          } else {
-            canvasTiles = cached.canvas;
+          const raster = target;
+          const sx = raster.pixelWidth / Math.max(1, raster.width);
+          const sy = raster.pixelHeight / Math.max(1, raster.height);
+          const stroke = {
+            label: tool === 'pixelEraser' ? '像素层擦除' : '像素层涂绘',
+            paint(canvas: SparseTileCanvas) {
+              for (const branch of branches) {
+                const localSamples = branch.map((s) => ({ ...s, x: (s.x - raster.x) * sx, y: (s.y - raster.y) * sy }));
+                canvas.drawStroke(localSamples, {
+                  color: drawCfg.strokeColor,
+                  size: Math.max(2, drawCfg.strokeWidth * ((sx + sy) / 2)),
+                  hardness: drawCfg.pixelHardness,
+                  opacity: drawCfg.pixelOpacity,
+                  eraser: tool === 'pixelEraser',
+                });
+              }
+            },
+          };
+          const applyStrokes = (canvas: SparseTileCanvas, strokes: typeof stroke[]) => {
+            let latest = raster.src;
+            for (const { paint, label } of strokes) {
+              paint(canvas);
+              const src = canvas.toPngDataUrl();
+              if (!src.startsWith('data:image/')) throw new Error('无法生成像素图层图像');
+              const previous = latest;
+              storeRef.current.commit((d) => {
+                const index = d.pages.findIndex((p) => p.id === page.id);
+                if (index < 0) return d;
+                const list = d.pages[index].nodes;
+                if (isNew) return withPageNodes(d, [...list, { ...raster, src }], index);
+                const current = list.find((n) => n.id === raster.id);
+                if (current?.type !== 'raster' || current.src !== previous) return d;
+                return withPageNodes(d, list.map((n) => (n === current ? { ...current, src } : n)), index);
+              }, label);
+              latest = src;
+            }
+            rasterCacheRef.current.set(raster.id, { src: latest, canvas });
+            if (isNew) onSelect([raster.id]);
+            void saveRasterLayer(raster.rasterId, latest).catch(() => {});
+          };
+
+          const cached = rasterCacheRef.current.get(raster.id);
+          if (!raster.src || (cached?.src === raster.src && cached.canvas.width === raster.pixelWidth && cached.canvas.height === raster.pixelHeight)) {
+            try {
+              applyStrokes(raster.src && cached ? cached.canvas : new SparseTileCanvas(raster.pixelWidth, raster.pixelHeight), [stroke]);
+            } catch {
+              rasterCacheRef.current.delete(raster.id);
+              toast('像素图层绘制失败', 'error');
+            }
+            return;
           }
-          const sx = target.pixelWidth / Math.max(1, target.width);
-          const sy = target.pixelHeight / Math.max(1, target.height);
-          for (const branch of branches) {
-            const localSamples: StrokeSample[] = branch.map((s) => ({
-              ...s,
-              x: (s.x - target!.x) * sx,
-              y: (s.y - target!.y) * sy,
-            }));
-            canvasTiles.drawStroke(localSamples, {
-              color: drawCfg.strokeColor,
-              size: Math.max(2, drawCfg.strokeWidth * ((sx + sy) / 2)),
-              hardness: drawCfg.pixelHardness,
-              opacity: drawCfg.pixelOpacity,
-              eraser: tool === 'pixelEraser',
+
+          const loads = rasterLoadsRef.current;
+          const pending = loads.get(raster.id);
+          if (pending?.src === raster.src) {
+            pending.strokes.push(stroke);
+            return;
+          }
+          const load = { src: raster.src, strokes: [stroke] };
+          loads.set(raster.id, load);
+          void SparseTileCanvas.fromImage(raster.src, raster.pixelWidth, raster.pixelHeight)
+            .then((canvas) => {
+              if (loads.get(raster.id) !== load) return;
+              const current = storeRef.current.doc.pages.find((p) => p.id === page.id)?.nodes.find((n) => n.id === raster.id);
+              if (current?.type !== 'raster' || current.src !== raster.src
+                || current.pixelWidth !== raster.pixelWidth || current.pixelHeight !== raster.pixelHeight) return;
+              applyStrokes(canvas, load.strokes);
+            })
+            .catch(() => {
+              if (loads.get(raster.id) === load) toast('无法读取原像素图层，已保留原图', 'error');
+            })
+            .finally(() => {
+              if (loads.get(raster.id) === load) loads.delete(raster.id);
             });
-          }
-          const dataUrl = canvasTiles.toPngDataUrl();
-          rasterCacheRef.current.set(target.rasterId, { src: dataUrl, canvas: canvasTiles });
-          const finalNode: RasterNode = { ...target, src: dataUrl };
-          storeRef.current.commit((d) => {
-            const list = d.pages[pageIndex].nodes;
-            const next = isNew ? [...list, finalNode] : list.map((n) => (n.id === finalNode.id ? finalNode : n));
-            return withPageNodes(d, next, pageIndex);
-          }, tool === 'pixelEraser' ? '像素层擦除' : '像素层涂绘');
-          if (isNew) onSelect([finalNode.id]);
-          // 异步无感落盘到后端文件存储，失败不影响画布实时显示
-          if (dataUrl.startsWith('data:image/')) {
-            void saveRasterLayer(finalNode.rasterId, dataUrl).catch(() => {});
-          }
         }
       };
 

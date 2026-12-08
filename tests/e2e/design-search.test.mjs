@@ -22,8 +22,9 @@ test('设计搜索支持跨画板定位、中英文文字、嵌套分组及空�
     assert.equal(await editor.count('.design-search-hit'),1);
     await editor.shortcut('enter');
     await editor.waitFor("document.querySelector('[data-custom-select=\"board-picker\"]')?.textContent?.includes('画板 2') && !document.querySelector('.design-search-input')");
-    assert.match(await editor.eval("document.querySelector('.editor-meta-inline').textContent"),/门牌/);
-    await editor.eval("document.querySelector('[aria-label=查找设计内容]').click()");
+    await editor.waitFor("document.querySelector('.inspector-title')?.textContent.includes('门牌')", { label: '搜索定位后选中门牌编组' });
+    await editor.shortcut('ctrl+f');
+    await editor.waitFor("!!document.querySelector('.design-search-input')");
     await editor.fill('.design-search-input','画板 1');
     await editor.clickText('画板 1',{scope:'.design-search-hit'});
     assert.ok(await editor.eval("document.querySelector('[data-custom-select=\"board-picker\"]')?.textContent?.includes('画板 1')"));

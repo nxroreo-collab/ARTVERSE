@@ -419,15 +419,27 @@ paths:
           application/json:
             schema:
               type: object
-              required: [base_version_id, document, client_seq]
+              required: [document]
+              anyOf:
+                - required: [baseVersionNo]
+                - required: [base_version_id]
               properties:
+                baseVersionNo:
+                  type: integer
+                  minimum: 1
                 base_version_id:
                   type: string
+                  description: 兼容旧客户端的基础版本号，使用十进制字符串
+                baseDraftRevision:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                  description: 设计详情或上次保存返回的 draftRevision，使用最新值可避免覆盖其他客户端的自动保存
                 document:
                   $ref: '#/components/schemas/DesignDocument'
                 client_seq:
                   type: integer
-                  description: 客户端单调递增序号，用于丢弃乱序请求
+                  description: 兼容旧客户端的请求序号，服务端原样返回
       responses:
         '200':
           description: 已保存
@@ -439,13 +451,20 @@ paths:
                   data:
                     type: object
                     properties:
-                      saved_at:
+                      savedAt:
                         type: string
                         format: date-time
-                      snapshot_id:
-                        type: string
-                      client_seq:
+                      versionNo:
                         type: integer
+                      draftRevision:
+                        type: integer
+                      nodeCount:
+                        type: integer
+                      clientSeq:
+                        type: integer
+                        nullable: true
+        '409':
+          description: 基础版本号或草稿修订号与当前设计稿不匹配
 
   /designs/{id}/restore:
     parameters:
@@ -1546,6 +1565,10 @@ components:
         current_version_id:
           type: string
           nullable: true
+        draftRevision:
+          type: integer
+          minimum: 0
+          description: 当前正式版本下的草稿修订号（设计详情和保存结果提供）
         canvas:
           $ref: '#/components/schemas/CanvasSize'
         thumbnail_url:

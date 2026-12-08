@@ -145,8 +145,12 @@ export const createDesign = (input: { name: string; kind?: 'door-order' | 'free'
   request<Design>('/designs', json(input));
 export const saveDesign = (
   id: string,
-  input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string; baseVersionNo?: number },
+  input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string; baseVersionNo?: number; baseDraftRevision?: number },
 ) => request<Design>(`/designs/${seg(id)}`, patch(input));
+export const autosaveDesign = (id: string, document: DesignDocument, base: Pick<Design, 'versionNo' | 'draftRevision'>) =>
+  request<Pick<Design, 'versionNo' | 'draftRevision'>>(`/designs/${seg(id)}/autosave`, json({
+    document, baseVersionNo: base.versionNo, baseDraftRevision: base.draftRevision,
+  }));
 export const deleteDesign = (id: string) => request<void>(`/designs/${seg(id)}`, { method: 'DELETE' });
 export const listDesignVersions = (id: string) => request<DesignVersion[]>(`/designs/${seg(id)}/versions`);
 export const snapshotDesign = (id: string, message: string) => request<Design>(`/designs/${seg(id)}/versions`, json({ message }));

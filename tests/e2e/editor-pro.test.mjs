@@ -94,8 +94,12 @@ test('画布辅助：网格精确世界坐标渲染与轮廓线框模式', step(
   // 点击底栏网格开关开启网格
   await page.clickSelector('[data-grid-toggle-btn="1"]');
   await page.waitFor(`!!document.querySelector('[data-grid-overlay]')`, { label: '网格显示' });
-  const patternWidth = await page.eval(`Number(document.querySelector('#grid-pattern')?.getAttribute('width') ?? 0)`);
-  assert.equal(patternWidth, 10, '网格 pattern 宽度应精确等于世界坐标网格步长 10（不再受 zoom² 变形）');
+  const grid = await page.eval(`(() => {
+    const pattern = document.querySelector('#grid-pattern');
+    return { width: Number(pattern.getAttribute('width')), unit: pattern.getAttribute('patternUnits'), zoom: document.querySelector('[data-artboard]').getScreenCTM().a };
+  })()`);
+  assert.equal(grid.unit, 'userSpaceOnUse');
+  assert.equal(grid.width, [10, 20, 50, 100, 200, 500, 1000].find((step) => step * grid.zoom >= 22), '主网格应使用满足屏幕最小间距的世界坐标步长');
   // 关闭网格
   await page.clickSelector('[data-grid-toggle-btn="1"]');
 
@@ -159,7 +163,7 @@ test('贝塞尔钢笔：按住拖拽拉出曲线控制柄并可编辑锚点', st
 test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独立圆角、工程标注与剪贴蒙版', step(() => page, 'P0-P2 综合验证', async () => {
   await page.shortcut('escape');
   // 1. 通过统一 CustomSelect 切换文档单位为 cm、比例尺为 1:10，并立刻按 R 验证下拉框不再吞掉快捷键（P0 回归）
-  await page.clickSelector('.panel [aria-label="文档单位"]');
+  await page.clickSelector('[aria-label="切换文档单位"]');
   await page.waitFor(`!!document.querySelector('.ui-select-menu [data-option-value="cm"]')`, { label: '单位下拉展开' });
   await page.clickSelector('.ui-select-menu [data-option-value="cm"]');
   await page.clickSelector('.panel [aria-label="工程比例尺"]');
@@ -178,14 +182,19 @@ test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独�
 
   // 3. 验证工程标注弹出菜单可一键生成垂直尺寸标注与工艺引出线
   const beforeDim = await page.count('[data-node-id]');
-  await page.clickSelector('.tool-btn[title*="工程尺寸标注"]');
-  await page.waitFor(`!!document.querySelector('.dim-popover')`, { label: '工程标注菜单弹出' });
-  await page.clickText('垂直尺寸标注', { scope: '.dim-popover button' });
+  const dimTrigger = '.tool-btn[title*="右键切换标注类型"]';
+  const dimMenu = '[aria-label="工程标注工具"]';
+  const openDimMenu = async () => {
+    await page.eval(`document.querySelector(${JSON.stringify(dimTrigger)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))`);
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(dimMenu)})`, { label: '工程标注菜单弹出' });
+  };
+  await openDimMenu();
+  await page.clickText('垂直尺寸标注', { scope: `${dimMenu} button` });
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length === ${beforeDim + 1}`, { label: '垂直尺寸标注已生成' });
+  await page.waitFor(`!document.querySelector(${JSON.stringify(dimMenu)})`, { label: '生成标注后关闭菜单' });
 
-  await page.clickSelector('.tool-btn[title*="工程尺寸标注"]');
-  await page.waitFor(`!!document.querySelector('.dim-popover')`, { label: '再次打开工程标注菜单' });
-  await page.clickText('工艺引出线标注', { scope: '.dim-popover button' });
+  await openDimMenu();
+  await page.clickText('工艺引出线标注', { scope: `${dimMenu} button` });
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length === ${beforeDim + 2}`, { label: '工艺引出线标注已生成' });
 
   // 4. 验证图层面板微型色块预览存在

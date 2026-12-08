@@ -2,6 +2,7 @@ import Papa from 'papaparse';
 import { documentWithOutlinedText } from '../fonts/outline.ts';
 import { inlineDocumentImages } from '../export/svg-file.ts';
 import { createZip, type ZipEntryInput } from '../export/zip.ts';
+import { sha256Hex } from '../lib/sha256.ts';
 import { pageToSvgString, measureTextBlock, textWidth } from '../render/svg.ts';
 import type { DesignDocument, Page, SceneNode } from '../shared/design-schema.ts';
 import { checkCuts } from './geometry.ts';
@@ -142,10 +143,7 @@ export async function produce(doc: DesignDocument, item: DeliveryItem, index: nu
     { name: '校稿/' + stem + '.svg', data: encoder.encode(proof) },
     { name: '刀线/' + stem + '.svg', data: encoder.encode(cut) },
   ];
-  const fingerprints = await Promise.all(entries.map(async ({data}) => {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(data)));
-    return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }));
+  const fingerprints = await Promise.all(entries.map(({ data }) => sha256Hex(data)));
   return { entries, manifest: [item.key, page.name, page.width, page.height, bleed, item.quantity, stem, ...fingerprints] };
 }
 export function deliveryZip(results: Delivered[], revision: number, extraEntries: ZipEntryInput[] = []) {

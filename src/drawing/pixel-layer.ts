@@ -41,6 +41,22 @@ export class SparseTileCanvas {
     this.height = Math.max(1, Math.round(height));
   }
 
+  static async fromImage(src: string, width: number, height: number): Promise<SparseTileCanvas> {
+    const layer = new SparseTileCanvas(width, height);
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.src = src;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = layer.width;
+    canvas.height = layer.height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('无法读取像素图层');
+    context.drawImage(image, 0, 0, layer.width, layer.height);
+    layer.loadFromRgba(context.getImageData(0, 0, layer.width, layer.height).data);
+    return layer;
+  }
+
   private tileKey(tx: number, ty: number): string {
     return `${tx},${ty}`;
   }

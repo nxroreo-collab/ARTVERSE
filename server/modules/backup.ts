@@ -18,7 +18,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, reopenDatabase, setSystemSetting } from '../db.ts';
+import { BACKUP_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, getSystemSetting, initDatabase, nowIso, reopenDatabase, setSystemSetting } from '../db.ts';
 import { seedIfEmpty } from '../seed.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
 import { createZip, readZip as parseZipRaw, type ReadZipEntry, type ReadZipOptions, type ZipEntryInput } from '../lib/zip.ts';
@@ -118,37 +118,26 @@ function collectUploadEntries(): ZipEntryInput[] {
 /** 把当前数据库与上传素材复制到 data/backups/backup-<时间戳>/，返回目录路径 */
 function createLocalBackup(): string {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
-  const base = path.join(BACKUP_DIR, `backup-${timestamp()}`);
-  let dir = base;
-  let i = 1;
-  while (fs.existsSync(dir)) dir = `${base}-${i++}`;
-  fs.mkdirSync(dir, { recursive: true });
-
-  for (const [src, name] of [
-    [DB_FILE, 'artverse.db'],
-    [`${DB_FILE}-wal`, 'artverse.db-wal'],
-    [`${DB_FILE}-shm`, 'artverse.db-shm'],
-  ] as const) {
-    if (!existsFile(src)) continue;
-    try {
-      fs.copyFileSync(src, path.join(dir, name));
-    } catch (e) {
-      console.warn(`[backup] 复制 ${name} 失败:`, e instanceof Error ? e.message : e);
+  const dir = fs.mkdtempSync(path.join(BACKUP_DIR, `backup-${timestamp()}-`));
+  try {
+    writeDatabaseSnapshot(path.join(dir, 'artverse.db'));
+    for (const [src, name] of [[UPLOAD_DIR, 'uploads'], [RASTER_DIR, 'raster']]) {
+      if (fs.statSync(src, { throwIfNoEntry: false })) fs.cpSync(src, path.join(dir, name), { recursive: true });
     }
+    return dir;
+  } catch (error) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      console.warn('[backup] 无法清理不完整的回滚快照:', cleanupError);
+    }
+    console.error('[backup] 创建回滚快照失败:', error);
+    throw new HttpError(500, 'INTERNAL_ERROR', '创建恢复前快照失败，操作已中止');
   }
+}
 
-  try {
-    if (fs.existsSync(UPLOAD_DIR)) fs.cpSync(UPLOAD_DIR, path.join(dir, 'uploads'), { recursive: true, force: true });
-  } catch (e) {
-    console.warn('[backup] 复制 uploads 失败:', e instanceof Error ? e.message : e);
-  }
-  try {
-    if (fs.existsSync(RASTER_DIR)) fs.cpSync(RASTER_DIR, path.join(dir, 'raster'), { recursive: true, force: true });
-  } catch (e) {
-    console.warn('[backup] 复制 raster 失败:', e instanceof Error ? e.message : e);
-  }
-
-  return dir;
+function writeDatabaseSnapshot(file: string): void {
+  db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
 }
 
 /* ------------------------------------------------------------------ 恢复用路径校验 */
@@ -219,31 +208,18 @@ function clearAllTables(): void {
   );
 }
 
-/** 覆盖数据库文件：优先原子替换，失败退回直接写（Windows 上文件被打开时 rename 会失败） */
-function replaceDatabase(data: Buffer): { method: string } {
-  const tmp = path.join(DATA_DIR, `.restore-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(tmp, data);
-
+/** 优先原子替换；自定义数据库路径位于其他卷时退回复制。 */
+function replaceDatabase(stagedFile: string): { method: string } {
   try {
-    fs.renameSync(tmp, DB_FILE);
+    fs.renameSync(stagedFile, DB_FILE);
     return { method: 'rename' };
   } catch {
-    // 继续尝试下面两种
+    // 不同卷之间无法 rename。
   }
   try {
-    fs.copyFileSync(tmp, DB_FILE);
-    fs.rmSync(tmp, { force: true });
+    fs.copyFileSync(stagedFile, DB_FILE);
     return { method: 'copy' };
-  } catch {
-    // 继续尝试直接写
-  }
-  try {
-    fs.writeFileSync(DB_FILE, data);
-    fs.rmSync(tmp, { force: true });
-    return { method: 'write' };
   } catch (e) {
-    fs.rmSync(tmp, { force: true });
     throw new HttpError(
       500,
       'INTERNAL_ERROR',
@@ -264,9 +240,8 @@ function buildSanitizedDbSnapshot(allowUnsanitized = false): { data: Buffer; dat
   fs.mkdirSync(TMP_DIR, { recursive: true });
   const tmpFile = path.join(TMP_DIR, `backup-snap-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
   try {
-    const escaped = tmpFile.replace(/'/g, "''");
     try {
-      db.exec(`VACUUM INTO '${escaped}'`);
+      writeDatabaseSnapshot(tmpFile);
     } catch {
       checkpoint();
       fs.copyFileSync(DB_FILE, tmpFile);
@@ -354,44 +329,46 @@ const ALLOWED_RESTORE_UPLOAD_EXTS = new Set([
   'json',
 ]);
 
-/** 在关闭现有数据库之前，用临时库实例校验待恢复的 artverse.db 完整性与基本结构 */
-function validateRestoreDatabase(dbData: Buffer): void {
+/** 在替换运行库之前验证备份，并把当前实例的认证策略写进待替换文件。 */
+function prepareRestoreDatabase(dbData: Buffer, stagedFile: string): void {
   if (dbData.length < 16 || !dbData.subarray(0, 16).equals(SQLITE_MAGIC)) {
     throw badRequest('备份包中的 artverse.db 不是有效的 SQLite 数据库文件');
   }
-  fs.mkdirSync(TMP_DIR, { recursive: true });
-  const tmpFile = path.join(TMP_DIR, `restore-check-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
+  fs.writeFileSync(stagedFile, dbData);
   let conn: DatabaseSync | null = null;
   try {
-    fs.writeFileSync(tmpFile, dbData);
-    conn = new DatabaseSync(tmpFile);
-    const checkRow = conn.prepare('PRAGMA quick_check').get() as Record<string, unknown> | undefined;
-    const checkVal = checkRow ? String(Object.values(checkRow)[0] ?? '') : '';
-    if (checkVal.toLowerCase() !== 'ok') {
-      throw badRequest(`备份包中的数据库完整性校验失败（${checkVal || 'unknown'}）`);
+    try {
+      conn = new DatabaseSync(stagedFile);
+      const checkRow = conn.prepare('PRAGMA quick_check').get();
+      const checkVal = checkRow ? String(Object.values(checkRow)[0] ?? '') : '';
+      if (checkVal.toLowerCase() !== 'ok') {
+        throw badRequest(`备份包中的数据库完整性校验失败（${checkVal || 'unknown'}）`);
+      }
+      if (!conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'designs'").get()) {
+        throw badRequest('备份包中的数据库缺少 designs 表，不是有效的绘界备份');
+      }
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw badRequest(`备份包中的数据库无法打开或已损坏：${err instanceof Error ? err.message : '未知错误'}`);
     }
-    const designsTable = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'designs'").get();
-    if (!designsTable) {
-      throw badRequest('备份包中的数据库缺少 designs 表，不是有效的绘界备份');
+
+    initDatabase(conn);
+    conn.exec('PRAGMA journal_mode = DELETE'); // 替换时只需要一个完整数据库文件。
+    conn.exec('BEGIN IMMEDIATE');
+    conn.exec('DELETE FROM auth_sessions');
+    const remove = conn.prepare('DELETE FROM system_settings WHERE key = ?');
+    const insert = conn.prepare('INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)');
+    for (const key of ['auth.mode', 'auth.passcode_hash']) {
+      const value = getSystemSetting(key);
+      remove.run(key);
+      if (value !== null) insert.run(key, value, nowIso());
     }
-  } catch (err) {
-    if (err instanceof HttpError) throw err;
-    throw badRequest(`备份包中的数据库无法打开或已损坏：${err instanceof Error ? err.message : '未知错误'}`);
+    // Stale editors must conflict even if the restored design has the same version number.
+    const { maxRevision } = db.prepare('SELECT COALESCE(MAX(draft_revision), 0) AS maxRevision FROM designs').get() as { maxRevision: number };
+    conn.prepare('UPDATE designs SET draft_revision = MAX(draft_revision, ?)').run(maxRevision + 1);
+    conn.exec('COMMIT');
   } finally {
-    if (conn) {
-      try {
-        conn.close();
-      } catch {
-        /* 忽略关闭错误 */
-      }
-    }
-    for (const suffix of ['', '-wal', '-shm'] as const) {
-      try {
-        if (fs.existsSync(`${tmpFile}${suffix}`)) fs.rmSync(`${tmpFile}${suffix}`, { force: true });
-      } catch {
-        /* 忽略临时文件清理错误 */
-      }
-    }
+    conn?.close();
   }
 }
 
@@ -433,14 +410,7 @@ function rollbackFromPreBackup(preBackupDir: string): void {
     const p = `${DB_FILE}${suffix}`;
     if (fs.existsSync(p)) fs.rmSync(p, { force: true });
   }
-  const backupDb = path.join(preBackupDir, 'artverse.db');
-  if (existsFile(backupDb)) {
-    fs.copyFileSync(backupDb, DB_FILE);
-  }
-  for (const suffix of ['-wal', '-shm'] as const) {
-    const src = path.join(preBackupDir, `artverse.db${suffix}`);
-    if (existsFile(src)) fs.copyFileSync(src, `${DB_FILE}${suffix}`);
-  }
+  fs.copyFileSync(path.join(preBackupDir, 'artverse.db'), DB_FILE);
   clearUploads();
   const backupUploads = path.join(preBackupDir, 'uploads');
   if (fs.existsSync(backupUploads)) {
@@ -465,9 +435,6 @@ backupRouter.post(
     const dbEntry = entries.find((e) => e.name.replace(/\\/g, '/') === 'artverse.db')
       ?? entries.find((e) => e.name.replace(/\\/g, '/').endsWith('/artverse.db'));
     if (!dbEntry) throw badRequest('备份包中缺少 artverse.db，无法恢复');
-
-    // 在关闭现有库之前先校验备份库完整性
-    validateRestoreDatabase(dbEntry.data);
 
     const warnings: string[] = [];
     if (entries.some((e) => e.name.replace(/\\/g, '/') === 'artverse.db-wal')) {
@@ -495,7 +462,8 @@ backupRouter.post(
       .map((e) => ({ rel: e.rel.slice('raster/'.length), data: e.data }));
 
     fs.mkdirSync(TMP_DIR, { recursive: true });
-    const stagingDir = path.join(TMP_DIR, `restore-stage-${timestamp()}-${Math.random().toString(36).slice(2, 8)}`);
+    const stagingDir = fs.mkdtempSync(path.join(TMP_DIR, `restore-stage-${timestamp()}-`));
+    const stagedDatabase = path.join(stagingDir, 'artverse.db');
     const stagingUploadsDir = path.join(stagingDir, 'uploads');
     const stagingRasterDir = path.join(stagingDir, 'raster');
 
@@ -504,6 +472,7 @@ backupRouter.post(
     let preBackupDir = '';
 
     try {
+      prepareRestoreDatabase(dbEntry.data, stagedDatabase);
       // 先在 staging 目录校验路径并落盘所有待恢复素材
       fs.mkdirSync(stagingUploadsDir, { recursive: true });
       fs.mkdirSync(stagingRasterDir, { recursive: true });
@@ -520,22 +489,14 @@ backupRouter.post(
 
       // 先备份当前数据，再动任何文件
       preBackupDir = createLocalBackup();
-      checkpoint();
 
       // 关键：在替换数据库文件前先安全关闭 SQLite 连接（释放 Windows 文件锁），替换后再自动重连并跑幂等迁移
       try {
         closeDatabase();
-        replace = replaceDatabase(dbEntry.data);
-
         for (const suffix of ['-wal', '-shm'] as const) {
-          const p = `${DB_FILE}${suffix}`;
-          if (!fs.existsSync(p)) continue;
-          try {
-            fs.rmSync(p, { force: true });
-          } catch {
-            warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用）`);
-          }
+          fs.rmSync(`${DB_FILE}${suffix}`, { force: true });
         }
+        replace = replaceDatabase(stagedDatabase);
 
         warnings.push(...clearUploads());
         moveDirContents(stagingUploadsDir, UPLOAD_DIR);
@@ -547,8 +508,10 @@ backupRouter.post(
         // 若替换数据库/素材或 reopenDatabase 失败，从 preBackupDir 回滚
         try {
           rollbackFromPreBackup(preBackupDir);
-        } catch {
-          /* 忽略回滚二次异常 */
+        } catch (rollbackError) {
+          console.error('[backup] 恢复失败且未能回滚:', rollbackError);
+          closeDatabase();
+          throw new HttpError(500, 'INTERNAL_ERROR', `恢复失败，回滚未完成。恢复前快照位于 ${preBackupDir}`);
         }
         throw err;
       }

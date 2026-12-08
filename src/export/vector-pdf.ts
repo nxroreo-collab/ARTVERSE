@@ -17,17 +17,20 @@ export interface VectorPdfOptions {
 
 export async function buildVectorPdfFromSvg(opts: VectorPdfOptions): Promise<{ bytes: Uint8Array; warnings: string[] }> {
   const warnings: string[] = [];
-  const w = Math.max(1, opts.mmWidth);
-  const h = Math.max(1, opts.mmHeight);
-  const bleed = Math.max(0, opts.bleedMm ?? 0);
-
-  if ((Math.max(w, h) * 72) / 25.4 > 14400) {
+  const width = Math.max(1, opts.mmWidth);
+  const height = Math.max(1, opts.mmHeight);
+  const maxMm = (14400 * 25.4) / 72;
+  const scale = Math.min(1, maxMm / Math.max(width, height));
+  if (scale < 1) {
     if (opts.strictSizeLimit) {
       throw new Error('超过 PDF 单页输出尺寸');
     }
     warnings.push('页面物理尺寸超过 PDF 1.4 200 英寸上限，已按比例限制边界。');
   }
 
+  const w = Math.min(maxMm, width * scale);
+  const h = Math.min(maxMm, height * scale);
+  const bleed = Math.max(0, opts.bleedMm ?? 0) * scale;
   const pdf = new jsPDF({
     unit: 'mm',
     format: [w, h],

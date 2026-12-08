@@ -109,6 +109,7 @@ export function evaluateTableFormula(
 
   let expr = trimmed.slice(1).trim();
   if (!expr) return { ok: false, error: '#ERR' };
+  if (expr.includes('#REF!')) return { ok: false, error: '#REF!' };
 
   const getCellNumber = (r: number, c: number): number => {
     if (r < 0 || c < 0 || r >= cells.length || c >= (cells[r]?.length ?? 0)) return 0;
@@ -151,8 +152,8 @@ export function evaluateTableFormula(
             const b = parseCellRef(eRef);
             if (!a || !b) throw new Error('#REF!');
             const rng = normalizeRange(a, b);
-            for (let r = rng.r1; r <= rng.r2; r++) {
-              for (let c = rng.c1; c <= rng.c2; c++) {
+            for (let r = rng.r1; r <= Math.min(rng.r2, cells.length - 1); r++) {
+              for (let c = rng.c1; c <= Math.min(rng.c2, cells[r].length - 1); c++) {
                 const cell = cells[r]?.[c];
                 if (!cell) continue;
                 if (cell.formula && cell.formula.trim().startsWith('=')) {
@@ -366,6 +367,37 @@ export function unmergeTableCell(node: TableNode, r: number, c: number): Partial
   return { cells: recalcTableCells(nextCells) };
 }
 
+function recalcAfterStructuralEdit(cells: TableCell[][], axis: keyof CellCoord, index: number, delta: 1 | -1): TableCell[][] {
+  const format = (original: string, ref: CellCoord, position: number) => {
+    const [, colLock, rowLock] = /^(\$?)[a-z]+(\$?)\d+$/i.exec(original)!;
+    const updated = { ...ref, [axis]: position };
+    return `${colLock}${colIndexToLetter(updated.c)}${rowLock}${updated.r + 1}`;
+  };
+  const shift = (position: number) => position >= index ? position + delta : position;
+  for (const row of cells) {
+    for (const cell of row) {
+      if (!cell.formula) continue;
+      cell.formula = cell.formula.replace(/(?<![\w.])(\$?[a-z]+\$?\d+)(?:\s*:\s*(\$?[a-z]+\$?\d+))?(?![\w.])/gi, (match, first: string, last?: string) => {
+        const a = parseCellRef(first);
+        if (!a) return match;
+        const start = a[axis];
+        const b = last ? parseCellRef(last) : null;
+        if (!b || !last) {
+          return delta === -1 && start === index ? '#REF!' : format(first, a, shift(start));
+        }
+        const end = b[axis];
+        if (delta === -1 && start === index && end === index) return '#REF!';
+        const shiftBoundary = (position: number, other: number) => {
+          if (delta === -1 && position === index) return other > index ? index : index - 1;
+          return shift(position);
+        };
+        return `${format(first, a, shiftBoundary(start, end))}:${format(last, b, shiftBoundary(end, start))}`;
+      });
+    }
+  }
+  return recalcTableCells(cells);
+}
+
 /** 插入行（在 atIndex 处） */
 export function insertTableRow(node: TableNode, atIndex: number): Partial<TableNode> {
   const idx = Math.max(0, Math.min(node.rowHeights.length, atIndex));
@@ -400,7 +432,7 @@ export function insertTableRow(node: TableNode, atIndex: number): Partial<TableN
   ];
   return {
     rowHeights: nextRowHeights,
-    cells: recalcTableCells(nextCells),
+    cells: recalcAfterStructuralEdit(nextCells, 'r', idx, 1),
     height: r2(nextRowHeights.reduce((a, b) => a + b, 0)),
   };
 }
@@ -451,7 +483,7 @@ export function deleteTableRow(node: TableNode, atIndex: number): Partial<TableN
     );
   return {
     rowHeights: nextRowHeights,
-    cells: recalcTableCells(nextCells),
+    cells: recalcAfterStructuralEdit(nextCells, 'r', idx, -1),
     height: r2(nextRowHeights.reduce((a, b) => a + b, 0)),
   };
 }
@@ -488,7 +520,7 @@ export function insertTableCol(node: TableNode, atIndex: number): Partial<TableN
   ]);
   return {
     colWidths: nextColWidths,
-    cells: recalcTableCells(nextCells),
+    cells: recalcAfterStructuralEdit(nextCells, 'c', idx, 1),
     width: r2(nextColWidths.reduce((a, b) => a + b, 0)),
   };
 }
@@ -539,7 +571,7 @@ export function deleteTableCol(node: TableNode, atIndex: number): Partial<TableN
   );
   return {
     colWidths: nextColWidths,
-    cells: recalcTableCells(nextCells),
+    cells: recalcAfterStructuralEdit(nextCells, 'c', idx, -1),
     width: r2(nextColWidths.reduce((a, b) => a + b, 0)),
   };
 }

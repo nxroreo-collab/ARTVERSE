@@ -103,3 +103,27 @@ test('印前检查给出可读结论', step(() => page, '印前检查', async ()
   assert.ok(/(错误|警告|提示)\s*\d/.test(text), `应给出分级统计，实际片段：${text.slice(0, 120)}`);
   await page.shortcut('escape');
 }));
+
+test('超宽真矢量 PDF 的画面和印前框等比缩放', async () => {
+  const wide = await env.api('POST', '/api/designs', { name: '超宽 PDF', width: 6000, height: 1000, unit: 'mm' });
+  assert.equal(wide.status, 200);
+  const editor = await env.open(`/editor/${wide.body.data.id}`);
+  await waitForEditor(editor);
+  await editor.shortcut('ctrl+e');
+  await editor.waitFor(`!!document.querySelector('.modal')`);
+  await editor.clickText('PDF', { scope: '.modal button' });
+  await editor.clickText('启用真矢量 PDF 输出', { scope: '.modal label' });
+  const folder = await editor.enableDownloads();
+  await editor.clickSelector('.modal-foot .btn-primary');
+  const file = await editor.waitForDownload(folder, { extension: '.pdf' });
+  const pdf = fs.readFileSync(file).toString('latin1');
+  const parseBox = (name) => pdf.match(new RegExp(`/${name} \\[([^\\]]+)\\]`))?.[1].split(/\s+/).map(Number);
+  const media = parseBox('MediaBox');
+  assert.ok(media);
+  assert.ok(Math.abs(media[2] - 14400) < 0.01);
+  assert.ok(Math.abs(media[3] - media[2] / 6) < 0.01);
+  for (const name of ['BleedBox', 'TrimBox']) {
+    const box = parseBox(name);
+    assert.ok(box && box[0] >= 0 && box[1] >= 0 && box[2] <= media[2] + 0.01 && box[3] <= media[3] + 0.01, name);
+  }
+});

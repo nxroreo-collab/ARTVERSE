@@ -64,7 +64,7 @@ export function toDesignSummary(r: DesignRow): DesignSummary {
 }
 
 export function toDesign(r: DesignRow): Design {
-  return { ...toDesignSummary(r), document: safeParseDocument(r.document, { width: r.width, height: r.height, unit: r.unit, title: r.name }) };
+  return { ...toDesignSummary(r), draftRevision: r.draft_revision, document: safeParseDocument(r.document, { width: r.width, height: r.height, unit: r.unit, title: r.name }) };
 }
 
 export function toVersion(r: VersionRow): DesignVersion {

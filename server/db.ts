@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS designs (
   thumbnail    TEXT,
   node_count   INTEGER NOT NULL DEFAULT 0,
   version_no   INTEGER NOT NULL DEFAULT 1,
+  draft_revision INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
 );
@@ -244,8 +245,18 @@ function ensureColumn(conn: DatabaseSync, table: string, column: string, ddl: st
   conn.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
 }
 
-function initDatabase(conn: DatabaseSync): void {
+export function initDatabase(conn: DatabaseSync): void {
   conn.exec(SCHEMA_SQL);
+  ensureColumn(conn, 'designs', 'draft_revision', 'draft_revision INTEGER NOT NULL DEFAULT 0');
+  conn.exec(`
+    CREATE TRIGGER IF NOT EXISTS designs_track_draft_revision
+    AFTER UPDATE OF document, version_no ON designs
+    WHEN NEW.document IS NOT OLD.document OR NEW.version_no <> OLD.version_no
+    BEGIN
+      UPDATE designs SET draft_revision = CASE WHEN NEW.version_no <> OLD.version_no THEN 0 ELSE OLD.draft_revision + 1 END
+      WHERE id = NEW.id;
+    END;
+  `);
   ensureColumn(conn, 'templates', 'source_design_id', 'source_design_id TEXT');
   ensureColumn(conn, 'templates', 'updated_at', "updated_at TEXT NOT NULL DEFAULT ''");
   conn.exec(`UPDATE templates SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = ''`);
@@ -387,6 +398,7 @@ export interface DesignRow {
   thumbnail: string | null;
   node_count: number;
   version_no: number;
+  draft_revision: number;
   created_at: string;
   updated_at: string;
 }

@@ -1,8 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { newOrder, previewOrder, parseTable, readRows, sample, orderState } from '../../src/production/order.ts';
 import { cutPath, contours, expandStroke, repeatGrid, checkCuts, cutPerimeter } from '../../src/production/geometry.ts';
 import { validateDocument } from '../../src/shared/design-schema.ts';
+import { sha256Hex } from '../../src/lib/sha256.ts';
+
+test('普通 HTTP 下的交付摘要与标准 SHA-256 一致', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {} });
+    for (const length of [0, 3, 55, 56, 63, 64, 129, 1024]) {
+      const input = Uint8Array.from({ length: length + 3 }, (_, i) => i % 241).subarray(3);
+      assert.equal(await sha256Hex(input), createHash('sha256').update(input).digest('hex'));
+    }
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'crypto', descriptor);
+  }
+});
 const rows = () => readRows(parseTable(sample), [0, 1, 2, 3, 4, 5]);
 test('80 块三规格，二次改名保留实例字号与人工对象，保存重开幂等', () => {
   const original = newOrder('验收'),

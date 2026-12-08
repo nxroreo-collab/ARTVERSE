@@ -13,6 +13,17 @@ import { createEmptyDocument } from '../../src/shared/design-schema.ts';
 import { parseCffTable, renderCffGlyph } from '../../server/lib/cff.ts';
 import { checkFontCoverage, outlineText } from '../../server/lib/ttf.ts';
 
+test('DXF 累积嵌套编组旋转并保留原生直线', () => {
+  const doc = createEmptyDocument({ width: 100, height: 100, unit: 'mm', title: '编组旋转' });
+  const line = { id: 'line', type: 'line', x: 10, y: 20, width: 40, height: 0, stroke: { color: '#000000', width: 1 } } as const;
+  doc.pages[0].nodes = [{ id: 'outer', type: 'group', x: 10, y: 20, width: 40, height: 0, rotation: 45, children: [
+    { id: 'inner', type: 'group', x: 10, y: 20, width: 40, height: 0, rotation: 45, children: [line] },
+  ] }];
+  const result = buildDxfFromDocument(doc);
+  assert.equal(result.entityBreakdown.LINE, 1);
+  assert.match(result.dxf, /\r\n10\r\n30\r\n20\r\n100\r\n30\r\n0\r\n11\r\n30\r\n21\r\n60\r\n/);
+});
+
 test('工业级 DXF（R12 & R2000）：正圆直出 CIRCLE、圆角直出精确 bulge、直线直出 LINE、椭圆 R2000 直出 ELLIPSE 且支持双向往返', () => {
   const doc = createEmptyDocument({ width: 300, height: 200, unit: 'mm', title: '工业切割标牌' });
   doc.pages[0].nodes = [

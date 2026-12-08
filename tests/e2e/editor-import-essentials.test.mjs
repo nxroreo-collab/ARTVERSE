@@ -58,9 +58,14 @@ test('编辑器一级导入入口、SVG/源文件导入、矢量二维码、画�
     // 6. 取消选中 → 测试画板「横竖互换」按钮
     await p.shortcut('escape');
     await p.waitFor(`document.body.innerText.includes('横竖互换')`, { label: '画板横竖互换按钮出现' });
-    const beforeSize = await p.eval(`document.querySelector('.editor-meta-inline')?.textContent || ''`);
+    const sizeExpression = `(() => {
+      const board = document.querySelector('[data-artboard]');
+      return board ? [Number(board.getAttribute('width')), Number(board.getAttribute('height'))] : null;
+    })()`;
+    const beforeSize = await p.eval(sizeExpression);
+    assert.ok(beforeSize && beforeSize[0] !== beforeSize[1], '横竖互换用例需要非正方形画板');
     await p.clickText('横竖互换', { scope: '.panel button' });
-    await p.waitFor(`(document.querySelector('.editor-meta-inline')?.textContent || '') !== ${JSON.stringify(beforeSize)}`, {
+    await p.waitFor(`JSON.stringify(${sizeExpression}) === ${JSON.stringify(JSON.stringify([...beforeSize].reverse()))}`, {
       label: '横竖互换后画板尺寸对调',
     });
 

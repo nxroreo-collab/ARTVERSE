@@ -51,6 +51,7 @@ export interface DesignSummary {
 }
 
 export interface Design extends DesignSummary {
+  draftRevision: number;
   document: DesignDocument;
 }
 

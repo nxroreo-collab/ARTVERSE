@@ -29,6 +29,53 @@ async function nodePoints(count) {
   }))()`);
 }
 
+test('重开后续画像素图层会保留原笔迹', async () => {
+  const { designId: id } = await env.bootstrapDesign({ name: '像素图层回归' });
+  const editor = await env.open(`/editor/${id}`);
+  await waitForEditor(editor);
+  const chooseBrush = async () => {
+    await editor.shortcut('ctrl+k');
+    await editor.waitFor(`!!document.querySelector('.cmd-palette-input')`);
+    await editor.fill('.cmd-palette-input', '像素画笔');
+    await editor.clickText('像素画笔工具', { scope: '.cmd-palette-item' });
+  };
+  const ink = `(async () => {
+    const element = document.querySelector('.canvas-area svg image[href^="data:image/png"]');
+    if (!element) return null;
+    const image = new Image();
+    image.src = element.getAttribute('href');
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const counts = { left: 0, right: 0 };
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i]) counts[((i - 3) / 4) % canvas.width < canvas.width / 2 ? 'left' : 'right']++;
+    }
+    return counts;
+  })()`;
+  await chooseBrush();
+  let center = await editor.centerOf('[data-artboard]');
+  await editor.drag({ x: center.x - 105, y: center.y - 50 }, { x: center.x - 65, y: center.y - 50 });
+  const first = await editor.eval(ink);
+  assert.ok(first?.left > 0 && first.right === 0, '第一笔应只出现在左半边');
+  await editor.clickSelector('.top-btn-save-dirty');
+  await editor.waitFor(`!!document.querySelector('.status.saved')`);
+
+  await editor.goto(`${env.base}/editor/${id}`);
+  await waitForEditor(editor);
+  await editor.waitFor(`!!document.querySelector('.canvas-area svg image[href^="data:image/png"]')`);
+  assert.deepEqual(await editor.eval(ink), first);
+  await chooseBrush();
+  center = await editor.centerOf('[data-artboard]');
+  await editor.drag({ x: center.x + 65, y: center.y + 50 }, { x: center.x + 105, y: center.y + 50 });
+  await editor.waitFor(`(${ink}).then((counts) => counts?.right > 0)`, { label: '重开后绘制右侧笔迹' });
+  assert.equal((await editor.eval(ink)).left, first.left, '续画不应清除已有的左侧笔迹');
+});
+
 before(async () => {
   env = await createEnv({ tag: 'editor' });
   // 种子数据只有模板与素材，项目/设计稿由测试自己造，保证确定

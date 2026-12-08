@@ -2,7 +2,8 @@ import { lastBoardIndex, rememberBoard } from '../lib/last-board.ts';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { Asset, Design, DesignVersion } from '../shared/api-types.ts';
-import { computeAssetSignature, getDesign, getProject, getSystemNetwork, listAssets, listBrands, listDesignVersions, saveDesign, touchAsset, uploadAsset, type BrandKitDto } from '../api.ts';
+import { autosaveDesign, computeAssetSignature, getDesign, getProject, getSystemNetwork, listAssets, listBrands, listDesignVersions, saveDesign, touchAsset, uploadAsset, type BrandKitDto } from '../api.ts';
+import { ApiError } from '../lib/http.ts';
 import { copyText } from '../lib/clipboard.ts';
 import type { DesignDocument, ImageNode, LeafType, RasterNode, SceneNode, TextNode } from '../shared/design-schema.ts';
 import { cloneNodeWithNewIds, createNode, ensureDocumentDefaults, findNode, newId, nodeBounds, translateNode, unionBounds } from '../shared/design-schema.ts';
@@ -246,7 +247,7 @@ function EditorInner({ design }: { design: Design }) {
   const designFileInputRef = useRef<HTMLInputElement>(null);
   const lastNativePasteAtRef = useRef(0);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [versionNo, setVersionNo] = useState(design.versionNo);
+  const saveBase = useRef({ versionNo: design.versionNo, draftRevision: design.draftRevision });
   const [manualViewport, setManualViewport] = useState(false);
   const [recoverable, setRecoverable] = useState<{ at: number; doc: DesignDocument } | null>(null);
   const [compare, setCompare] = useState<{ versionId: string; diff: string[] } | null>(null);
@@ -314,61 +315,68 @@ function EditorInner({ design }: { design: Design }) {
   }, [store.doc, store.dirty, design.id]);
 
   /* 自动保存 */
-  const autosaveBusy = useRef(false);
+  const manualSaveBusy = useRef(false);
+  const autosavePending = useRef<Promise<void> | null>(null);
+  const lastSyncedDoc = useRef(design.document);
+  const autosaveConflict = useRef(false);
   useEffect(() => {
     const seconds = appPrefs.autosaveSeconds;
     if (!seconds || seconds < 5) return;
     const timer = window.setInterval(() => {
       const currentStore = storeRef.current;
-      if (!currentStore.dirty || autosaveBusy.current) return;
-      autosaveBusy.current = true;
-      fetch(`/api/designs/${design.id}/autosave`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base_version_id: String(versionNo), document: currentStore.doc, client_seq: Date.now() }),
-      })
-        .then(async (r) => {
-          if (r.ok) {
-            toast('已自动保存草稿', 'ok');
-          } else if (r.status === 409) {
-            const payload = (await r.json().catch(() => null)) as { error?: { message?: string } } | null;
-            toast(payload?.error?.message ?? '其他设备已保存了更新版本，请刷新后再继续编辑', 'error');
+      if (manualSaveBusy.current || autosavePending.current || autosaveConflict.current
+        || currentStore.doc === lastSyncedDoc.current) return;
+      autosavePending.current = autosaveDesign(design.id, currentStore.doc, saveBase.current)
+        .then((saved) => {
+          saveBase.current = saved;
+          lastSyncedDoc.current = currentStore.doc;
+          toast('已自动保存草稿', 'ok');
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 409) {
+            autosaveConflict.current = true;
+            toast(error.message, 'error');
           }
         })
-        .catch(() => {})
         .finally(() => {
-          autosaveBusy.current = false;
+          autosavePending.current = null;
         });
     }, seconds * 1000);
     return () => window.clearInterval(timer);
-  }, [appPrefs.autosaveSeconds, design.id, versionNo, toast]);
+  }, [appPrefs.autosaveSeconds, design.id, toast]);
 
   const fitPage = useCallback(() => setManualViewport(false), []);
   const manualView = useCallback((next: View | ((previous: View) => View)) => { setManualViewport(true); setView(next); }, []);
 
   const handleSave = useCallback(async () => {
+    if (manualSaveBusy.current) return;
+    manualSaveBusy.current = true;
     setSaving(true);
-    const docToSave = store.doc;
     try {
+      await autosavePending.current;
+      const docToSave = storeRef.current.doc;
       const updated = await saveDesign(design.id, {
         document: docToSave,
         name,
         saveVersion: true,
         message: '编辑器保存',
-        baseVersionNo: versionNo,
+        baseVersionNo: saveBase.current.versionNo,
+        baseDraftRevision: saveBase.current.draftRevision,
       });
-      setVersionNo(updated.versionNo);
-      store.markSaved(docToSave);
-      localStorage.removeItem(DRAFT_PREFIX + design.id);
+      saveBase.current = { versionNo: updated.versionNo, draftRevision: updated.draftRevision };
+      lastSyncedDoc.current = docToSave;
+      autosaveConflict.current = false;
+      storeRef.current.markSaved(docToSave);
+      if (storeRef.current.doc === docToSave) localStorage.removeItem(DRAFT_PREFIX + design.id);
       setRecoverable(null);
       toast(`已保存 · 版本 v${updated.versionNo}`, 'ok');
     } catch (e) {
       toast(e instanceof Error ? e.message : '保存失败', 'error');
     } finally {
+      manualSaveBusy.current = false;
       setSaving(false);
     }
-  }, [design.id, name, versionNo, store, toast]);
+  }, [design.id, name, toast]);
 
   /* ---------------- 创建 ---------------- */
 

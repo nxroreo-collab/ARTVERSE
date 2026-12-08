@@ -82,7 +82,8 @@ class Cdp {
     ws.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
       if (message.id && this.pending.has(message.id)) {
-        const { resolve, reject } = this.pending.get(message.id);
+        const { resolve, reject, timer } = this.pending.get(message.id);
+        clearTimeout(timer);
         this.pending.delete(message.id);
         message.error ? reject(new Error(`CDP ${message.method ?? ''} ${JSON.stringify(message.error)}`)) : resolve(message.result);
         return;
@@ -93,19 +94,28 @@ class Cdp {
 
   send(method, params = {}) {
     const id = ++this.seq;
-    this.ws.send(JSON.stringify({ id, method, params }));
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      setTimeout(() => {
-        if (this.pending.has(id)) {
-          this.pending.delete(id);
-          reject(new Error(`CDP 超时：${method}`));
-        }
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP 超时：${method}`));
       }, 30000);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
   close() {
+    for (const { reject, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(new Error('CDP 连接已关闭'));
+    }
+    this.pending.clear();
     try {
       this.ws.close();
     } catch {

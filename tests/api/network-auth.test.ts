@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { api, startServer, stopServer, type ServerHandle } from './harness.ts';
+import { api, apiRaw, startServer, stopServer, type ServerHandle } from './harness.ts';
 
 let server: ServerHandle;
 
@@ -22,6 +22,34 @@ function extractCookie(setCookieHeader: string | null): string {
   assert.match(first, /^artverse_session=.+/, `Cookie 名应为 artverse_session，实际 ${first}`);
   return first;
 }
+
+test('恢复本机备份后仍需使用当前工作区口令重新登录', async () => {
+  const backup = await apiRaw(server.base, 'GET', '/api/backup');
+  assert.equal(backup.status, 200);
+  const passcode = 'restore-current-2026';
+  const enable = await api(server.base, 'PUT', '/system/auth', { mode: 'passcode', passcode });
+  assert.equal(enable.status, 200);
+  let cookie = extractCookie((await api(server.base, 'POST', '/auth/login', { passcode })).headers.get('set-cookie'));
+  try {
+    const restore = await fetch(`${server.base}/api/restore`, {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/zip' }, body: new Uint8Array(backup.buffer),
+    });
+    assert.equal(restore.status, 200);
+    const status = await api(server.base, 'GET', '/auth/status');
+    assert.equal(status.body.data.mode, 'passcode');
+    assert.equal((await fetch(`${server.base}/api/designs`, { headers: { Cookie: cookie } })).status, 401);
+    const relogin = await api(server.base, 'POST', '/auth/login', { passcode });
+    assert.equal(relogin.status, 200);
+    cookie = extractCookie(relogin.headers.get('set-cookie'));
+    assert.equal((await fetch(`${server.base}/api/designs`, { headers: { Cookie: cookie } })).status, 200);
+  } finally {
+    await fetch(`${server.base}/api/system/auth`, {
+      method: 'PUT',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'off', currentPasscode: passcode }),
+    });
+  }
+});
 
 test('GET /api/system/network 返回网络信息、安全响应头与工作区数据目录', async () => {
   const res = await api(server.base, 'GET', '/system/network');

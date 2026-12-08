@@ -23,6 +23,7 @@ import type {
   SceneNode,
 } from '../shared/design-schema.ts';
 import { sampleNodeContours } from '../editor/vector-engine.ts';
+import { nodeBounds } from '../shared/design-schema.ts';
 import { unitToMm } from './types.ts';
 
 const SCALE = 1000;
@@ -132,15 +133,29 @@ function isProcessLayer(layer: string): boolean {
   return layer !== 'ARTWORK' && layer !== 'ARTBOARD' && layer !== 'DIMENSION';
 }
 
-function collectLeafVectors(nodes: SceneNode[], out: { node: SceneNode; layer: string }[]): void {
+type VectorItem = { node: SceneNode; layer: string; transform: (point: Pt) => Pt; rotation: number };
+
+function collectLeafVectors(
+  nodes: SceneNode[],
+  out: VectorItem[],
+  transform: VectorItem['transform'] = (point) => point,
+  rotation = 0,
+): void {
   for (const n of nodes) {
     if (n.visible === false) continue;
     if (n.type === 'group') {
-      collectLeafVectors(n.children, out);
+      if (n.rotation) {
+        const angle = n.rotation;
+        const bounds = nodeBounds(n);
+        const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+        collectLeafVectors(n.children, out, (point) => transform(rotatePoint(point, center, angle)), rotation + angle);
+      } else {
+        collectLeafVectors(n.children, out, transform, rotation);
+      }
       continue;
     }
     if (n.type === 'text' || n.type === 'image' || n.type === 'raster') continue;
-    out.push({ node: n, layer: layerForNode(n) });
+    out.push({ node: n, layer: layerForNode(n), transform, rotation });
   }
 }
 
@@ -418,12 +433,12 @@ export function buildDxfFromDocument(
   const chordToleranceMm = Math.max(0.005, Math.min(2, opts.chordToleranceMm ?? 0.05));
   const pageH = page.height;
 
-  const toCadMm = (pt: Pt): Pt => ({
+  const worldToCadMm = (pt: Pt): Pt => ({
     x: r3(toMmScalar(pt.x - page.x)),
     y: r3(toMmScalar(pageH - (pt.y - page.y))),
   });
 
-  const items: { node: SceneNode; layer: string }[] = [];
+  const items: VectorItem[] = [];
   collectLeafVectors(page.nodes, items);
   const filtered = opts.cutOnly ? items.filter((it) => isProcessLayer(it.layer)) : items;
 
@@ -523,7 +538,7 @@ export function buildDxfFromDocument(
     entities.push('0', 'SEQEND', '8', layer);
   };
 
-  const emitRectNode = (node: RectNode, layer: string) => {
+  const emitRectNode = (node: RectNode, layer: string, toCadMm: (pt: Pt) => Pt) => {
     const { x, y, width: w, height: h } = node;
     const center = { x: x + w / 2, y: y + h / 2 };
     const deg = node.rotation ?? 0;
@@ -567,7 +582,7 @@ export function buildDxfFromDocument(
     emitPolyline(layer, verts, true);
   };
 
-  const emitEllipseNode = (node: EllipseNode, layer: string) => {
+  const emitEllipseNode = (node: EllipseNode, layer: string, toCadMm: (pt: Pt) => Pt, parentRotation: number) => {
     const center = toCadMm({ x: node.x + node.width / 2, y: node.y + node.height / 2 });
     const rxMm = toMmScalar(node.width / 2);
     const ryMm = toMmScalar(node.height / 2);
@@ -581,7 +596,7 @@ export function buildDxfFromDocument(
 
     // 非正圆椭圆：R2000 输出原生 ELLIPSE；R12 按弦高容差高密拟合闭合 POLYLINE
     if (version === 'R2000') {
-      const deg = -(node.rotation ?? 0); // CAD Y 轴向上，旋转角取反
+      const deg = -((node.rotation ?? 0) + parentRotation); // CAD Y 轴向上，旋转角取反
       const rad = (deg * Math.PI) / 180;
       if (rxMm >= ryMm) {
         emitEllipseR2000(layer, center, { x: rxMm * Math.cos(rad), y: rxMm * Math.sin(rad) }, ryMm / rxMm);
@@ -594,7 +609,7 @@ export function buildDxfFromDocument(
 
     const maxR = Math.max(rxMm, ryMm);
     const segs = Math.max(36, Math.min(256, Math.ceil(Math.PI / Math.acos(Math.max(0.5, 1 - chordToleranceMm / maxR)))));
-    const deg = -(node.rotation ?? 0);
+    const deg = -((node.rotation ?? 0) + parentRotation);
     const rad = (deg * Math.PI) / 180;
     const cosR = Math.cos(rad);
     const sinR = Math.sin(rad);
@@ -611,7 +626,7 @@ export function buildDxfFromDocument(
     emitPolyline(layer, verts, true);
   };
 
-  const emitLineNode = (node: LineNode, layer: string) => {
+  const emitLineNode = (node: LineNode, layer: string, toCadMm: (pt: Pt) => Pt) => {
     const center = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
     const deg = node.rotation ?? 0;
     const rawP1 = node.dir === 'trbl' ? { x: node.x + node.width, y: node.y } : { x: node.x, y: node.y };
@@ -619,7 +634,7 @@ export function buildDxfFromDocument(
     emitLine(layer, toCadMm(rotatePoint(rawP1, center, deg)), toCadMm(rotatePoint(rawP2, center, deg)));
   };
 
-  const emitPolygonNode = (node: PolygonNode, layer: string) => {
+  const emitPolygonNode = (node: PolygonNode, layer: string, toCadMm: (pt: Pt) => Pt) => {
     const sides = Math.max(3, Math.round(node.sides || 5));
     const cx = node.x + node.width / 2;
     const cy = node.y + node.height / 2;
@@ -638,15 +653,16 @@ export function buildDxfFromDocument(
     emitPolyline(layer, verts, true);
   };
 
-  for (const { node, layer } of filtered) {
+  for (const { node, layer, transform, rotation } of filtered) {
+    const toCadMm = (point: Pt) => worldToCadMm(transform(point));
     if (node.type === 'rect') {
-      emitRectNode(node, layer);
+      emitRectNode(node, layer, toCadMm);
     } else if (node.type === 'ellipse') {
-      emitEllipseNode(node, layer);
+      emitEllipseNode(node, layer, toCadMm, rotation);
     } else if (node.type === 'line') {
-      emitLineNode(node, layer);
+      emitLineNode(node, layer, toCadMm);
     } else if (node.type === 'polygon') {
-      emitPolygonNode(node, layer);
+      emitPolygonNode(node, layer, toCadMm);
     } else if (node.type === 'table') {
       const center = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
       const deg = node.rotation ?? 0;
@@ -712,10 +728,10 @@ export function buildDxfFromDocument(
     emitPolyline(
       'ARTBOARD',
       [
-        toCadMm({ x: page.x, y: page.y }),
-        toCadMm({ x: page.x + page.width, y: page.y }),
-        toCadMm({ x: page.x + page.width, y: page.y + page.height }),
-        toCadMm({ x: page.x, y: page.y + page.height }),
+        worldToCadMm({ x: page.x, y: page.y }),
+        worldToCadMm({ x: page.x + page.width, y: page.y }),
+        worldToCadMm({ x: page.x + page.width, y: page.y + page.height }),
+        worldToCadMm({ x: page.x, y: page.y + page.height }),
       ],
       true,
     );

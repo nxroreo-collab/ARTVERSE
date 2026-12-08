@@ -72,6 +72,24 @@ test('Excel 表格：行列增删、合并与拆分单元格', () => {
   assert.equal(tbl.colWidths.length, 3);
 });
 
+test('表格结构编辑跟随原单元格、缩小范围并报告被删引用', () => {
+  let table = buildCustomTableNode({ x: 0, y: 0, rows: 4, cols: 3, unit: 'px' });
+  for (const [r, c, input] of [[1, 0, '10'], [2, 0, '20'], [0, 1, '=$A$2'], [0, 2, '=SUM(A2:A3)']] as const) {
+    table = { ...table, ...updateTableCellInput(table, r, c, input) };
+  }
+  table = { ...table, ...insertTableRow(table, 1) };
+  assert.equal(table.cells[0][1].formula, '=$A$3');
+  assert.equal(table.cells[0][2].formula, '=SUM(A3:A4)');
+  assert.equal(table.cells[0][2].text, '30');
+  table = { ...table, ...deleteTableRow(table, 2) };
+  assert.equal(table.cells[0][1].text, '#REF!');
+  assert.equal(table.cells[0][2].text, '20');
+  table = { ...table, ...insertTableCol(table, 0) };
+  assert.equal(table.cells[0][3].formula, '=SUM(B3:B3)');
+  table = { ...table, ...deleteTableCol(table, 1) };
+  assert.equal(table.cells[0][2].text, '#REF!');
+});
+
 test('Excel 表格：自动填充柄（等差数列 & 公式相对偏移）与 TSV 复制粘贴', () => {
   let tbl = buildCustomTableNode({ x: 0, y: 0, rows: 5, cols: 3, unit: 'px' });
   tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 0, '10') };

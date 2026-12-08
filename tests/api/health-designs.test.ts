@@ -410,7 +410,15 @@ test(
 
     const after = (await api(server.base, 'GET', `/designs/${design.id}`)).body.data;
     assert.equal(after.versionNo, before.versionNo, '自动保存不应推进版本号');
+    assert.equal(after.draftRevision, before.draftRevision + 1);
+    assert.equal(res.body.data.draftRevision, after.draftRevision);
     assert.equal(after.nodeCount, 1, '自动保存应写入文档内容');
+
+    const staleWrite = { document: design.document, baseVersionNo: before.versionNo, baseDraftRevision: before.draftRevision };
+    assert.equal((await api(server.base, 'POST', `/designs/${design.id}/autosave`, staleWrite)).status, 409);
+    assert.equal((await api(server.base, 'PATCH', `/designs/${design.id}`, { ...staleWrite, saveVersion: true })).status, 409);
+    const latest = (await api(server.base, 'GET', `/designs/${design.id}`)).body.data;
+    assert.equal(latest.document.pages[0].nodes[0].id, 'auto_1');
 
     const versionsAfter = (await api(server.base, 'GET', `/designs/${design.id}/versions`)).body.data;
     assert.equal(versionsAfter.length, versionsBefore.length, '自动保存不应产生新的版本记录');
@@ -426,6 +434,17 @@ test(
       base_version_id: String(before.versionNo + 99),
     });
     assert.equal(conflict.status, 409, '过期 base_version_id 应冲突');
+
+    const next = await api(server.base, 'POST', `/designs/${design.id}/autosave`, {
+      ...staleWrite, baseDraftRevision: after.draftRevision,
+    });
+    assert.equal(next.status, 200, '取得最新修订号后可继续自动保存');
+    assert.equal(next.body.data.draftRevision, after.draftRevision + 1);
+    const snapshot = await api(server.base, 'PATCH', `/designs/${design.id}`, {
+      ...staleWrite, baseDraftRevision: next.body.data.draftRevision, saveVersion: true,
+    });
+    assert.equal(snapshot.status, 200);
+    assert.equal(snapshot.body.data.versionNo, before.versionNo + 1);
   },
 );
 
