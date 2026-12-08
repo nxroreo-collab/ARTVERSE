@@ -21,6 +21,8 @@ after(async () => {
 
 test('工作台：统计、最近设计、模板推荐', step(() => page, '工作台', async () => {
   page = await env.open('/');
+  // 冷启动时 React 懒加载路由可能慢于 goto 的 readyState，先等外壳出现再断言
+  await page.waitFor(`document.body.innerText.includes('工作台') || document.body.innerText.includes('绘界')`, { label: '工作台外壳渲染' });
   const text = await page.text();
   assert.ok(text.includes('工作台') || text.includes('绘界'), '应渲染工作台');
   const stats = await env.api('GET', '/api/workbench');
@@ -32,6 +34,7 @@ test('工作台：统计、最近设计、模板推荐', step(() => page, '工�
 
 test('项目管理页：列出项目', step(() => page, '项目管理', async () => {
   page = await env.open('/projects');
+  await page.waitFor(`document.body.innerText.includes('项目')`, { label: '项目管理页渲染' });
   const text = await page.text();
   assert.ok(text.includes('项目'), '应渲染项目管理');
   const list = await env.api('GET', '/api/projects');
@@ -127,6 +130,7 @@ test('分享看稿页：免登录可看', step(() => page, '分享页', async ()
   assert.ok(token && token.length > 10, `应拿到 token，实际 ${url}`);
 
   page = await env.open(`/share/${token}`);
+  await page.waitFor(`document.body.innerText.includes(${JSON.stringify(design.name)})`, { label: '分享页设计名渲染' });
   const text = await page.text();
   assert.ok(!/失效|不存在|404/.test(text), `分享页不应报错：${text.slice(0, 80)}`);
   assert.ok(text.includes(design.name), `分享页应显示设计名「${design.name}」`);
@@ -140,6 +144,7 @@ test('审阅页：可打开并显示批注/审批', step(() => page, '审阅页'
   assert.ok([200, 201].includes(review.status), `发起审阅应成功，实际 ${review.status}`);
 
   page = await env.open(`/review/${design.id}`);
+  await page.waitFor(`/批注|审阅|审批/.test(document.body.innerText)`, { label: '审阅页内容渲染' });
   const text = await page.text();
   assert.ok(/批注|审阅|审批/.test(text), `审阅页应渲染：${text.slice(0, 100)}`);
 }));

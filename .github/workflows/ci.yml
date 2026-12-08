@@ -65,6 +65,15 @@ jobs:
       - name: Functional E2E tests (headless Chrome, excluding visual baseline)
         run: node --test --test-concurrency=1 $(ls tests/e2e/*.test.mjs | grep -v 'visual\.test\.mjs')
 
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-screenshots
+          path: docs/screenshots/tests/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
   # 视觉回归：只跑 visual.test.mjs，基线是 tests/baselines/linux/（由 visual-baseline 工作流生成后提交）。
   # 与 Windows 本地基线互不影响；Chrome 版本固定，升级时必须同时重生成 Linux 基线。
   visual:
