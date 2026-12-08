@@ -2,13 +2,13 @@
  * Canva 风格可编辑矢量元素库（elements-catalog.ts）：
  * - 全部元素插入画布后均生成原生可编辑 SceneNode（rect/ellipse/polygon/path/line/group/table），
  *   支持直接改填充色、改描边、调圆角、改文案、无损矢量导出 PDF/DXF！
- * - 分类覆盖：线条与形状 / 图形与徽章 / 相框与样机（带原生剪贴蒙版）/ 表格与排版卡片
+ * - 分类覆盖：线条与形状 / 图形与徽章 / 标识符号（行业导视与安全）/ 相框与样机（带原生剪贴蒙版）/ 表格与排版卡片
  */
 import type { GroupNode, ImageNode, LineNode, PathNode, PolygonNode, RectNode, SceneNode, TextNode, Unit } from '../shared/design-schema.ts';
 import { newId } from '../shared/design-schema.ts';
 import { buildCustomTableNode } from './table-engine.ts';
 
-export type CanvaCategoryId = 'shapes' | 'lines' | 'graphics' | 'frames' | 'tables';
+export type CanvaCategoryId = 'shapes' | 'lines' | 'graphics' | 'signage' | 'frames' | 'tables';
 
 export interface CanvaCategoryMeta {
   id: CanvaCategoryId;
@@ -20,11 +20,15 @@ export const CANVA_CATEGORIES: CanvaCategoryMeta[] = [
   { id: 'shapes', label: '形状', subtitle: '可自由换色与缩放的矢量图形' },
   { id: 'lines', label: '线条与箭头', subtitle: '分割线、虚线与指向箭头' },
   { id: 'graphics', label: '图形与贴纸', subtitle: '促销徽章、评分星标、装饰元素' },
+  { id: 'signage', label: '标识符号', subtitle: '行业导视 / 安全 / 公共设施矢量标识，均可改色缩放' },
   { id: 'frames', label: '相框与样机', subtitle: '剪贴蒙版容器，双击即可换图' },
   { id: 'tables', label: '表格与卡片', subtitle: 'Excel 表格模板与信息卡片' },
 ];
 
-export const CANVA_HOT_TAGS = ['箭头', '圆形', '相框', '徽章', '分割线', '星形', '对话框', '表格', '促销', '卡片'];
+export const CANVA_HOT_TAGS = [
+  '箭头', '圆形', '相框', '徽章', '分割线', '星形', '对话框', '表格', '促销', '卡片',
+  '标识', '出口', '安全', '导视', '消防',
+];
 
 export interface CanvaElementDef {
   id: string;
@@ -91,6 +95,199 @@ function makeFrameGroup(
     height: h,
     clip: true,
     children: [maskNode, img, ...overlayNodes],
+  };
+}
+
+/* ============================================================== 标识标牌（signage）行业符号库 */
+
+/**
+ * 行业标识符号统一风格：圆角底板 + 单色图形符号。
+ * - 图形在 80×80 设计坐标系里定义，previewSvg 与 build 共用同一份几何数据，保证「预览 = 插入结果」；
+ * - 底板是原生 RectNode，符号是 path / ellipse / rect / text 原生节点，可单独改填充与描边；
+ * - 细描边在 m 单位下经 r2 会归零，而 schema 要求 stroke.width > 0，故统一兜底到 0.005。
+ */
+const SIGN_BLUE = '#1d4ed8';
+const SIGN_GREEN = '#15803d';
+const SIGN_RED = '#dc2626';
+const SIGN_AMBER = '#f59e0b';
+const SIGN_SLATE = '#475569';
+const SIGN_DARK = '#334155';
+const SIGN_INK = '#0f172a';
+const SIGN_WHITE = '#ffffff';
+const SIGN_GRAY = '#cbd5e1';
+const SIGN_BOX = 80;
+const SIGN_PLATE_RADIUS = 18;
+const SIGN_PREVIEW_FONT = 'Microsoft YaHei, PingFang SC, sans-serif';
+/** 回收三角箭头单支（绕底板中心旋转三份） */
+const SIGN_RECYCLE_ARROW = 'M40 14 L46 26 H43 V36 H37 V26 H34 Z';
+
+type SignOp =
+  | { k: 'path'; d: string; fill?: string; stroke?: string; sw?: number; cap?: 'round' | 'butt' | 'square'; join?: 'round' | 'miter' | 'bevel'; dash?: number[]; rot?: number }
+  | { k: 'rect'; x: number; y: number; w: number; h: number; rx?: number; fill?: string; stroke?: string; sw?: number }
+  | { k: 'circle'; cx: number; cy: number; r: number; fill?: string; stroke?: string; sw?: number }
+  | { k: 'text'; text: string; x: number; y: number; w: number; h: number; size: number; weight?: number; color?: string; align?: 'left' | 'center' };
+
+interface SignElementSpec {
+  id: string;
+  name: string;
+  tags: string[];
+  /** 圆角底板填充色 */
+  plate: string;
+  /** 白色/浅色底板加细描边，避免在白色画布上不可见 */
+  plateStroke?: string;
+  ops: SignOp[];
+}
+
+function signStrokeAttrs(op: { stroke?: string; sw?: number; cap?: string; join?: string; dash?: number[] }): string {
+  if (!op.stroke) return '';
+  const attrs = [`stroke="${op.stroke}"`, `stroke-width="${op.sw ?? 4}"`];
+  if (op.cap) attrs.push(`stroke-linecap="${op.cap}"`);
+  if (op.join) attrs.push(`stroke-linejoin="${op.join}"`);
+  if (op.dash && op.dash.length) attrs.push(`stroke-dasharray="${op.dash.join(' ')}"`);
+  return ` ${attrs.join(' ')}`;
+}
+
+/** 80×80 坐标系 → 画布单位的路径缩放：只含绝对坐标数字、不含 arc flag，可安全逐数字缩放 */
+function scaleSignPath(d: string, k: number): string {
+  if (k === 1) return d;
+  return d.replace(/-?\d+(?:\.\d+)?/g, (m) => String(r2(Number(m) * k)));
+}
+
+function signPreviewSvg(spec: SignElementSpec): string {
+  const plateStroke = spec.plateStroke ? ` stroke="${spec.plateStroke}" stroke-width="2.5"` : '';
+  const symbols = spec.ops
+    .map((op) => {
+      switch (op.k) {
+        case 'path': {
+          const rot = op.rot ? ` transform="rotate(${op.rot} 40 40)"` : '';
+          return `<path d="${op.d}" fill="${op.fill ?? SIGN_WHITE}"${signStrokeAttrs(op)}${rot}/>`;
+        }
+        case 'rect':
+          return `<rect x="${op.x}" y="${op.y}" width="${op.w}" height="${op.h}"${op.rx === undefined ? '' : ` rx="${op.rx}"`} fill="${op.fill ?? SIGN_WHITE}"${signStrokeAttrs(op)}/>`;
+        case 'circle':
+          return `<circle cx="${op.cx}" cy="${op.cy}" r="${op.r}" fill="${op.fill ?? SIGN_WHITE}"${signStrokeAttrs(op)}/>`;
+        case 'text': {
+          // 与 build 出的 TextNode 垂直居中规则对齐（verticalAlign: middle + lineHeight 1.1）
+          const baseline = r2(op.y + (op.h - op.size * 1.1) / 2 + op.size * 0.86);
+          const anchorX = r2(op.align === 'left' ? op.x : op.x + op.w / 2);
+          return `<text x="${anchorX}" y="${baseline}" text-anchor="${op.align === 'left' ? 'start' : 'middle'}" fill="${op.color ?? SIGN_WHITE}" font-size="${op.size}" font-weight="${op.weight ?? 800}" font-family="${SIGN_PREVIEW_FONT}">${op.text}</text>`;
+        }
+        default:
+          return '';
+      }
+    })
+    .join('');
+  return `<svg viewBox="0 0 80 80"><rect width="80" height="80" rx="${SIGN_PLATE_RADIUS}" fill="${spec.plate}"${plateStroke}/>${symbols}</svg>`;
+}
+
+/** 把 80×80 坐标系的符号渲染成原生可编辑节点（以 center 居中，单位换算复用 scaleUnit） */
+function buildSignElement(spec: SignElementSpec, center: { x: number; y: number }, unit: Unit): GroupNode {
+  const s = scaleUnit(unit);
+  const size = Math.max(0.01, r2(150 * s));
+  const k = size / SIGN_BOX;
+  const plateX = r2(center.x - size / 2);
+  const plateY = r2(center.y - size / 2);
+  /** 描边宽度兜底：m 单位下 r2 会归零，schema 要求 width > 0 */
+  const strokeW = (v: number) => Math.max(0.005, r2(v * k));
+  const plate: RectNode = {
+    id: newId('r'),
+    type: 'rect',
+    name: '圆角底板',
+    x: plateX,
+    y: plateY,
+    width: size,
+    height: size,
+    cornerRadius: r2(size * (SIGN_PLATE_RADIUS / SIGN_BOX)),
+    fill: { kind: 'solid', color: spec.plate },
+    ...(spec.plateStroke ? { stroke: { color: spec.plateStroke, width: strokeW(2.5) } } : {}),
+  };
+  const children: SceneNode[] = [plate];
+  for (const op of spec.ops) {
+    if (op.k === 'path') {
+      const node: PathNode = {
+        id: newId('path'),
+        type: 'path',
+        name: '符号',
+        x: plateX,
+        y: plateY,
+        width: size,
+        height: size,
+        d: scaleSignPath(op.d, k),
+        fill: op.fill === 'none' ? { kind: 'none' } : { kind: 'solid', color: op.fill ?? SIGN_WHITE },
+        stroke: op.stroke
+          ? {
+              color: op.stroke,
+              width: strokeW(op.sw ?? 4),
+              ...(op.cap ? { cap: op.cap } : {}),
+              ...(op.join ? { join: op.join } : {}),
+              ...(op.dash ? { dash: op.dash.map((v) => r2(v * k)) } : {}),
+            }
+          : undefined,
+        closed: op.fill !== 'none',
+        ...(op.rot ? { rotation: op.rot } : {}),
+      };
+      children.push(node);
+    } else if (op.k === 'rect') {
+      const node: RectNode = {
+        id: newId('r'),
+        type: 'rect',
+        name: '符号',
+        x: r2(plateX + op.x * k),
+        y: r2(plateY + op.y * k),
+        width: Math.max(0, r2(op.w * k)),
+        height: Math.max(0, r2(op.h * k)),
+        cornerRadius: op.rx === undefined ? 0 : Math.max(0, r2(op.rx * k)),
+        fill: op.fill === 'none' ? { kind: 'none' } : { kind: 'solid', color: op.fill ?? SIGN_WHITE },
+        ...(op.stroke ? { stroke: { color: op.stroke, width: strokeW(op.sw ?? 4) } } : {}),
+      };
+      children.push(node);
+    } else if (op.k === 'circle') {
+      const r = Math.max(0, r2(op.r * k));
+      const node: SceneNode = {
+        id: newId('e'),
+        type: 'ellipse',
+        name: '符号',
+        x: r2(plateX + (op.cx - op.r) * k),
+        y: r2(plateY + (op.cy - op.r) * k),
+        width: r2(r * 2),
+        height: r2(r * 2),
+        fill: op.fill === 'none' ? { kind: 'none' } : { kind: 'solid', color: op.fill ?? SIGN_WHITE },
+        ...(op.stroke ? { stroke: { color: op.stroke, width: strokeW(op.sw ?? 4) } } : {}),
+      };
+      children.push(node);
+    } else {
+      const node: TextNode = {
+        id: newId('t'),
+        type: 'text',
+        name: '文字符号',
+        x: r2(plateX + op.x * k),
+        y: r2(plateY + op.y * k),
+        width: Math.max(0.01, r2(op.w * k)),
+        height: Math.max(0.01, r2(op.h * k)),
+        text: op.text,
+        fontSize: Math.max(0.01, r2(op.size * k)),
+        fontFamily: FONT,
+        fontWeight: op.weight ?? 800,
+        color: op.color ?? SIGN_WHITE,
+        align: op.align ?? 'center',
+        verticalAlign: 'middle',
+        lineHeight: 1.1,
+        wrap: false,
+      };
+      children.push(node);
+    }
+  }
+  return { id: newId('g'), type: 'group', name: spec.name, x: plateX, y: plateY, width: size, height: size, children };
+}
+
+function signageElement(spec: SignElementSpec): CanvaElementDef {
+  return {
+    id: spec.id,
+    name: spec.name,
+    category: 'signage',
+    tags: spec.tags,
+    previewSvg: signPreviewSvg(spec),
+    build: (center, unit) => buildSignElement(spec, center, unit),
   };
 }
 
@@ -623,6 +820,354 @@ export const CANVA_ELEMENTS: CanvaElementDef[] = [
       return { id: newId('g'), type: 'group', name: '数据指标卡片', x, y, width: w, height: h, children: [bg, label, numTxt] } as GroupNode;
     },
   },
+
+  /* ============================================================== 标识标牌（行业导视 / 安全 / 公共设施） */
+  /* ---- 方向箭头 ---- */
+  signageElement({
+    id: 'sign_arrow_up', name: '向上箭头', tags: ['标识', '箭头', '方向', '向上', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M32 66 H48 V38 H58 L40 16 L22 38 H32 Z' }],
+  }),
+  signageElement({
+    id: 'sign_arrow_down', name: '向下箭头', tags: ['标识', '箭头', '方向', '向下', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M32 14 H48 V42 H58 L40 64 L22 42 H32 Z' }],
+  }),
+  signageElement({
+    id: 'sign_arrow_left', name: '向左箭头', tags: ['标识', '箭头', '方向', '向左', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M66 32 V48 H38 V58 L16 40 L38 22 V32 Z' }],
+  }),
+  signageElement({
+    id: 'sign_arrow_right', name: '向右箭头', tags: ['标识', '箭头', '方向', '向右', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M14 32 H42 V22 L64 40 L42 58 V48 H14 Z' }],
+  }),
+  signageElement({
+    id: 'sign_arrow_turn_left', name: '左转箭头', tags: ['标识', '箭头', '左转', '转角', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M48 66 V38 H30', fill: 'none', stroke: SIGN_WHITE, sw: 9, cap: 'round', join: 'round' },
+      { k: 'path', d: 'M30 24 L10 38 L30 52 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_arrow_turn_right', name: '右转箭头', tags: ['标识', '箭头', '右转', '转角', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M32 66 V38 H50', fill: 'none', stroke: SIGN_WHITE, sw: 9, cap: 'round', join: 'round' },
+      { k: 'path', d: 'M50 24 L70 38 L50 52 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_arrow_diagonal', name: '斜向箭头', tags: ['标识', '箭头', '斜向', '右上', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M18 64 L58 24', fill: 'none', stroke: SIGN_WHITE, sw: 9, cap: 'round' },
+      { k: 'path', d: 'M38 18 H62 V42', fill: 'none', stroke: SIGN_WHITE, sw: 9, cap: 'round', join: 'round' },
+    ],
+  }),
+
+  /* ---- 出口 / 紧急出口 ---- */
+  signageElement({
+    id: 'sign_exit', name: '安全出口', tags: ['标识', '出口', '安全', '疏散', '导视'], plate: SIGN_GREEN,
+    ops: [
+      { k: 'rect', x: 13, y: 16, w: 22, h: 46, rx: 3, fill: 'none', stroke: SIGN_WHITE, sw: 5 },
+      { k: 'circle', cx: 31, cy: 40, r: 2.5 },
+      { k: 'path', d: 'M38 40 H62', fill: 'none', stroke: SIGN_WHITE, sw: 8, cap: 'round' },
+      { k: 'path', d: 'M54 26 L68 40 L54 54 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_emergency_exit', name: '紧急出口', tags: ['标识', '出口', '紧急', '安全', '疏散'], plate: SIGN_GREEN,
+    ops: [
+      { k: 'rect', x: 12, y: 14, w: 20, h: 34, rx: 3, fill: 'none', stroke: SIGN_WHITE, sw: 4 },
+      { k: 'path', d: 'M34 31 H56', fill: 'none', stroke: SIGN_WHITE, sw: 7, cap: 'round' },
+      { k: 'path', d: 'M50 19 L62 31 L50 43 Z' },
+      { k: 'text', text: 'EXIT', x: 8, y: 52, w: 64, h: 16, size: 15, weight: 800 },
+    ],
+  }),
+
+  /* ---- 卫生间 ---- */
+  signageElement({
+    id: 'sign_toilet_male', name: '男卫生间', tags: ['标识', '卫生间', '男', '洗手间', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 40, cy: 20, r: 7 },
+      { k: 'path', d: 'M40 29 C46 29 51 33 51 39 V49 H46 L45 64 H41 L40 55 L39 64 H35 L34 49 H29 V39 C29 33 34 29 40 29 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_toilet_female', name: '女卫生间', tags: ['标识', '卫生间', '女', '洗手间', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 40, cy: 20, r: 7 },
+      { k: 'path', d: 'M40 29 C46 29 50 33 50 38 L55 56 H46 V64 H34 V56 H25 L30 38 C30 33 34 29 40 29 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_toilet_accessible', name: '无障碍卫生间', tags: ['标识', '卫生间', '无障碍', '轮椅', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 28, cy: 17, r: 5.5 },
+      { k: 'path', d: 'M28 24 V39 H40', fill: 'none', stroke: SIGN_WHITE, sw: 5.5, cap: 'round', join: 'round' },
+      { k: 'circle', cx: 42, cy: 51, r: 12.5, fill: 'none', stroke: SIGN_WHITE, sw: 5.5 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_nursery', name: '母婴室', tags: ['标识', '母婴室', '婴儿', '哺乳', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'rect', x: 32, y: 26, w: 16, h: 34, rx: 7 },
+      { k: 'rect', x: 34.5, y: 18, w: 11, h: 9, rx: 2 },
+      { k: 'path', d: 'M36 18 H44 L42 10 H38 Z' },
+    ],
+  }),
+
+  /* ---- 停车 ---- */
+  signageElement({
+    id: 'sign_parking', name: '停车场', tags: ['标识', '停车', '停车场', 'P', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'text', text: 'P', x: 0, y: 8, w: 80, h: 64, size: 56 }],
+  }),
+  signageElement({
+    id: 'sign_no_parking', name: '禁止停车', tags: ['标识', '停车', '禁止停车', '禁停', '禁令'], plate: SIGN_WHITE, plateStroke: SIGN_GRAY,
+    ops: [
+      { k: 'circle', cx: 40, cy: 40, r: 27, fill: 'none', stroke: SIGN_RED, sw: 7 },
+      { k: 'path', d: 'M21 21 L59 59', fill: 'none', stroke: SIGN_RED, sw: 7, cap: 'round' },
+      { k: 'text', text: 'P', x: 0, y: 12, w: 80, h: 56, size: 44, color: SIGN_RED },
+    ],
+  }),
+
+  /* ---- 吸烟 ---- */
+  signageElement({
+    id: 'sign_no_smoking', name: '禁止吸烟', tags: ['标识', '禁烟', '禁止吸烟', '香烟', '禁令'], plate: SIGN_WHITE, plateStroke: SIGN_GRAY,
+    ops: [
+      { k: 'circle', cx: 40, cy: 40, r: 27, fill: 'none', stroke: SIGN_RED, sw: 7 },
+      { k: 'path', d: 'M21 21 L59 59', fill: 'none', stroke: SIGN_RED, sw: 7, cap: 'round' },
+      { k: 'rect', x: 23, y: 37, w: 26, h: 7, rx: 1.5, fill: SIGN_DARK },
+      { k: 'rect', x: 51, y: 37, w: 6, h: 7, rx: 1.5, fill: SIGN_SLATE },
+      { k: 'path', d: 'M56 32 Q60 26 56 20', fill: 'none', stroke: SIGN_SLATE, sw: 3, cap: 'round' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_smoking_area', name: '吸烟区', tags: ['标识', '吸烟区', '香烟', '公共设施'], plate: SIGN_SLATE,
+    ops: [
+      { k: 'rect', x: 20, y: 36, w: 28, h: 8, rx: 2 },
+      { k: 'rect', x: 49, y: 36, w: 7, h: 8, rx: 2 },
+      { k: 'path', d: 'M25 30 Q29 24 25 18', fill: 'none', stroke: SIGN_WHITE, sw: 3, cap: 'round' },
+      { k: 'path', d: 'M35 30 Q39 22 35 14', fill: 'none', stroke: SIGN_WHITE, sw: 3, cap: 'round' },
+    ],
+  }),
+
+  /* ---- 消防 ---- */
+  signageElement({
+    id: 'sign_fire_extinguisher', name: '灭火器', tags: ['标识', '消防', '灭火器', '安全', '公共设施'], plate: SIGN_RED,
+    ops: [
+      { k: 'rect', x: 32, y: 32, w: 18, h: 30, rx: 5 },
+      { k: 'rect', x: 37, y: 25, w: 8, h: 8, rx: 1 },
+      { k: 'path', d: 'M29 23 H45', fill: 'none', stroke: SIGN_WHITE, sw: 4, cap: 'round' },
+      { k: 'path', d: 'M32 37 Q22 39 22 49', fill: 'none', stroke: SIGN_WHITE, sw: 3.5, cap: 'round' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_fire_alarm', name: '火警报警', tags: ['标识', '消防', '火警', '警报', '安全'], plate: SIGN_RED,
+    ops: [
+      { k: 'path', d: 'M40 14 C31 14 27 23 27 34 V40 L20 50 H60 L53 40 V34 C53 23 49 14 40 14 Z' },
+      { k: 'circle', cx: 40, cy: 56, r: 4.5 },
+      { k: 'rect', x: 37, y: 8, w: 6, h: 7, rx: 1 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_fire_hydrant', name: '消防栓', tags: ['标识', '消防', '消防栓', '消火栓', '安全'], plate: SIGN_RED,
+    ops: [
+      { k: 'path', d: 'M30 29 C30 22 34 17 40 17 C46 17 50 22 50 29 Z' },
+      { k: 'rect', x: 30, y: 28, w: 20, h: 31, rx: 4 },
+      { k: 'rect', x: 20, y: 36, w: 10, h: 8, rx: 2 },
+      { k: 'rect', x: 50, y: 36, w: 10, h: 8, rx: 2 },
+      { k: 'rect', x: 26, y: 59, w: 28, h: 5, rx: 2 },
+      { k: 'rect', x: 36, y: 10, w: 8, h: 8, rx: 1.5 },
+    ],
+  }),
+
+  /* ---- 急救 / 医院 ---- */
+  signageElement({
+    id: 'sign_first_aid', name: '急救', tags: ['标识', '急救', '医疗', '十字', '医院'], plate: SIGN_GREEN,
+    ops: [{ k: 'path', d: 'M34 18 H46 V34 H62 V46 H46 V62 H34 V46 H18 V34 H34 Z' }],
+  }),
+  signageElement({
+    id: 'sign_hospital', name: '医院', tags: ['标识', '医院', '医疗', 'H', '导视'], plate: SIGN_BLUE,
+    ops: [{ k: 'text', text: 'H', x: 0, y: 8, w: 80, h: 64, size: 56 }],
+  }),
+
+  /* ---- 楼梯 / 电梯 / 扶梯 ---- */
+  signageElement({
+    id: 'sign_stairs', name: '楼梯', tags: ['标识', '楼梯', '台阶', '导视', '公共设施'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M18 64 H30 V52 H42 V40 H54 V28 H62 V64 Z' }],
+  }),
+  signageElement({
+    id: 'sign_elevator', name: '电梯', tags: ['标识', '电梯', '升降', '导视', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'rect', x: 22, y: 14, w: 36, h: 52, rx: 5, fill: 'none', stroke: SIGN_WHITE, sw: 4 },
+      { k: 'path', d: 'M33 36 L40 26 L47 36 Z' },
+      { k: 'path', d: 'M33 44 L40 54 L47 44 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_escalator', name: '自动扶梯', tags: ['标识', '扶梯', '自动扶梯', '电梯', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M16 64 H30 L60 28 H68', fill: 'none', stroke: SIGN_WHITE, sw: 5, cap: 'round', join: 'round' },
+      { k: 'path', d: 'M8 50 H20 L52 14 H64', fill: 'none', stroke: SIGN_WHITE, sw: 4, cap: 'round', join: 'round' },
+      { k: 'circle', cx: 44, cy: 34, r: 4.5 },
+      { k: 'path', d: 'M44 39 L42 47 M44 41 L49 46', fill: 'none', stroke: SIGN_WHITE, sw: 3.5, cap: 'round' },
+    ],
+  }),
+
+  /* ---- 问询 / 导览 ---- */
+  signageElement({
+    id: 'sign_info', name: '问询台', tags: ['标识', '问询', '信息', '服务台', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 40, cy: 24, r: 5.5 },
+      { k: 'rect', x: 36.5, y: 32, w: 7, h: 27, rx: 3.5 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_guide_map', name: '导览图', tags: ['标识', '导览', '地图', '指示牌', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M18 24 L32 18 L48 24 L62 18 V56 L48 62 L32 56 L18 62 Z', fill: 'none', stroke: SIGN_WHITE, sw: 4, join: 'round' },
+      { k: 'path', d: 'M32 18 V56 M48 24 V62', fill: 'none', stroke: SIGN_WHITE, sw: 3, cap: 'round' },
+      { k: 'circle', cx: 40, cy: 39, r: 5 },
+    ],
+  }),
+
+  /* ---- 禁令 / 警告 ---- */
+  signageElement({
+    id: 'sign_no_entry', name: '禁止通行', tags: ['标识', '禁止通行', '禁令', '安全', '交通'], plate: SIGN_WHITE, plateStroke: SIGN_GRAY,
+    ops: [
+      { k: 'circle', cx: 40, cy: 40, r: 27, fill: SIGN_RED },
+      { k: 'rect', x: 21, y: 36, w: 38, h: 8, rx: 2 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_warning', name: '警告', tags: ['标识', '警告', '注意', '三角', '安全'], plate: SIGN_AMBER,
+    ops: [
+      { k: 'path', d: 'M40 14 L68 62 H12 Z', fill: 'none', stroke: SIGN_INK, sw: 5, join: 'round' },
+      { k: 'rect', x: 37, y: 28, w: 6, h: 15, rx: 2, fill: SIGN_INK },
+      { k: 'circle', cx: 40, cy: 52, r: 4, fill: SIGN_INK },
+    ],
+  }),
+  signageElement({
+    id: 'sign_caution', name: '注意', tags: ['标识', '注意', '提醒', '感叹号', '安全'], plate: SIGN_AMBER,
+    ops: [
+      { k: 'rect', x: 34, y: 16, w: 12, h: 28, rx: 6, fill: SIGN_INK },
+      { k: 'circle', cx: 40, cy: 57, r: 8, fill: SIGN_INK },
+    ],
+  }),
+
+  /* ---- 监控 / 回收 ---- */
+  signageElement({
+    id: 'sign_cctv', name: '监控摄像', tags: ['标识', '监控', '摄像', '安防', '安全'], plate: SIGN_INK,
+    ops: [
+      { k: 'path', d: 'M22 30 V18', fill: 'none', stroke: SIGN_WHITE, sw: 4, cap: 'round' },
+      { k: 'rect', x: 16, y: 30, w: 24, h: 20, rx: 4 },
+      { k: 'path', d: 'M40 34 L58 26 V54 L40 46 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_recycle', name: '回收', tags: ['标识', '回收', '环保', '循环', '公共设施'], plate: SIGN_GREEN,
+    ops: [
+      { k: 'path', d: SIGN_RECYCLE_ARROW, rot: 0 },
+      { k: 'path', d: SIGN_RECYCLE_ARROW, rot: 120 },
+      { k: 'path', d: SIGN_RECYCLE_ARROW, rot: 240 },
+    ],
+  }),
+
+  /* ---- 行李 / 交通 / 售票 ---- */
+  signageElement({
+    id: 'sign_luggage', name: '行李寄存', tags: ['标识', '行李', '寄存', '箱包', '交通'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M32 28 V22 Q32 17 37 17 H43 Q48 17 48 22 V28', fill: 'none', stroke: SIGN_WHITE, sw: 4, cap: 'round' },
+      { k: 'rect', x: 22, y: 28, w: 36, h: 31, rx: 4 },
+      { k: 'rect', x: 29, y: 35, w: 5, h: 17, rx: 2, fill: SIGN_BLUE },
+      { k: 'rect', x: 46, y: 35, w: 5, h: 17, rx: 2, fill: SIGN_BLUE },
+    ],
+  }),
+  signageElement({
+    id: 'sign_taxi', name: '出租车上客点', tags: ['标识', '出租车', '打车', '交通', '导视'], plate: SIGN_AMBER,
+    ops: [
+      { k: 'rect', x: 35, y: 25, w: 10, h: 7, rx: 1.5, fill: SIGN_INK },
+      { k: 'path', d: 'M24 44 L30 32 H50 L56 44 Z', fill: SIGN_INK },
+      { k: 'rect', x: 14, y: 44, w: 52, h: 11, rx: 4, fill: SIGN_INK },
+      { k: 'circle', cx: 27, cy: 56, r: 6, fill: SIGN_INK },
+      { k: 'circle', cx: 53, cy: 56, r: 6, fill: SIGN_INK },
+    ],
+  }),
+  signageElement({
+    id: 'sign_bus', name: '公交车站', tags: ['标识', '公交', '巴士', '车站', '交通'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'rect', x: 18, y: 20, w: 44, h: 35, rx: 6 },
+      { k: 'rect', x: 24, y: 27, w: 9, h: 10, rx: 2, fill: SIGN_BLUE },
+      { k: 'rect', x: 35.5, y: 27, w: 9, h: 10, rx: 2, fill: SIGN_BLUE },
+      { k: 'rect', x: 47, y: 27, w: 9, h: 10, rx: 2, fill: SIGN_BLUE },
+      { k: 'circle', cx: 27, cy: 57, r: 5 },
+      { k: 'circle', cx: 53, cy: 57, r: 5 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_ticket', name: '售票处', tags: ['标识', '售票', '门票', '票务', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'rect', x: 16, y: 28, w: 48, h: 26, rx: 5 },
+      { k: 'path', d: 'M36 28 V54', fill: 'none', stroke: SIGN_BLUE, sw: 2.5, dash: [3.5, 3.5] },
+      { k: 'circle', cx: 16, cy: 41, r: 4.5, fill: SIGN_BLUE },
+      { k: 'circle', cx: 64, cy: 41, r: 4.5, fill: SIGN_BLUE },
+    ],
+  }),
+
+  /* ---- 时钟 / 定位 / 电话 / 网络 / 充电 ---- */
+  signageElement({
+    id: 'sign_clock', name: '时钟', tags: ['标识', '时钟', '时间', '服务', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 40, cy: 40, r: 26, fill: 'none', stroke: SIGN_WHITE, sw: 5 },
+      { k: 'path', d: 'M40 40 V25 M40 40 H53', fill: 'none', stroke: SIGN_WHITE, sw: 5, cap: 'round' },
+      { k: 'circle', cx: 40, cy: 40, r: 3.5 },
+    ],
+  }),
+  signageElement({
+    id: 'sign_map_pin', name: '地图定位', tags: ['标识', '定位', '地图', '位置', '导视'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M40 14 C51 14 60 23 60 34 C60 48 40 66 40 66 C40 66 20 48 20 34 C20 23 29 14 40 14 Z' },
+      { k: 'circle', cx: 40, cy: 34, r: 8, fill: SIGN_BLUE },
+    ],
+  }),
+  signageElement({
+    id: 'sign_phone', name: '公用电话', tags: ['标识', '电话', '公用电话', '通讯', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'path', d: 'M22 16 H30 L34 28 L28 32 C32 42 38 48 48 52 L52 46 L64 50 V58 C64 61 61 64 58 64 C36 64 16 44 16 22 C16 19 19 16 22 16 Z' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_wifi', name: '无线网络', tags: ['标识', 'WIFI', '网络', '无线', '公共设施'], plate: SIGN_BLUE,
+    ops: [
+      { k: 'circle', cx: 40, cy: 58, r: 4.5 },
+      { k: 'path', d: 'M30 49 Q40 39 50 49', fill: 'none', stroke: SIGN_WHITE, sw: 4.5, cap: 'round' },
+      { k: 'path', d: 'M23 42 Q40 25 57 42', fill: 'none', stroke: SIGN_WHITE, sw: 4.5, cap: 'round' },
+      { k: 'path', d: 'M16 35 Q40 11 64 35', fill: 'none', stroke: SIGN_WHITE, sw: 4.5, cap: 'round' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_charging', name: '充电站', tags: ['标识', '充电', 'USB', '电源', '公共设施'], plate: SIGN_BLUE,
+    ops: [{ k: 'path', d: 'M46 14 L26 44 H38 L34 66 L56 34 H42 Z' }],
+  }),
+
+  /* ---- 清洁 / 禁止拍照 ---- */
+  signageElement({
+    id: 'sign_keep_clean', name: '保持清洁', tags: ['标识', '清洁', '垃圾', '卫生', '公共设施'], plate: SIGN_GREEN,
+    ops: [
+      { k: 'path', d: 'M34 22 V18 H46 V22', fill: 'none', stroke: SIGN_WHITE, sw: 3.5, cap: 'round', join: 'round' },
+      { k: 'rect', x: 24, y: 22, w: 32, h: 7, rx: 2 },
+      { k: 'path', d: 'M28 31 H52 L48 64 H32 Z' },
+      { k: 'path', d: 'M36 38 V56 M44 38 V56', fill: 'none', stroke: SIGN_GREEN, sw: 3, cap: 'round' },
+    ],
+  }),
+  signageElement({
+    id: 'sign_no_photo', name: '禁止拍照', tags: ['标识', '禁止拍照', '相机', '禁令', '安全'], plate: SIGN_WHITE, plateStroke: SIGN_GRAY,
+    ops: [
+      { k: 'circle', cx: 40, cy: 40, r: 27, fill: 'none', stroke: SIGN_RED, sw: 7 },
+      { k: 'path', d: 'M21 21 L59 59', fill: 'none', stroke: SIGN_RED, sw: 7, cap: 'round' },
+      { k: 'rect', x: 22, y: 32, w: 36, h: 23, rx: 4, fill: SIGN_DARK },
+      { k: 'rect', x: 31, y: 27, w: 13, h: 6, rx: 2, fill: SIGN_DARK },
+      { k: 'circle', cx: 40, cy: 44, r: 7.5 },
+      { k: 'circle', cx: 40, cy: 44, r: 3.5, fill: SIGN_DARK },
+    ],
+  }),
 ];
 
 export function findCanvaElement(id: string): CanvaElementDef | undefined {
