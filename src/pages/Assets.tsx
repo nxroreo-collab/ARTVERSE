@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
-import { deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
+import { clearAllAssets, deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
 import { UploadDialog } from '../components/UploadDialog.tsx';
 import { CustomSelect, EmptyState, Field, formatBytes, formatDate, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useDialog, useToast } from '../components/ui.tsx';
 
@@ -60,8 +60,8 @@ function FavoriteButton({ favorite, onToggle }: { favorite: boolean; onToggle: (
         cursor: 'pointer',
         border: '1px solid var(--line)',
         borderRadius: 999,
-        background: 'rgba(255,255,255,0.92)',
-        color: favorite ? '#F59E0B' : '#98A2B3',
+        background: 'color-mix(in srgb, var(--c-surface) 88%, transparent)',
+        color: favorite ? '#F59E0B' : 'var(--c-muted)',
       }}
     >
       <svg
@@ -198,7 +198,32 @@ export function Assets() {
             上传的图片、背景、装饰与纹理集中在这里。支持按分类和关键词检索、收藏星标、最近使用排序，也能用颜色签名「以图搜图」，在编辑器右侧「素材」面板里可以直接点选插入画布。
           </p>
         </div>
-        <div className="page-head-actions">
+        <div className="page-head-actions" style={{ display: 'flex', gap: 8 }}>
+          {data && data.length > 0 && (
+            <button
+              className="btn btn-danger"
+              onClick={async () => {
+                if (
+                  !(await dialog.confirm({
+                    title: '清空素材库',
+                    message: '确定清空当前所有已上传的素材文件吗？此操作不可恢复。',
+                    confirmText: '确认清空',
+                    danger: true,
+                  }))
+                )
+                  return;
+                try {
+                  const res = await clearAllAssets();
+                  toast(`已清空 ${res.deleted} 条素材`, 'ok');
+                  refresh();
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : '清空失败', 'error');
+                }
+              }}
+            >
+              <Icon name="trash" size={15} /> 清空素材库
+            </button>
+          )}
           <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
             <Icon name="upload" size={15} /> 上传素材
           </button>
@@ -324,7 +349,7 @@ export function Assets() {
               <div className="grid grid-auto">
                 {similarItems.map((item) => {
                   const pct = Math.round((item.score ?? 0) * 100);
-                  const color = pct >= 80 ? '#15803D' : pct >= 50 ? '#B45309' : '#B42318';
+                  const color = pct >= 80 ? 'var(--c-ok)' : pct >= 50 ? 'var(--c-warn)' : 'var(--c-danger)';
                   return (
                     <div
                       key={item.id}
@@ -403,7 +428,7 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
     >
       <div className="form-grid">
         <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-          <div className="thumb" style={{ width: 84, height: 84, background: '#f9fafb', border: '1px solid var(--line)' }}>
+          <div className="thumb asset-thumb-surface" style={{ width: 84, height: 84, border: '1px solid var(--line)' }}>
             <img src={asset.url} alt={asset.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
           </div>
           <div className="hint">

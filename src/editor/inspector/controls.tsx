@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CustomSelect, Icon } from '../../components/ui.tsx';
 import { evaluateNumericExpr, formatCleanNumber } from '../numeric-input.ts';
+export { ColorField } from './ColorPicker.tsx';
 
 export function NumField({
   label,
@@ -201,21 +202,6 @@ export function TextArea({ label, value, onCommit, rows = 3 }: { label: string; 
     <label className="field">
       <span>{label}</span>
       <textarea className="textarea" style={{ minHeight: rows * 22 }} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)} />
-    </label>
-  );
-}
-
-export function ColorField({ label, value, onLive, onCommit }: { label: string; value: string; onLive: (v: string) => void; onCommit: (v: string) => void }) {
-  const safe = /^#[0-9a-f]{6}$/i.test(value) ? value : '#000000';
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <div className="color-row">
-        <span className="swatch" style={{ background: value }}>
-          <input type="color" value={safe} onInput={(e) => onLive((e.target as HTMLInputElement).value)} onChange={(e) => onCommit((e.target as HTMLInputElement).value)} />
-        </span>
-        <input className="input" value={value} onChange={(e) => onLive(e.target.value)} onBlur={(e) => onCommit(e.target.value)} />
-      </div>
     </label>
   );
 }

@@ -125,7 +125,7 @@ export function UploadDialog({
             placeItems: 'center',
             gap: 8,
             cursor: 'pointer',
-            background: '#fcfcfd',
+            background: 'var(--c-surface-2)',
             minHeight: 150,
           }}
         >
@@ -136,7 +136,7 @@ export function UploadDialog({
                 onPointerDown={e=>{if(!cropping)return; const start=point(e);startPoint.current=start;setRegion({...start,w:0,h:0});e.currentTarget.setPointerCapture(e.pointerId);}}
                 onPointerMove={e=>{const start=startPoint.current;if(!start)return;const end=point(e);setRegion({x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),w:Math.abs(end.x-start.x),h:Math.abs(end.y-start.y)});}}
                 onPointerUp={()=>{startPoint.current=null;}} onPointerCancel={()=>{startPoint.current=null;}}/>
-              {cropping && region && <span style={{position:'absolute',pointerEvents:'none',border:'2px solid #126beb',background:'#126beb22',left:region.x*100+'%',top:region.y*100+'%',width:region.w*100+'%',height:region.h*100+'%'}}/>}
+              {cropping && region && <span style={{position:'absolute',pointerEvents:'none',border:'2px solid var(--c-brand)',background:'color-mix(in srgb, var(--c-brand) 14%, transparent)',left:region.x*100+'%',top:region.y*100+'%',width:region.w*100+'%',height:region.h*100+'%'}}/>}
             </div>
           ) : (
             <>

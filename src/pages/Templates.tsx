@@ -118,7 +118,7 @@ export function Templates() {
           style={{
             marginBottom: 14,
             background: 'var(--brand-weak)',
-            borderColor: '#cddbfe',
+            borderColor: 'color-mix(in srgb, var(--c-brand) 42%, transparent)',
             fontSize: 13,
             color: 'var(--brand-ink)',
             display: 'flex',

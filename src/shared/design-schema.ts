@@ -199,11 +199,17 @@ export interface BoolNode extends BaseNode {
 }
 
 export interface TextRunStyle {
+  fontFamily?: string;
   fontSize?: number;
   fontWeight?: number;
   color?: string;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
+  /** 文字荧光高亮背景色（如 #fef08a） */
+  highlight?: string;
+  /** 上下标 */
+  script?: 'sub' | 'sup';
 }
 
 export interface TextRun {
@@ -219,12 +225,23 @@ export interface TextNode extends BaseNode {
   fontFamily: string;
   fontWeight: number;
   color: string;
-  align: 'left' | 'center' | 'right';
+  align: 'left' | 'center' | 'right' | 'justify';
   lineHeight: number;
   letterSpacing?: number;
   paragraphSpacing?: number;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
+  /** 文本框垂直对齐 */
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  /** Word 式列表类型：无 / 项目符号 / 自动编号 */
+  listStyle?: 'none' | 'bullet' | 'number';
+  /** 首行缩进（文档单位） */
+  textIndent?: number;
+  /** 文本框背景色（默认透明） */
+  backgroundColor?: string;
+  /** 文本框内边距 */
+  padding?: number;
   /** 按宽度自动换行（默认 true） */
   wrap?: boolean;
   runs?: TextRun[];
@@ -299,10 +316,24 @@ export interface RasterNode extends BaseNode {
 
 export interface TableCell {
   text: string;
+  /** Excel 公式源码（如 =SUM(B2:B5)）；存在时 text 为计算后的展示文本 */
+  formula?: string;
   fill?: string;
   color?: string;
   align?: 'left' | 'center' | 'right';
+  vAlign?: 'top' | 'middle' | 'bottom';
   bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontSize?: number;
+  /** 合并单元格跨行数（>=1） */
+  rowSpan?: number;
+  /** 合并单元格跨列数（>=1） */
+  colSpan?: number;
+  /** 被合并到主单元格的坐标 */
+  mergedInto?: { r: number; c: number };
+  /** Excel 数字显示格式 */
+  numberFormat?: 'general' | 'number' | 'currency' | 'percent';
 }
 
 /** 原生表格节点：支持行列宽、表头样式、斑马纹与 CSV 粘贴 */
@@ -478,11 +509,15 @@ const runSchema = z.object({
   start: z.number(),
   end: z.number(),
   style: z.object({
+    fontFamily: z.string().optional(),
     fontSize: z.number().optional(),
     fontWeight: z.number().optional(),
     color: z.string().optional(),
     italic: z.boolean().optional(),
     underline: z.boolean().optional(),
+    strikethrough: z.boolean().optional(),
+    highlight: z.string().optional(),
+    script: z.enum(['sub', 'sup']).optional(),
   }),
 });
 
@@ -524,12 +559,18 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       fontFamily: z.string(),
       fontWeight: z.number(),
       color: z.string(),
-      align: z.enum(['left', 'center', 'right']),
+      align: z.enum(['left', 'center', 'right', 'justify']),
       lineHeight: z.number().positive(),
       letterSpacing: z.number().optional(),
       paragraphSpacing: z.number().optional(),
       italic: z.boolean().optional(),
       underline: z.boolean().optional(),
+      strikethrough: z.boolean().optional(),
+      verticalAlign: z.enum(['top', 'middle', 'bottom']).optional(),
+      listStyle: z.enum(['none', 'bullet', 'number']).optional(),
+      textIndent: z.number().optional(),
+      backgroundColor: z.string().optional(),
+      padding: z.number().min(0).optional(),
       wrap: z.boolean().optional(),
       runs: z.array(runSchema).optional(),
       pathId: z.string().optional(),
@@ -596,10 +637,19 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
         z.array(
           z.object({
             text: z.string(),
+            formula: z.string().optional(),
             fill: z.string().optional(),
             color: z.string().optional(),
             align: z.enum(['left', 'center', 'right']).optional(),
+            vAlign: z.enum(['top', 'middle', 'bottom']).optional(),
             bold: z.boolean().optional(),
+            italic: z.boolean().optional(),
+            underline: z.boolean().optional(),
+            fontSize: z.number().positive().optional(),
+            rowSpan: z.number().int().min(1).optional(),
+            colSpan: z.number().int().min(1).optional(),
+            mergedInto: z.object({ r: z.number().int().min(0), c: z.number().int().min(0) }).optional(),
+            numberFormat: z.enum(['general', 'number', 'currency', 'percent']).optional(),
           }),
         ),
       ),
@@ -1086,7 +1136,7 @@ export interface CanvasPreset {
 }
 
 export const CANVAS_PRESETS: CanvasPreset[] = [
-  { key: 'free', label: '自由画布（无限）', width: 1440, height: 900, unit: 'px', note: '不限定尺寸，自由排版', freeform: true },
+  { key: 'free', label: '自由画布（无限）', width: 1440, height: 900, unit: 'mm', note: '不限定尺寸，自由排版', freeform: true },
   { key: 'square-1200', label: '方图 1200×1200px', width: 1200, height: 1200, unit: 'px', note: '社媒/电商通用' },
   { key: 'social-1080', label: '电商主图 1080×1080', width: 1080, height: 1080, unit: 'px', note: '线上投放' },
   { key: 'poster-60x90', label: '海报 60×90cm', width: 600, height: 900, unit: 'mm', note: '开业/促销主视觉' },

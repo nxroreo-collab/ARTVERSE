@@ -1,6 +1,6 @@
 /** 设置中心共享导航定义、状态工具与表单布局原语 */
 import { useEffect, useState, type ReactNode } from 'react';
-import type { ShortcutAction } from '../../lib/prefs.ts';
+import { SHORTCUT_GROUP_ORDER, type ShortcutAction } from '../../lib/prefs.ts';
 
 export type SettingsTab = 'appearance' | 'workspace' | 'drawing' | 'export' | 'shortcuts' | 'ai' | 'network' | 'data' | 'about';
 
@@ -42,7 +42,7 @@ export const SETTINGS_NAV: NavGroup[] = [
 ];
 
 export const VALID_TABS = new Set<SettingsTab>(SETTINGS_NAV.flatMap((g) => g.items.map((i) => i.id)));
-export const GROUP_ORDER: ShortcutAction['group'][] = ['tools', 'edit', 'view', 'file'];
+export const GROUP_ORDER: ShortcutAction['group'][] = [...SHORTCUT_GROUP_ORDER];
 export const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
 
 export interface HealthInfo {

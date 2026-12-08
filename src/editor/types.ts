@@ -16,7 +16,7 @@ export type Tool =
   | 'pixelBrush'
   | 'pixelEraser'
   | 'eyedropper';
-export type ShapeTool = 'rect' | 'ellipse' | 'line' | 'text' | 'image' | 'polygon';
+export type ShapeTool = 'rect' | 'ellipse' | 'line' | 'text' | 'image' | 'polygon' | 'table';
 export type GridStyle = 'line' | 'dot';
 
 export interface DrawSettings {
@@ -91,6 +91,8 @@ export interface EditorPrefs {
   polarStep: 15 | 30 | 45;
   /** CAD 几何对象特征点捕捉（F3：端点/中点/圆心/象限点/交点） */
   osnap: boolean;
+  /** CAD 光标旁动态命令输入模式（敲字母在鼠标旁弹出命令框，空格确认） */
+  cadCursorCommand: boolean;
 }
 
 export const DEFAULT_PREFS: EditorPrefs = {
@@ -119,6 +121,7 @@ export const DEFAULT_PREFS: EditorPrefs = {
   polar: true,
   polarStep: 15,
   osnap: true,
+  cadCursorCommand: true,
 };
 
 export const TOOL_META: { tool: Tool; icon: string; label: string; key: string; group?: 'design' | 'draw' }[] = [
@@ -133,7 +136,8 @@ export const TOOL_META: { tool: Tool; icon: string; label: string; key: string; 
   { tool: 'pixelBrush', icon: 'palette', label: '像素画笔（在像素绘图层自由涂绘）', key: 'M', group: 'draw' },
   { tool: 'pixelEraser', icon: 'eraser', label: '像素橡皮擦', key: 'E', group: 'draw' },
   { tool: 'shapebuilder', icon: 'layers', label: '形状生成器（拖拽合并重叠区域，Alt 点击扣除）', key: 'S', group: 'design' },
-  { tool: 'text', icon: 'text', label: '文字（单击自由框选或直接放置并输入）', key: 'T', group: 'design' },
+  { tool: 'text', icon: 'text', label: '文字（单击自由框选或直接放置并输入，支持 Word 富文本编辑）', key: 'T', group: 'design' },
+  { tool: 'table', icon: 'grid', label: '表格（画布拖拽绘制或选行列快捷创建，支持 Excel 操作逻辑）', key: 'TB', group: 'design' },
   { tool: 'image', icon: 'image', label: '图片占位（单击自由拖动 + 输尺寸）', key: 'I', group: 'design' },
   { tool: 'eyedropper', icon: 'eyedropper', label: '吸管取色', key: 'K', group: 'design' },
 ];

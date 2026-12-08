@@ -204,7 +204,7 @@ export type IconName = string;
  * 图标组件（对外 API 保持不变：name / size / className）。
  * 未知名字兜底为方框线性图标，不会抛错。
  */
-export function Icon({ name, size = 16, className }: { name: IconName; size?: number; className?: string }) {
+export function Icon({ name, size = 18, className }: { name: IconName; size?: number; className?: string }) {
   const own = Object.prototype.hasOwnProperty;
   const filled = own.call(FILLED_ICONS, name) ? FILLED_ICONS[name] : undefined;
   const stroked = own.call(STROKED_ICONS, name) ? STROKED_ICONS[name] : STROKED_ICONS.square;
@@ -235,7 +235,7 @@ export function Icon({ name, size = 16, className }: { name: IconName; size?: nu
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={2.35}
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}

@@ -13,7 +13,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { api, apiRaw, parseZipEntries, startServer, stopServer, zipEntry, type ServerHandle } from './harness.ts';
+import { api, apiRaw, parseZipEntries, pngBuffer, startServer, stopServer, zipEntry, type ServerHandle } from './harness.ts';
 
 let server: ServerHandle;
 
@@ -146,6 +146,13 @@ test('text 超过 2000 字符 → 400 VALIDATION_FAILED', async () => {
 /* ------------------------------------------------------------------ 备份 */
 
 test('GET /api/backup → 200、application/zip、PK 开头，zip 内含 artverse.db 与 uploads/', async () => {
+  // 上传一张真实素材，确保 uploads/ 目录存在可备份的素材文件
+  const uploaded = await apiRaw(server.base, 'POST', '/api/assets/upload?name=backup-probe', {
+    body: pngBuffer(),
+    contentType: 'image/png',
+  });
+  assert.equal(uploaded.status, 201, `上传备份测试素材应 201，实际 ${uploaded.status}`);
+
   const res = await apiRaw(server.base, 'GET', '/api/backup');
   assert.equal(res.status, 200, `备份应 200，实际 ${res.status}: ${res.buffer.toString('utf8').slice(0, 300)}`);
   assert.match(res.headers.get('content-type') ?? '', /^application\/zip/);
@@ -162,7 +169,7 @@ test('GET /api/backup → 200、application/zip、PK 开头，zip 内含 artvers
   assert.equal(dbData.subarray(0, 15).toString('latin1'), 'SQLite format 3', 'artverse.db 应是 SQLite 文件');
   assert.ok(dbData.length > 0);
 
-  // seed 的 40 个内置 SVG 素材应被打进 uploads/
+  // 上传的素材文件应被打进 uploads/
   const uploadEntries = names.filter((name) => name.startsWith('uploads/'));
   assert.ok(uploadEntries.length > 0, '备份包应包含 uploads/ 下的素材文件');
   assert.ok(

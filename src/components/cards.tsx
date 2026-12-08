@@ -7,7 +7,7 @@ import { Badge, formatBytes, formatDate, Icon } from './ui.tsx';
 export function DesignTile({ design, onOpen, onDelete }: { design: Design; onOpen: (d: Design) => void; onDelete?: (d: Design) => void }) {
   return (
     <div className="tile">
-      <div className="tile-cover" style={{ padding: 0, background: '#eef0f3', cursor: 'pointer' }} onClick={() => onOpen(design)}>
+      <div className="tile-cover" style={{ padding: 0, background: 'var(--c-surface-2)', cursor: 'pointer' }} onClick={() => onOpen(design)}>
         <div className="thumb thumb-paper thumb-4x3" style={{ borderRadius: 0 }}>
           <DocumentPreview doc={design.document} />
         </div>
@@ -97,7 +97,7 @@ export function ProjectCard({ project }: { project: Project }) {
 export function AssetTile({ asset, onClick, action }: { asset: Asset; onClick?: () => void; action?: React.ReactNode }) {
   return (
     <div className="tile">
-      <div className="thumb" style={{ aspectRatio: '1 / 1', background: '#f9fafb', cursor: onClick ? 'pointer' : 'default' }} onClick={onClick}>
+      <div className="thumb asset-thumb-surface" style={{ aspectRatio: '1 / 1', cursor: onClick ? 'pointer' : 'default' }} onClick={onClick}>
         <img src={asset.url} alt={asset.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
       </div>
       <div className="tile-body">

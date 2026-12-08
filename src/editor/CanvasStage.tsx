@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DesignDocument, Guide, RasterNode, Rect, SceneNode } from '../shared/design-schema.ts';
+import type { DesignDocument, Guide, RasterNode, Rect, SceneNode, TableNode, TextNode } from '../shared/design-schema.ts';
 import { cloneNodeWithNewIds, newId, nodeBounds, translateNode } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 import { PageSvg } from '../components/SvgRenderer.tsx';
@@ -9,8 +9,11 @@ import { DirectHandles } from './DirectHandles.tsx';
 import { SpatialIndex } from './spatial-index.ts';
 import { CanvasRulers } from './canvas/CanvasRulers.tsx';
 import { CadCommandHud } from './canvas/CadCommandHud.tsx';
+import { CadCursorCommandBox } from './canvas/CadCursorCommandBox.tsx';
 import { CadDrawHud } from './canvas/CadDrawHud.tsx';
 import { CanvasGuidesOverlay } from './canvas/CanvasGuidesOverlay.tsx';
+import { ExcelTableOverlay } from './canvas/ExcelTableOverlay.tsx';
+import { WordTextEditor } from './canvas/WordTextEditor.tsx';
 import { ZoomDockBar } from './canvas/ZoomDockBar.tsx';
 import { filterVisibleNodes, filterVisiblePages } from './canvas/viewport.ts';
 import {
@@ -43,7 +46,7 @@ import {
   type CadAreaMeasureResult,
 } from './cad/trim-extend-area.ts';
 import { findNearestOsnap, type OsnapPoint } from './cad/osnap.ts';
-import { computeCadShapeGeometry, evaluateNumericExpr, formatCleanNumber } from './numeric-input.ts';
+import { computeAdaptiveGridStep, computeCadShapeGeometry, constrainPointWithOrtho, evaluateNumericExpr, formatCleanNumber } from './numeric-input.ts';
 import { applyShapeBuilder } from './vector-engine.ts';
 import { RopeStabilizer, type StrokeSample } from '../drawing/stroke-stabilizer.ts';
 import { samplesToBrushPathNode, samplesToPencilPathNode } from '../drawing/vector-brush.ts';
@@ -112,6 +115,8 @@ export interface StageActions {
   sampleColor: (color: string) => void;
   /** 从素材面板拖拽到画布：按落点插入 */
   insertAssetAt: (assetId: string, world: { x: number; y: number }) => void;
+  /** 从 Canva 风格元素面板拖拽到画布：按落点插入原生可编辑矢量节点 */
+  insertElementAt?: (elementId: string, world: { x: number; y: number }) => void;
   /** 从本地磁盘拖拽文件（图片/SVG/DXF/DWG/源文件）到画布：按落点导入 */
   importFilesAt?: (files: File[], world: { x: number; y: number }) => void;
   /** 双击图片节点或空占位框时触发本地上传替换 */
@@ -132,7 +137,19 @@ interface CadDraftState {
 }
 
 function isShapeDrawTool(t: Tool): t is ShapeTool {
-  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'image';
+  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'table' || t === 'image';
+}
+
+/** 粗略判断画板底色是否为深色，用于自动切换网格线条对比度 */
+function isDarkColor(color: string | undefined): boolean {
+  if (!color || !color.startsWith('#')) return false;
+  const hex = color.slice(1);
+  const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+  if (full.length !== 6) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
 }
 
 interface Props {
@@ -154,8 +171,14 @@ interface Props {
   onInteractingChange?: (busy: boolean) => void;
   autoEditTextId?: string | null;
   onAutoEditConsumed?: () => void;
+  autoEditTableId?: string | null;
+  onAutoEditTableConsumed?: () => void;
   /** 外部派发的 CAD 模态命令请求（递增 id 触发） */
   cadCommandReq?: { id: number; kind: CadCommandKind } | null;
+  /** 外部请求在鼠标旁弹出 CAD 命令窗口（例如按 /） */
+  openCursorCmdReq?: { id: number; initialText?: string } | null;
+  /** 光标旁 CAD 命令框确认执行回调 */
+  onExecuteCadAlias?: (raw: string) => void;
   /** CAD 模态命令状态与实时提示回调（同步给底部状态栏命令条） */
   onCadPromptChange?: (info: { active: boolean; kind?: CadCommandKind; prompt: string } | null) => void;
   /** CAD 操作轻量提示回调 */
@@ -208,7 +231,11 @@ export function CanvasStage({
   onInteractingChange,
   autoEditTextId,
   onAutoEditConsumed,
+  autoEditTableId,
+  onAutoEditTableConsumed,
   cadCommandReq,
+  openCursorCmdReq,
+  onExecuteCadAlias,
   onCadPromptChange,
   onCadToast,
 }: Props) {
@@ -235,7 +262,12 @@ export function CanvasStage({
   const [draftGuides, setDraftGuides] = useState<Guide[]>([]);
   const [guideTip, setGuideTip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [selectedGuideId, setSelectedGuideId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const editTextSnapRef = useRef<DesignDocument | null>(null);
+  const editTextDirtyRef = useRef(false);
+  const [editingTableId, setEditingTableId] = useState<string | null>(null);
+  const [cursorCmd, setCursorCmd] = useState<{ open: boolean; text: string }>({ open: false, text: '' });
+  const lastCursorCmdReqIdRef = useRef(0);
   const [area, setArea] = useState({ w: 900, h: 640 });
   const [penAnchors, setPenAnchors] = useState<BezierAnchor[]>([]);
   const [penHover, setPenHover] = useState<{ x: number; y: number } | null>(null);
@@ -318,28 +350,86 @@ export function CanvasStage({
     }
   }, [tool]);
 
-  // 新建文本框后自动进入内联编辑态，直接打字
+  // 新建文本框后自动进入 Word 透明内联编辑态，直接打字
+  const beginTextEdit = useCallback(
+    (id: string) => {
+      editTextSnapRef.current = storeRef.current.doc;
+      editTextDirtyRef.current = false;
+      setEditingTableId(null);
+      setEditingTextId(id);
+      onInteractingChange?.(true);
+    },
+    [onInteractingChange],
+  );
+
+  const finishTextEdit = useCallback(() => {
+    if (editTextDirtyRef.current && editTextSnapRef.current) {
+      storeRef.current.pushHistory(editTextSnapRef.current, '编辑文字');
+    }
+    editTextSnapRef.current = null;
+    editTextDirtyRef.current = false;
+    setEditingTextId(null);
+    onInteractingChange?.(false);
+  }, [onInteractingChange]);
+
+  const beginTableEdit = useCallback(
+    (id: string) => {
+      setEditingTextId(null);
+      setEditingTableId(id);
+      onInteractingChange?.(true);
+    },
+    [onInteractingChange],
+  );
+
+  const finishTableEdit = useCallback(() => {
+    setEditingTableId(null);
+    onInteractingChange?.(false);
+  }, [onInteractingChange]);
+
   useEffect(() => {
     if (!autoEditTextId) return;
     const target = nodes.find((n) => n.id === autoEditTextId && n.type === 'text');
     if (target && target.type === 'text') {
-      setEditing({ id: target.id, text: target.text });
+      beginTextEdit(target.id);
       onAutoEditConsumed?.();
     }
-  }, [autoEditTextId, nodes, onAutoEditConsumed]);
+  }, [autoEditTextId, beginTextEdit, nodes, onAutoEditConsumed]);
+
+  // 新建表格后自动进入 Excel 交互编辑态
+  useEffect(() => {
+    if (!autoEditTableId) return;
+    const target = nodes.find((n) => n.id === autoEditTableId && n.type === 'table');
+    if (target && target.type === 'table') {
+      beginTableEdit(target.id);
+      onAutoEditTableConsumed?.();
+    }
+  }, [autoEditTableId, beginTableEdit, nodes, onAutoEditTableConsumed]);
+
+  // 响应外部请求（如按 /）在鼠标旁弹出 CAD 动态命令窗口
+  useEffect(() => {
+    if (!openCursorCmdReq || openCursorCmdReq.id === lastCursorCmdReqIdRef.current) return;
+    lastCursorCmdReqIdRef.current = openCursorCmdReq.id;
+    setCursorCmd({ open: true, text: openCursorCmdReq.initialText ?? '' });
+  }, [openCursorCmdReq]);
 
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
-      const size = { w: el.clientWidth, h: el.clientHeight };
+    let lastW = -1;
+    let lastH = -1;
+    const syncSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      const size = { w, h };
       setArea(size);
       onViewport(size);
-    });
+    };
+    const ro = new ResizeObserver(syncSize);
     ro.observe(el);
-    const size = { w: el.clientWidth, h: el.clientHeight };
-    setArea(size);
-    onViewport(size);
+    syncSize();
     return () => ro.disconnect();
   }, [onViewport]);
 
@@ -421,6 +511,9 @@ export function CanvasStage({
         cursor: draft.cursor,
         shiftKey: draft.shiftKey,
         altKey: draft.altKey,
+        ortho: cadEvalOptsRef.current.ortho,
+        polar: cadEvalOptsRef.current.polar,
+        polarStepDeg: cadEvalOptsRef.current.polarStepDeg,
         lockedFirst,
         lockedSecond,
       });
@@ -903,6 +996,9 @@ export function CanvasStage({
               cursor: prev.cursor,
               shiftKey: prev.shiftKey,
               altKey: prev.altKey,
+              ortho: cadEvalOptsRef.current.ortho,
+              polar: cadEvalOptsRef.current.polar,
+              polarStepDeg: cadEvalOptsRef.current.polarStepDeg,
               lockedFirst: prev.lockedFirst,
               lockedSecond: prev.lockedSecond,
             });
@@ -973,6 +1069,31 @@ export function CanvasStage({
         }
       }
 
+      // CAD 光标旁动态命令输入（空闲态键入字母或 / 立即在鼠标旁弹出命令框，敲完按空格确认）
+      if (
+        prefs.cadCursorCommand &&
+        !activeModal &&
+        !activeCad &&
+        !editingTextId &&
+        !editingTableId &&
+        !cursorCmd.open &&
+        !document.querySelector('[role="dialog"]') &&
+        !(tool === 'pen' && penAnchors.length > 0) &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.isComposing &&
+        (e.key === '/' || (/^[a-zA-Z]$/.test(e.key) && !e.shiftKey))
+      ) {
+        // 绘图模式下允许画笔/橡皮单键直切，其余模式走 CAD 鼠标旁命令行
+        if (prefs.workspaceMode !== 'draw' || e.key === '/') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setCursorCmd({ open: true, text: e.key === '/' ? '' : e.key.toUpperCase() });
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         setSpaceDown(true);
@@ -1026,7 +1147,7 @@ export function CanvasStage({
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [tool, penAnchors, finishPen, selectedGuideId, actions, commitCadDraft, cancelCadModal, commitCadModal, finishCadPolyline, onCadToast, pageIndex]);
+  }, [tool, penAnchors, finishPen, selectedGuideId, actions, commitCadDraft, cancelCadModal, commitCadModal, finishCadPolyline, onCadToast, pageIndex, prefs.cadCursorCommand, prefs.workspaceMode, editingTextId, editingTableId, cursorCmd.open]);
 
   /* ---------------- 滚轮缩放与平移（非被动原生监听避免 Chrome 告警，支持 CAD 直接滚轮缩放 / 触控板平移切换 + 中键双击适应画板） ---------------- */
 
@@ -1166,7 +1287,7 @@ export function CanvasStage({
       moved = true;
 
       if (mode === 'move') {
-        if (ev.shiftKey) {
+        if (ev.shiftKey || prefs.ortho) {
           const constrained = constrainAxisDelta(rawDx, rawDy);
           rawDx = constrained.dx;
           rawDy = constrained.dy;
@@ -1215,7 +1336,7 @@ export function CanvasStage({
         setLiveHud({
           x: (nextX + union.width / 2) * zoom + view.x,
           y: (nextY + union.height) * zoom + view.y + 10,
-          text: `X ${formatCleanNumber(nextX - page.x)} · Y ${formatCleanNumber(nextY - page.y)} ${unit}`,
+          text: `X ${formatCleanNumber(nextX - page.x)} · Y ${formatCleanNumber(nextY - page.y)} ${unit}${ev.shiftKey || prefs.ortho ? ' · 正交' : ''}`,
         });
         storeRef.current.live((d) => withPageNodes(d, moveNodes(baseNodes, workingIds, round(dx), round(dy)), pageIndex));
       } else if (dir) {
@@ -1440,11 +1561,21 @@ export function CanvasStage({
       return;
     }
 
-    // 钢笔工具：点击加尖角，按住拖拽拉出三次贝塞尔控制柄，靠近起点自动闭合
+    // 钢笔工具：点击加尖角，按住拖拽拉出三次贝塞尔控制柄，靠近起点自动闭合；支持正交(F8)/极轴(F10)
     if (tool === 'pen') {
       e.preventDefault();
-      const px = round(world.x);
-      const py = round(world.y);
+      let rawPt = { x: round(world.x), y: round(world.y) };
+      if (penAnchors.length > 0) {
+        const lastAnchor = penAnchors[penAnchors.length - 1];
+        rawPt = constrainPointWithOrtho(lastAnchor, rawPt, {
+          ortho: prefs.ortho,
+          shiftKey: e.shiftKey,
+          polar: prefs.polar,
+          polarStepDeg: prefs.polarStep ?? 15,
+        }).point;
+      }
+      const px = round(rawPt.x);
+      const py = round(rawPt.y);
       if (penAnchors.length >= 2) {
         const first = penAnchors[0];
         if (Math.hypot(world.x - first.x, world.y - first.y) <= 10 / zoom) {
@@ -1460,7 +1591,10 @@ export function CanvasStage({
       const sy = e.clientY;
       const move = (ev: PointerEvent) => {
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 3) return;
-        const w = toWorld(ev.clientX, ev.clientY);
+        let w = toWorld(ev.clientX, ev.clientY);
+        if (prefs.ortho || ev.shiftKey) {
+          w = constrainPointWithOrtho({ x: px, y: py }, w, { ortho: prefs.ortho, shiftKey: ev.shiftKey }).point;
+        }
         const hx = round(w.x);
         const hy = round(w.y);
         const oppX = round(2 * px - hx);
@@ -1823,7 +1957,12 @@ export function CanvasStage({
     if (!deepest) return;
     if (deepest.type === 'text') {
       onSelect([deepest.id]);
-      setEditing({ id: deepest.id, text: deepest.text });
+      beginTextEdit(deepest.id);
+      return;
+    }
+    if (deepest.type === 'table' && !deepest.locked) {
+      onSelect([deepest.id]);
+      beginTableEdit(deepest.id);
       return;
     }
     if (deepest.type === 'image' && !deepest.locked) {
@@ -1986,7 +2125,8 @@ export function CanvasStage({
   );
   const canTransformSelection = selectedNodes.length > 0 && selectedNodes.some((n) => !n.locked);
   const single = selectedIds.length === 1 ? (nodes.find((n) => n.id === selectedIds[0]) ?? null) : null;
-  const editingNode = editing ? (nodes.find((n) => n.id === editing.id) ?? null) : null;
+  const editingTextNode = editingTextId ? (nodes.find((n) => n.id === editingTextId && n.type === 'text') as TextNode | undefined) ?? null : null;
+  const editingTableNode = editingTableId ? (nodes.find((n) => n.id === editingTableId && n.type === 'table') as TableNode | undefined) ?? null : null;
 
   /* ---------------- 路径贝塞尔节点解析 ---------------- */
 
@@ -2012,20 +2152,17 @@ export function CanvasStage({
   const rulerX = useMemo(() => computeRulerTicks(view.x, zoom, area.w, rulerOriginX), [view.x, zoom, area.w, rulerOriginX]);
   const rulerY = useMemo(() => computeRulerTicks(view.y, zoom, area.h, rulerOriginY), [view.y, zoom, area.h, rulerOriginY]);
 
-  /* ---------------- 网格参数（修复双重 zoom 乘算 Bug，精确世界坐标） ---------------- */
+  /* ---------------- 自适应网格参数（解决缩放不可见与被画板背景遮挡的问题） ---------------- */
 
-  const gridMajor = Math.max(1, prefs.grid);
+  const gridMajor = computeAdaptiveGridStep(prefs.grid, zoom, 22);
   const gridSub = Math.max(1, prefs.gridSubdivisions || 5);
   const gridMinor = gridMajor / gridSub;
-  const showMinorGrid = prefs.gridStyle === 'line' && gridSub > 1 && gridMinor * zoom >= 6;
-  const showMajorGrid = prefs.showGrid && gridMajor * zoom >= 4;
-
-  const commitText = () => {
-    if (!editing) return;
-    const node = nodes.find((n) => n.id === editing.id);
-    if (node && node.type === 'text' && node.text !== editing.text) actions.commitText(editing.id, editing.text);
-    setEditing(null);
-  };
+  const showMinorGrid = prefs.showGrid && prefs.gridStyle === 'line' && gridSub > 1 && gridMinor * zoom >= 6;
+  const showMajorGrid = prefs.showGrid;
+  const pageBgIsDark = page?.background?.kind === 'solid' ? isDarkColor(page.background.color) : prefs.canvasDark;
+  const gridMajorStroke = pageBgIsDark ? 'rgba(226, 232, 240, 0.28)' : 'rgba(71, 85, 105, 0.28)';
+  const gridMinorStroke = pageBgIsDark ? 'rgba(226, 232, 240, 0.13)' : 'rgba(71, 85, 105, 0.13)';
+  const gridDotFill = pageBgIsDark ? 'rgba(226, 232, 240, 0.45)' : 'rgba(71, 85, 105, 0.48)';
 
   const zoomBy = (factor: number) => {
     const cx = area.w / 2;
@@ -2154,7 +2291,10 @@ export function CanvasStage({
       ref={areaRef}
       style={{ cursor: cadModal ? (cadModal.phase === 'select-objects' ? 'pointer' : 'crosshair') : cursor }}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('application/x-artverse-asset')) {
+        if (
+          e.dataTransfer.types.includes('application/x-artverse-asset') ||
+          e.dataTransfer.types.includes('application/x-artverse-element')
+        ) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'copy';
           return;
@@ -2174,6 +2314,13 @@ export function CanvasStage({
       }}
       onDrop={(e) => {
         setFileDragActive(false);
+        const elementId = e.dataTransfer.getData('application/x-artverse-element');
+        if (elementId && actions.insertElementAt) {
+          e.preventDefault();
+          const w = toWorld(e.clientX, e.clientY);
+          actions.insertElementAt(elementId, { x: round(w.x), y: round(w.y) });
+          return;
+        }
         const assetId = e.dataTransfer.getData('application/x-artverse-asset');
         if (assetId) {
           e.preventDefault();
@@ -2188,6 +2335,7 @@ export function CanvasStage({
         }
       }}
       onPointerMove={(e) => {
+        if (areaRef.current && !areaRef.current.contains(e.target as Node)) return;
         const r = areaRef.current?.getBoundingClientRect();
         if (r) {
           setCursorScreen({ x: e.clientX - r.left, y: e.clientY - r.top });
@@ -2195,7 +2343,16 @@ export function CanvasStage({
         const w = toWorld(e.clientX, e.clientY);
         setHoverWorld(w);
         onCursorWorld?.({ x: round((w.x - rulerOriginX) * scaleRatio), y: round((w.y - rulerOriginY) * scaleRatio) });
-        if (tool === 'pen' && penAnchors.length > 0) setPenHover(w);
+        if (tool === 'pen' && penAnchors.length > 0) {
+          const lastAnchor = penAnchors[penAnchors.length - 1];
+          const constrained = constrainPointWithOrtho(lastAnchor, w, {
+            ortho: prefs.ortho,
+            shiftKey: e.shiftKey,
+            polar: prefs.polar,
+            polarStepDeg: prefs.polarStep ?? 15,
+          });
+          setPenHover(constrained.point);
+        }
         if (cadModalRef.current) {
           const active = cadModalRef.current;
           if (active.phase !== 'select-objects') {
@@ -2259,7 +2416,8 @@ export function CanvasStage({
           setDrawOsnap(null);
         }
       }}
-      onPointerLeave={() => {
+      onPointerLeave={(e) => {
+        if (areaRef.current && !areaRef.current.contains(e.target as Node)) return;
         setCursorScreen(null);
         setHoverWorld(null);
         onCursorWorld?.(null);
@@ -2293,10 +2451,17 @@ export function CanvasStage({
         }}
       >
         <defs>
-          <filter id="ab-shadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="12" stdDeviation="16" floodColor="#0f1015" floodOpacity="0.16" />
+          {/* 画板柔和纸张投影与 Canva 圆润手柄微阴影 */}
+          <filter id="artboard-shadow" x="-12%" y="-12%" width="124%" height="128%">
+            <feDropShadow dx="0" dy={4 / zoom} stdDeviation={10 / zoom} floodColor="#0d1216" floodOpacity="0.09" />
           </filter>
-          {/* 修复后的世界坐标主/次网格与点阵网格，严格对齐当前画板原点 */}
+          <filter id="handle-shadow" x="-120%" y="-120%" width="340%" height="340%">
+            <feDropShadow dx="0" dy={1 / zoom} stdDeviation={1.8 / zoom} floodColor="#0d1216" floodOpacity="0.22" />
+          </filter>
+          <filter id="handle-shadow-px" x="-60%" y="-60%" width="220%" height="220%">
+            <feDropShadow dx="0" dy="1.5" stdDeviation="2.4" floodColor="#0d1216" floodOpacity="0.18" />
+          </filter>
+          {/* 自适应缩放世界坐标主/次网格与点阵网格，严格对齐当前画板原点 */}
           {showMajorGrid && prefs.gridStyle === 'line' && (
             <pattern
               id="grid-pattern"
@@ -2311,8 +2476,8 @@ export function CanvasStage({
                   const pos = (i + 1) * gridMinor;
                   return (
                     <g key={i}>
-                      <line x1={pos} y1={0} x2={pos} y2={gridMajor} strokeWidth={0.75 / zoom} style={{ stroke: 'var(--c-line)', opacity: 0.65 }} />
-                      <line x1={0} y1={pos} x2={gridMajor} y2={pos} strokeWidth={0.75 / zoom} style={{ stroke: 'var(--c-line)', opacity: 0.65 }} />
+                      <line x1={pos} y1={0} x2={pos} y2={gridMajor} strokeWidth={0.75 / zoom} stroke={gridMinorStroke} />
+                      <line x1={0} y1={pos} x2={gridMajor} y2={pos} strokeWidth={0.75 / zoom} stroke={gridMinorStroke} />
                     </g>
                   );
                 })}
@@ -2320,7 +2485,7 @@ export function CanvasStage({
                 d={`M ${gridMajor} 0 L 0 0 0 ${gridMajor}`}
                 fill="none"
                 strokeWidth={1 / zoom}
-                style={{ stroke: 'var(--c-line-strong)' }}
+                stroke={gridMajorStroke}
               />
             </pattern>
           )}
@@ -2333,7 +2498,7 @@ export function CanvasStage({
               height={gridMajor}
               patternUnits="userSpaceOnUse"
             >
-              <circle cx={0} cy={0} r={1.25 / zoom} style={{ fill: 'var(--c-muted)' }} />
+              <circle cx={0} cy={0} r={1.65 / zoom} fill={gridDotFill} />
             </pattern>
           )}
         </defs>
@@ -2344,16 +2509,23 @@ export function CanvasStage({
             doc.pages.map((p, i) => (
               <g key={p.id}>
                 <rect
+                  x={p.x}
+                  y={p.y}
+                  width={p.width}
+                  height={p.height}
+                  fill="#ffffff"
+                  filter="url(#artboard-shadow)"
+                  pointerEvents="none"
+                />
+                <rect
                   data-artboard={i === pageIndex ? '1' : undefined}
                   x={p.x}
                   y={p.y}
                   width={p.width}
                   height={p.height}
-                  fill="#fff"
-                  filter="url(#ab-shadow)"
-                  opacity={0.001}
+                  fill="transparent"
+                  pointerEvents="none"
                 />
-                {showMajorGrid && <rect data-grid-overlay="1" x={p.x} y={p.y} width={p.width} height={p.height} fill="url(#grid-pattern)" pointerEvents="none" />}
                 {/* 印刷出血线（Bleed） */}
                 {i === pageIndex && prefs.showBleed && doc.canvas.bleed > 0 && (
                   <g data-bleed-frame="1" pointerEvents="none">
@@ -2384,8 +2556,8 @@ export function CanvasStage({
                   width={p.width}
                   height={p.height}
                   fill="none"
-                  strokeWidth={(i === pageIndex ? 1.5 : 1) / zoom}
-                  style={{ stroke: i === pageIndex ? 'var(--c-brand)' : 'var(--c-muted-2)' }}
+                  strokeWidth={(i === pageIndex ? 1 : 0.75) / zoom}
+                  style={{ stroke: i === pageIndex ? 'color-mix(in srgb, var(--c-brand) 36%, transparent)' : 'var(--c-line-strong)' }}
                   pointerEvents="none"
                 />
                 {i === pageIndex && doc.canvas.safeArea > 0 && (
@@ -2411,7 +2583,7 @@ export function CanvasStage({
           <g className="canvas-content-layer">
             {doc.pages.map((p) =>
               visiblePageIds.has(p.id) ? (
-                <PageSvg key={p.id} page={p} doc={doc} idPrefix={`${p.id}_`} />
+                <PageSvg key={p.id} page={p} doc={doc} idPrefix={`${p.id}_`} hiddenNodeId={editingTextId} />
               ) : (
                 <rect
                   key={p.id}
@@ -2427,6 +2599,21 @@ export function CanvasStage({
               ),
             )}
           </g>
+
+          {/* 自适应网格叠加层（置于画板背景与内容之上，彻底解决被不透明画板背景盖住的问题） */}
+          {showMajorGrid &&
+            doc.pages.map((p) => (
+              <rect
+                key={`grid-${p.id}`}
+                data-grid-overlay="1"
+                x={p.x}
+                y={p.y}
+                width={p.width}
+                height={p.height}
+                fill="url(#grid-pattern)"
+                pointerEvents="none"
+              />
+            ))}
 
           {/* 命中层（仅当前画板，大画板自动视口剔除；细直线自动扩展点击热区） */}
           {visibleHitNodes.map((node) => {
@@ -2519,17 +2706,45 @@ export function CanvasStage({
                 HANDLES.map((h, i) => {
                   const cx = selectionBounds.x + (selectionBounds.width * (h.sx + 1)) / 2;
                   const cy = selectionBounds.y + (selectionBounds.height * (h.sy + 1)) / 2;
-                  const size = 8 / zoom;
+                  const isCorner = h.sx !== 0 && h.sy !== 0;
+                  if (isCorner) {
+                    return (
+                      <circle
+                        key={i}
+                        className="canva-resize-handle"
+                        data-handle={`${h.sx},${h.sy}`}
+                        cx={cx}
+                        cy={cy}
+                        r={5.8 / zoom}
+                        strokeWidth={2 / zoom}
+                        filter="url(#handle-shadow)"
+                        style={{ cursor: h.cursor }}
+                        onPointerDown={(e) => startMove(e, selectedIds, 'resize', { sx: h.sx, sy: h.sy })}
+                      />
+                    );
+                  }
+                  const isHoriz = h.sx === 0;
+                  const pillW = isHoriz
+                    ? Math.max(7 / zoom, Math.min(20 / zoom, selectionBounds.width * 0.42))
+                    : 5.8 / zoom;
+                  const pillH = isHoriz
+                    ? 5.8 / zoom
+                    : Math.max(7 / zoom, Math.min(20 / zoom, selectionBounds.height * 0.42));
+                  const pillR = Math.min(pillW, pillH) / 2;
                   return (
                     <rect
                       key={i}
+                      className="canva-resize-handle"
                       data-handle={`${h.sx},${h.sy}`}
-                      x={cx - size / 2}
-                      y={cy - size / 2}
-                      width={size}
-                      height={size}
-                      strokeWidth={1.5 / zoom}
-                      style={{ cursor: h.cursor, fill: 'var(--c-surface)', stroke: 'var(--c-brand)' }}
+                      x={cx - pillW / 2}
+                      y={cy - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={pillR}
+                      ry={pillR}
+                      strokeWidth={1.85 / zoom}
+                      filter="url(#handle-shadow)"
+                      style={{ cursor: h.cursor }}
                       onPointerDown={(e) => startMove(e, selectedIds, 'resize', { sx: h.sx, sy: h.sy })}
                     />
                   );
@@ -2619,75 +2834,78 @@ export function CanvasStage({
                 !single.locked &&
                 (() => {
                   const rx = selectionBounds.x + selectionBounds.width / 2;
-                  const ry = selectionBounds.y - 22 / zoom;
+                  const ry = selectionBounds.y + selectionBounds.height + 26 / zoom;
                   const cx = selectionBounds.x + selectionBounds.width / 2;
                   const cy = selectionBounds.y + selectionBounds.height / 2;
                   return (
-                    <g>
-                      <line
-                        x1={rx}
-                        y1={selectionBounds.y}
-                        x2={rx}
-                        y2={ry}
-                        strokeWidth={1.25 / zoom}
-                        style={{ stroke: 'var(--c-brand)' }}
+                    <g
+                      className={`canva-rotate-handle${rotateAngle !== null ? ' is-active' : ''}`}
+                      data-rotate-handle="1"
+                      transform={`translate(${rx} ${ry}) scale(${1 / zoom})`}
+                      style={{ cursor: rotateAngle !== null ? 'grabbing' : 'grab' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const snapshot = storeRef.current.doc;
+                        const w0 = toWorld(e.clientX, e.clientY);
+                        const startAngle = Math.atan2(w0.y - cy, w0.x - cx) * (180 / Math.PI);
+                        const baseRot = single.rotation ?? 0;
+                        let changed = false;
+                        onInteractingChange?.(true);
+                        const move = (ev: PointerEvent) => {
+                          const w = toWorld(ev.clientX, ev.clientY);
+                          const curAngle = Math.atan2(w.y - cy, w.x - cx) * (180 / Math.PI);
+                          let nextRot = baseRot + (curAngle - startAngle);
+                          if (ev.shiftKey) nextRot = Math.round(nextRot / 15) * 15;
+                          nextRot = ((nextRot % 360) + 360) % 360;
+                          if (nextRot > 180) nextRot -= 360;
+                          const rounded = round(nextRot);
+                          changed = true;
+                          setRotateAngle(rounded);
+                          const ar = areaRef.current?.getBoundingClientRect();
+                          setLiveHud({
+                            x: ev.clientX - (ar?.left ?? 0),
+                            y: ev.clientY - (ar?.top ?? 0) - 34,
+                            text: `旋转 ${formatCleanNumber(rounded)}°`,
+                          });
+                          storeRef.current.live((docNow) =>
+                            withPageNodes(
+                              docNow,
+                              patchTree(docNow.pages[pageIndex].nodes, new Set([single.id]), (n) => ({ ...n, rotation: rounded }) as SceneNode),
+                              pageIndex,
+                            ),
+                          );
+                        };
+                        const up = () => {
+                          window.removeEventListener('pointermove', move);
+                          window.removeEventListener('pointerup', up);
+                          setRotateAngle(null);
+                          setLiveHud(null);
+                          onInteractingChange?.(false);
+                          if (changed) storeRef.current.pushHistory(snapshot, '旋转对象');
+                        };
+                        window.addEventListener('pointermove', move);
+                        window.addEventListener('pointerup', up);
+                      }}
+                    >
+                      <circle cx={0} cy={0} r={14.5} className="canva-rotate-bg" filter="url(#handle-shadow-px)" />
+                      <g
+                        className="canva-rotate-icon"
+                        fill="none"
+                        strokeWidth="1.95"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                         pointerEvents="none"
-                      />
-                      <circle
-                        cx={rx}
-                        cy={ry}
-                        r={4.5 / zoom}
-                        strokeWidth={1.5 / zoom}
-                        style={{ cursor: 'grab', fill: 'var(--c-surface)', stroke: 'var(--c-brand)' }}
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          const snapshot = storeRef.current.doc;
-                          const w0 = toWorld(e.clientX, e.clientY);
-                          const startAngle = Math.atan2(w0.y - cy, w0.x - cx) * (180 / Math.PI);
-                          const baseRot = single.rotation ?? 0;
-                          let changed = false;
-                          onInteractingChange?.(true);
-                          const move = (ev: PointerEvent) => {
-                            const w = toWorld(ev.clientX, ev.clientY);
-                            const curAngle = Math.atan2(w.y - cy, w.x - cx) * (180 / Math.PI);
-                            let nextRot = baseRot + (curAngle - startAngle);
-                            if (ev.shiftKey) nextRot = Math.round(nextRot / 15) * 15;
-                            nextRot = ((nextRot % 360) + 360) % 360;
-                            if (nextRot > 180) nextRot -= 360;
-                            const rounded = round(nextRot);
-                            changed = true;
-                            setRotateAngle(rounded);
-                            const ar = areaRef.current?.getBoundingClientRect();
-                            setLiveHud({
-                              x: ev.clientX - (ar?.left ?? 0),
-                              y: ev.clientY - (ar?.top ?? 0) - 34,
-                              text: `旋转 ${formatCleanNumber(rounded)}°`,
-                            });
-                            storeRef.current.live((docNow) =>
-                              withPageNodes(
-                                docNow,
-                                patchTree(docNow.pages[pageIndex].nodes, new Set([single.id]), (n) => ({ ...n, rotation: rounded }) as SceneNode),
-                                pageIndex,
-                              ),
-                            );
-                          };
-                          const up = () => {
-                            window.removeEventListener('pointermove', move);
-                            window.removeEventListener('pointerup', up);
-                            setRotateAngle(null);
-                            setLiveHud(null);
-                            onInteractingChange?.(false);
-                            if (changed) storeRef.current.pushHistory(snapshot, '旋转对象');
-                          };
-                          window.addEventListener('pointermove', move);
-                          window.addEventListener('pointerup', up);
-                        }}
-                      />
+                      >
+                        <path d="M -5 -1.3 A 5.2 5.2 0 0 1 4.4 -2.8" />
+                        <path d="M 4.6 -5.7 L 4.6 -2.4 L 1.4 -2.4" />
+                        <path d="M 5 1.3 A 5.2 5.2 0 0 1 -4.4 2.8" />
+                        <path d="M -4.6 5.7 L -4.6 2.4 L -1.4 2.4" />
+                      </g>
                       {rotateAngle !== null && (
                         <text
-                          x={rx + 10 / zoom}
-                          y={ry + 4 / zoom}
-                          fontSize={11 / zoom}
+                          x={18}
+                          y={4}
+                          fontSize={11.5}
                           fontWeight={600}
                           style={{ fill: 'var(--c-brand-ink)' }}
                           pointerEvents="none"
@@ -2978,6 +3196,9 @@ export function CanvasStage({
           cursor: cadDraft.cursor,
           shiftKey: cadDraft.shiftKey,
           altKey: cadDraft.altKey,
+          ortho: prefs.ortho,
+          polar: prefs.polar,
+          polarStepDeg: prefs.polarStep ?? 15,
           lockedFirst: cadDraft.lockedFirst,
           lockedSecond: cadDraft.lockedSecond,
         });
@@ -2997,9 +3218,29 @@ export function CanvasStage({
             secondLocked={cadDraft.lockedSecond !== null}
             activeField={cadDraft.activeField}
             typingBuf={cadDraft.typingBuf}
+            ortho={prefs.ortho}
+            polar={prefs.polar}
+            guideKind={geom.guideKind}
           />
         );
       })()}
+
+      {/* AutoCAD 式光标旁动态命令窗口（敲字母弹出，Space/Enter 确认） */}
+      {cursorCmd.open && (
+        <CadCursorCommandBox
+          value={cursorCmd.text}
+          screenX={cursorScreen ? cursorScreen.x : area.w / 2 - 120}
+          screenY={cursorScreen ? cursorScreen.y : Math.min(180, area.h / 3)}
+          areaW={area.w}
+          areaH={area.h}
+          onChange={(next) => setCursorCmd((prev) => ({ ...prev, text: next }))}
+          onExecute={(alias) => {
+            setCursorCmd({ open: false, text: '' });
+            onExecuteCadAlias?.(alias);
+          }}
+          onClose={() => setCursorCmd({ open: false, text: '' })}
+        />
+      )}
 
       {/* CAD 模态命令动态数值输入浮窗（M 移动 / CO 复制 / RO 旋转 / SC 缩放 / DI 测距） */}
       {cadModal && (() => {
@@ -3054,43 +3295,74 @@ export function CanvasStage({
         </div>
       )}
 
-      {/* 内联文字编辑 */}
-      {editing && editingNode && editingNode.type === 'text' && (
-        <textarea
-          className="text-editor"
-          autoFocus
-          value={editing.text}
-          onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-          onBlur={commitText}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && editing.text === editingNode.text) {
-              e.preventDefault();
-              setEditing(null);
-              storeRef.current.undo();
-              return;
-            }
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              setEditing(null);
-            }
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              commitText();
+      {/* Word 式透明内联文字编辑 */}
+      {editingTextNode && (
+        <WordTextEditor
+          node={editingTextNode}
+          view={view}
+          area={area}
+          onPatchLive={(patch) => {
+            editTextDirtyRef.current = true;
+            storeRef.current.live((d) =>
+              withPageNodes(
+                d,
+                patchTree(d.pages[pageIndex].nodes, new Set([editingTextNode.id]), (n) =>
+                  n.type === 'text' ? ({ ...n, ...patch } as SceneNode) : n,
+                ),
+                pageIndex,
+              ),
+            );
+          }}
+          onCommit={(patch) => {
+            if (Object.keys(patch).length > 0) {
+              editTextDirtyRef.current = true;
+              storeRef.current.live((d) =>
+                withPageNodes(
+                  d,
+                  patchTree(d.pages[pageIndex].nodes, new Set([editingTextNode.id]), (n) =>
+                    n.type === 'text' ? ({ ...n, ...patch } as SceneNode) : n,
+                  ),
+                  pageIndex,
+                ),
+              );
             }
           }}
-          style={{
-            left: editingNode.x * zoom + view.x,
-            top: editingNode.y * zoom + view.y,
-            width: Math.max(40, editingNode.width * zoom),
-            height: Math.max(24, editingNode.height * zoom),
-            fontSize: editingNode.fontSize * zoom,
-            lineHeight: editingNode.lineHeight,
-            fontWeight: editingNode.fontWeight,
-            color: editingNode.color,
-            fontFamily: editingNode.fontFamily,
-            textAlign: editingNode.align,
+          onClose={finishTextEdit}
+          onUndo={() => storeRef.current.undo()}
+        />
+      )}
+
+      {/* Excel 式画布内表格交互编辑层 */}
+      {editingTableNode && (
+        <ExcelTableOverlay
+          node={editingTableNode}
+          view={view}
+          area={area}
+          onPatchLive={(patch) => {
+            storeRef.current.live((d) =>
+              withPageNodes(
+                d,
+                patchTree(d.pages[pageIndex].nodes, new Set([editingTableNode.id]), (n) =>
+                  n.type === 'table' ? ({ ...n, ...patch } as SceneNode) : n,
+                ),
+                pageIndex,
+              ),
+            );
           }}
+          onPatch={(patch, label) => {
+            storeRef.current.commit(
+              (d) =>
+                withPageNodes(
+                  d,
+                  patchTree(d.pages[pageIndex].nodes, new Set([editingTableNode.id]), (n) =>
+                    n.type === 'table' ? ({ ...n, ...patch } as SceneNode) : n,
+                  ),
+                  pageIndex,
+                ),
+              label ?? '编辑表格',
+            );
+          }}
+          onClose={finishTableEdit}
         />
       )}
 

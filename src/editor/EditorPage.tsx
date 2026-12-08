@@ -20,6 +20,8 @@ import { EditorVersionModals, type PendingDesignImport } from './EditorVersionMo
 import { parseCadCommandAlias, type CadCommandKind } from './cad/command-machine.ts';
 import { ContextMenu } from './ContextMenu.tsx';
 import type { ContextMenuItem } from './ContextMenu.tsx';
+import { findCanvaElement, type CanvaElementDef } from './elements-catalog.ts';
+import { buildCustomTableNode } from './table-engine.ts';
 import { CommandPalette, type PaletteCommand } from './CommandPalette.tsx';
 import { FloatingToolbar } from './FloatingToolbar.tsx';
 import {
@@ -55,6 +57,7 @@ import {
   duplicateCommand,
   flipCommand,
   groupCommand,
+  hasStyleClipboard,
   nudgeCommand,
   orderCommand,
   pasteStyleCommand,
@@ -68,11 +71,12 @@ import type { Rect } from '../shared/design-schema.ts';
 import { patchTree, registerImageAsset, uniqueName, withPageNodes } from './ops.ts';
 import { useEditorStore } from './store.ts';
 import { loadPrefs as loadEditorPrefs, savePrefs, TOOL_META } from './types.ts';
-import { getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut } from '../lib/prefs.ts';
+import { getShortcutDisplay, getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut } from '../lib/prefs.ts';
 import type { EditorPrefs, ShapeTool, Tool, View, WorkspaceMode } from './types.ts';
 import './editor.css';
 
 const ProductionDialog = lazy(() => import('../production/ProductionDialog.tsx').then(m => ({default:m.ProductionDialog})));
+const SettingsModal = lazy(() => import('../pages/Settings.tsx').then(m => ({ default: m.SettingsModal })));
 const DRAFT_PREFIX = 'artverse.draft.';
 const VIEWS_PREFIX = 'artverse.views.';
 const COLOR_RAIL_KEY = 'artverse.editor.colorRail';
@@ -162,6 +166,9 @@ function EditorInner({ design }: { design: Design }) {
   const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
   const [stageInteracting, setStageInteracting] = useState(false);
   const [autoEditTextId, setAutoEditTextId] = useState<string | null>(null);
+  const [autoEditTableId, setAutoEditTableId] = useState<string | null>(null);
+  const [openCursorCmdReq, setOpenCursorCmdReq] = useState<{ id: number; initialText?: string } | null>(null);
+  const cursorCmdSeqRef = useRef(0);
   const [dimMenuOpen, setDimMenuOpen] = useState(false);
   const [projectName, setProjectName] = useState('');
   useEffect(() => {
@@ -193,13 +200,11 @@ function EditorInner({ design }: { design: Design }) {
   const [offsetOpen, setOffsetOpen] = useState(false);
   const [magicResizeOpen, setMagicResizeOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [cadImportOpen, setCadImportOpen] = useState(false);
   const [cadInitialFile, setCadInitialFile] = useState<File | null>(null);
   const [cadCommandReq, setCadCommandReq] = useState<{ id: number; kind: CadCommandKind } | null>(null);
-  const [cadPrompt, setCadPrompt] = useState<{ active: boolean; kind?: CadCommandKind; prompt: string } | null>(null);
-  const [cadCmdText, setCadCmdText] = useState('');
-  const cadCmdInputRef = useRef<HTMLInputElement>(null);
   const cadReqSeqRef = useRef(0);
   const triggerCadCommand = useCallback((kind: CadCommandKind) => {
     cadReqSeqRef.current += 1;
@@ -209,15 +214,43 @@ function EditorInner({ design }: { design: Design }) {
     (raw: string) => {
       const parsed = parseCadCommandAlias(raw);
       if (!parsed) {
-        if (raw.trim()) toast(`未识别 CAD 命令「${raw.trim()}」，支持 M/CO/RO/SC/MI/O/C/PL/F/CHA/TR/EX/AA/DI/DIM`, 'error');
+        if (raw.trim()) toast(`未识别 CAD 命令「${raw.trim()}」，支持 L/PL/C/REC/T/TB/M/CO/RO/SC/MI/O/F/CHA/TR/EX/AA/DI/DIM/GRID/ORTHO`, 'error');
         return;
       }
-      setCadCmdText('');
-      cadCmdInputRef.current?.blur();
       if (parsed.type === 'modal') {
         triggerCadCommand(parsed.kind);
       } else if (parsed.type === 'action') {
-        addDimension(parsed.action === 'dim-h' ? 'h' : parsed.action === 'dim-v' ? 'v' : 'both');
+        if (parsed.action === 'toggle-grid') {
+          setPrefsState((prev) => {
+            const next = { ...prev, showGrid: !prev.showGrid };
+            savePrefs(next);
+            toast(next.showGrid ? `画布网格已开启（间距 ${next.grid}）` : '画布网格已隐藏');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-ortho') {
+          setPrefsState((prev) => {
+            const next = { ...prev, ortho: !prev.ortho };
+            savePrefs(next);
+            toast(next.ortho ? '正交模式 (F8) 已开启' : '正交模式 (F8) 已关闭');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-polar') {
+          setPrefsState((prev) => {
+            const next = { ...prev, polar: !prev.polar };
+            savePrefs(next);
+            toast(next.polar ? '极轴追踪 (F10) 已开启' : '极轴追踪 (F10) 已关闭');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-osnap') {
+          setPrefsState((prev) => {
+            const next = { ...prev, osnap: !prev.osnap };
+            savePrefs(next);
+            toast(next.osnap ? '对象捕捉 (F3) 已开启' : '对象捕捉 (F3) 已关闭');
+            return next;
+          });
+        } else {
+          addDimension(parsed.action === 'dim-h' ? 'h' : parsed.action === 'dim-v' ? 'v' : 'both');
+        }
       } else {
         setTool(parsed.tool);
       }
@@ -360,6 +393,27 @@ function EditorInner({ design }: { design: Design }) {
   /* ---------------- 创建 ---------------- */
 
   const createAt = (kind: ShapeTool, world: { x: number; y: number }, rect?: Rect, extra?: { lineDir?: 'tlbr' | 'trbl' }) => {
+    if (kind === 'table') {
+      const rw = rect ? Math.max(doc.canvas.unit === 'px' ? 140 : 40, rect.width) : undefined;
+      const rh = rect ? Math.max(doc.canvas.unit === 'px' ? 72 : 24, rect.height) : undefined;
+      const cols = rw ? Math.max(2, Math.min(8, Math.round(rw / (doc.canvas.unit === 'px' ? 110 : 32)))) : 4;
+      const rows = rh ? Math.max(2, Math.min(8, Math.round(rh / (doc.canvas.unit === 'px' ? 38 : 12)))) : 3;
+      const tbl = buildCustomTableNode({
+        x: rect ? rect.x : world.x - (doc.canvas.unit === 'px' ? 220 : 64),
+        y: rect ? rect.y : world.y - (doc.canvas.unit === 'px' ? 60 : 18),
+        rows,
+        cols,
+        width: rw,
+        height: rh,
+        unit: doc.canvas.unit,
+      });
+      store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, tbl], pageIndex), `绘制表格 ${rows}×${cols}`);
+      setSelectedIds([tbl.id]);
+      setAutoEditTableId(tbl.id);
+      setTool('select');
+      return;
+    }
+
     const base = createNode(kind as LeafType, { unit: doc.canvas.unit });
     if (kind === 'polygon') {
       (base as unknown as { innerRatio: number }).innerRatio = 1;
@@ -389,18 +443,21 @@ function EditorInner({ design }: { design: Design }) {
     }
   };
 
-  const insertShape = (kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'text') => {
-    const base = createNode((kind === 'star' ? 'polygon' : kind) as LeafType, { unit: doc.canvas.unit });
-    const center = { x: page.x + page.width / 2, y: page.y + page.height / 2 };
-    const node: SceneNode =
-      kind === 'star'
-        ? { ...base, x: center.x - base.width / 2, y: center.y - base.height / 2, innerRatio: 0.45, sides: 5, fill: { kind: 'solid', color: '#f59e0b' } } as SceneNode
-        : { ...base, x: center.x - base.width / 2, y: center.y - base.height / 2 };
-    const siblings = doc.pages[pageIndex]?.nodes ?? [];
-    const named: SceneNode = node.name ? { ...node, name: uniqueName(siblings, node.name) } : node;
-    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, named], pageIndex));
-    setSelectedIds([named.id]);
-  };
+  const insertCanvaElement = useCallback(
+    (el: CanvaElementDef, world?: { x: number; y: number }) => {
+      const center = world ?? { x: page.x + page.width / 2, y: page.y + page.height / 2 };
+      const built = el.build(center, doc.canvas.unit);
+      const siblings = doc.pages[pageIndex]?.nodes ?? [];
+      const named: SceneNode = built.name ? { ...built, name: uniqueName(siblings, built.name) } : built;
+      store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, named], pageIndex), `插入元素：${el.name}`);
+      setSelectedIds([named.id]);
+      if (named.type === 'table') {
+        setAutoEditTableId(named.id);
+      }
+      toast(`已插入「${el.name}」`, 'ok');
+    },
+    [doc.canvas.unit, doc.pages, page.height, page.width, page.x, page.y, pageIndex, store, toast],
+  );
 
   const insertAsset = (asset: Asset, aspect?: number) => {
     const base = createNode('image', { unit: doc.canvas.unit }) as ImageNode;
@@ -562,7 +619,7 @@ function EditorInner({ design }: { design: Design }) {
       if (!typing && !e.isComposing && hit('find') && !document.querySelector('[role="dialog"]')) {
         e.preventDefault(); setSearchOpen(true); return;
       }
-      // 文件级动作：输入框里也要响应
+      // 文件与全局面板动作：输入框内也响应
       if (hit('save')) {
         e.preventDefault();
         void handleSave();
@@ -573,23 +630,23 @@ function EditorInner({ design }: { design: Design }) {
         setExportOpen(true);
         return;
       }
-      if (mod && e.shiftKey && key === 'i') {
+      if (hit('import')) {
         e.preventDefault();
         setImportOpen(true);
         return;
       }
-      if (mod && key === 'k') {
+      if (hit('commandPalette')) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
-      if (mod && key === 'j') {
+      if (hit('aiCopilot')) {
         e.preventDefault();
         setAiOpen((v) => !v);
         return;
       }
       if (typing) return;
-      if (e.key === '?') {
+      if (hit('shortcutsHelp') || e.key === '?') {
         e.preventDefault();
         setShortcutsOpen(true);
         return;
@@ -600,6 +657,13 @@ function EditorInner({ design }: { design: Design }) {
         const next = !prefs.osnap;
         setPrefs({ ...prefs, osnap: next });
         toast(next ? '对象捕捉 (F3) 已开启' : '对象捕捉 (F3) 已关闭');
+        return;
+      }
+      if (e.key === 'F7' && !mod && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        const next = !prefs.showGrid;
+        setPrefs({ ...prefs, showGrid: next });
+        toast(next ? `画布网格 (F7) 已开启（间距 ${prefs.grid}）` : '画布网格 (F7) 已关闭');
         return;
       }
       if (e.key === 'F8' && !mod && !e.altKey && !e.shiftKey) {
@@ -618,8 +682,8 @@ function EditorInner({ design }: { design: Design }) {
       }
       if (e.key === '/' && !mod && !e.altKey && !e.shiftKey) {
         e.preventDefault();
-        cadCmdInputRef.current?.focus();
-        cadCmdInputRef.current?.select();
+        cursorCmdSeqRef.current += 1;
+        setOpenCursorCmdReq({ id: cursorCmdSeqRef.current, initialText: '' });
         return;
       }
 
@@ -658,7 +722,7 @@ function EditorInner({ design }: { design: Design }) {
         copySelection();
         return;
       }
-      if (mod && key === 'x') {
+      if (hit('cut')) {
         e.preventDefault();
         cutSelection();
         return;
@@ -741,7 +805,7 @@ function EditorInner({ design }: { design: Design }) {
         setView({ x: (viewport.w - page.width) / 2 - page.x, y: (viewport.h - page.height) / 2 - page.y, zoom: 1 });
         return;
       }
-      if (mod && !e.altKey && (e.key === '=' || e.key === '+')) {
+      if (hit('zoomIn') || (mod && !e.altKey && e.key === '+')) {
         e.preventDefault();
         setManualViewport(true);
         setView((v) => {
@@ -752,7 +816,7 @@ function EditorInner({ design }: { design: Design }) {
         });
         return;
       }
-      if (mod && !e.altKey && e.key === '-') {
+      if (hit('zoomOut')) {
         e.preventDefault();
         setManualViewport(true);
         setView((v) => {
@@ -763,7 +827,7 @@ function EditorInner({ design }: { design: Design }) {
         });
         return;
       }
-      if (mod && !e.altKey && !e.shiftKey && key === '2') {
+      if (hit('zoomSelection')) {
         e.preventDefault();
         const picked = selectedIds.map((id) => findNode(nodes, id)).filter((n): n is SceneNode => Boolean(n));
         const b = unionBounds(picked);
@@ -776,6 +840,85 @@ function EditorInner({ design }: { design: Design }) {
         return;
       }
 
+      // 层级、样式与对象状态（统一走快捷键注册中心）
+      if (hit('bringFront') && selectedIds.length > 0) {
+        e.preventDefault();
+        orderCommand(store, selectedIds, 'front', pageIndex);
+        return;
+      }
+      if (hit('bringForward') && selectedIds.length > 0) {
+        e.preventDefault();
+        orderCommand(store, selectedIds, 'up', pageIndex);
+        return;
+      }
+      if (hit('sendBackward') && selectedIds.length > 0) {
+        e.preventDefault();
+        orderCommand(store, selectedIds, 'down', pageIndex);
+        return;
+      }
+      if (hit('sendBack') && selectedIds.length > 0) {
+        e.preventDefault();
+        orderCommand(store, selectedIds, 'back', pageIndex);
+        return;
+      }
+      if (hit('booleanUnion')) {
+        e.preventDefault();
+        if (selectedIds.length >= 2) setSelectedIds(booleanCommand(store, selectedIds, 'union', pageIndex));
+        return;
+      }
+      if (hit('copyStyle')) {
+        e.preventDefault();
+        if (selectedIds[0] && copyStyleCommand(store, selectedIds[0], pageIndex)) toast('已复制样式');
+        return;
+      }
+      if (hit('pasteStyle')) {
+        e.preventDefault();
+        pasteStyleCommand(store, selectedIds, pageIndex);
+        return;
+      }
+      if (hit('arrayCopy') && selectedIds.length > 0) {
+        e.preventDefault();
+        setArrayOpen(true);
+        return;
+      }
+      if (hit('toggleLock') && selectedIds.length > 0) {
+        e.preventDefault();
+        if (selectedIds.length === 1) {
+          const target = findNode(nodes, selectedIds[0]);
+          if (target) toggleFlagCommand(store, target.id, { locked: !target.locked }, pageIndex);
+        } else {
+          const allLocked = selectedIds.every((id) => findNode(nodes, id)?.locked);
+          store.commit(
+            (d) =>
+              withPageNodes(
+                d,
+                patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, locked: !allLocked })),
+                pageIndex,
+              ),
+            allLocked ? '批量解锁' : '批量锁定',
+          );
+        }
+        return;
+      }
+      if (hit('toggleHide') && selectedIds.length > 0) {
+        e.preventDefault();
+        if (selectedIds.length === 1) {
+          toggleFlagCommand(store, selectedIds[0], { visible: false }, pageIndex);
+        } else {
+          store.commit(
+            (d) =>
+              withPageNodes(
+                d,
+                patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, visible: false })),
+                pageIndex,
+              ),
+            '批量隐藏',
+          );
+        }
+        setSelectedIds([]);
+        return;
+      }
+
       // 上下文分流：专业/轻设计模式下按 M 启动 CAD 精确移动；自由绘图模式下按 M 保持像素画笔
       if (!mod && !e.altKey && !e.shiftKey && key === 'm' && prefs.workspaceMode !== 'draw') {
         e.preventDefault();
@@ -783,64 +926,21 @@ function EditorInner({ design }: { design: Design }) {
         return;
       }
 
-      // 工具切换
-      for (const t of TOOL_META) {
-        if (hit(t.tool)) {
+      // 工具切换（全工具统一走注册中心，支持用户自定义改键）
+      const allToolIds: Tool[] = [
+        ...TOOL_META.map((item) => item.tool),
+        'pencil',
+        'brush',
+        'pixelBrush',
+        'pixelEraser',
+        'shapebuilder',
+      ];
+      for (const toolId of allToolIds) {
+        if (hit(toolId)) {
           e.preventDefault();
-          setTool(t.tool);
+          setTool(toolId);
           return;
         }
-      }
-      // 绘图与形状生成器快捷单键
-      if (!mod && !e.altKey && !e.shiftKey) {
-        if (key === 'n') {
-          e.preventDefault();
-          setTool('pencil');
-          return;
-        }
-        if (key === 'b') {
-          e.preventDefault();
-          setTool('brush');
-          return;
-        }
-        if (key === 'm') {
-          e.preventDefault();
-          setTool('pixelBrush');
-          return;
-        }
-        if (key === 'e') {
-          e.preventDefault();
-          setTool('pixelEraser');
-          return;
-        }
-        if (key === 's') {
-          e.preventDefault();
-          setTool('shapebuilder');
-          return;
-        }
-      }
-
-      // 以下为固定附加快捷键（不进设置面板，避免过度复杂）
-      if (e.shiftKey && key === 'b') {
-        e.preventDefault();
-        if (selectedIds.length >= 2) setSelectedIds(booleanCommand(store, selectedIds, 'union', pageIndex));
-        return;
-      }
-      if (e.altKey && key === 'k') {
-        e.preventDefault();
-        if (selectedIds[0] && copyStyleCommand(store, selectedIds[0], pageIndex)) toast('已复制样式');
-        return;
-      }
-      if (e.altKey && key === 'v') {
-        e.preventDefault();
-        pasteStyleCommand(store, selectedIds, pageIndex);
-        return;
-      }
-      if (mod && (key === ']' || key === '[')) {
-        e.preventDefault();
-        const dir = e.shiftKey ? (key === ']' ? 'front' : 'back') : key === ']' ? 'up' : 'down';
-        orderCommand(store, selectedIds, dir, pageIndex);
-        return;
       }
       if (e.key === 'Escape') {
         setSelectedIds([]);
@@ -897,8 +997,8 @@ function EditorInner({ design }: { design: Design }) {
           category: '图片',
           license: '自有',
           signature,
+          addToLibrary: false,
         });
-        loadAssets();
         store.commit((d) => {
           const reg = registerImageAsset(d, uploaded);
           const nextNodes = patchTree(reg.pages[pageIndex].nodes, new Set([targetId]), (n) =>
@@ -990,10 +1090,10 @@ function EditorInner({ design }: { design: Design }) {
               category: '图片',
               license: '自有',
               signature,
+              addToLibrary: false,
             });
             uploadedEntries.push({ asset, aspect });
           }
-          loadAssets();
           const stepOffset = doc.canvas.unit === 'px' ? 28 : 10;
           const createdNodes: ImageNode[] = uploadedEntries.map(({ asset, aspect }, idx) => {
             const base = createNode('image', { unit: doc.canvas.unit }) as ImageNode;
@@ -1186,6 +1286,10 @@ function EditorInner({ design }: { design: Design }) {
       void touchAsset(asset.id).catch(() => {});
       toast('已插入素材', 'ok');
     },
+    insertElementAt: (elementId, world) => {
+      const el = findCanvaElement(elementId);
+      if (el) insertCanvaElement(el, world);
+    },
     importFilesAt: (files, world) => {
       void handleImportLocalFiles(files, world);
     },
@@ -1193,7 +1297,6 @@ function EditorInner({ design }: { design: Design }) {
   };
 
   const statusClass = store.dirty ? 'dirty' : 'saved';
-  const selectionLabel = selectedIds.length === 0 ? '' : selectedIds.length === 1 ? `选中「${findNode(nodes, selectedIds[0])?.name || findNode(nodes, selectedIds[0])?.type || ''}」` : `选中 ${selectedIds.length} 个对象`;
 
   function locate(target: SearchTarget) {
     setPageIndex(target.pageIndex);
@@ -1328,15 +1431,27 @@ function EditorInner({ design }: { design: Design }) {
     toast('已简化并平滑路径曲线', 'ok');
   }, [pageIndex, singleSelected, store, toast]);
 
+  const handleInsertTableGrid = useCallback(
+    (rows: number, cols: number) => {
+      const tbl = buildCustomTableNode({
+        x: 0,
+        y: 0,
+        rows,
+        cols,
+        unit: doc.canvas.unit,
+      });
+      tbl.x = Math.round((page.x + page.width / 2 - tbl.width / 2) * 100) / 100;
+      tbl.y = Math.round((page.y + page.height / 2 - tbl.height / 2) * 100) / 100;
+      store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, tbl], pageIndex), `插入表格 ${rows}×${cols}`);
+      setSelectedIds([tbl.id]);
+      setAutoEditTableId(tbl.id);
+    },
+    [doc.canvas.unit, page.height, page.width, page.x, page.y, pageIndex, store],
+  );
+
   const handleInsertTable = useCallback(() => {
-    const tbl = createNode('table', {
-      x: Math.round(page.x + page.width * 0.15),
-      y: Math.round(page.y + page.height * 0.2),
-      unit: doc.canvas.unit,
-    });
-    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, tbl], pageIndex), '插入数据表格');
-    setSelectedIds([tbl.id]);
-  }, [doc.canvas.unit, page.height, page.width, page.x, page.y, pageIndex, store]);
+    handleInsertTableGrid(4, 4);
+  }, [handleInsertTableGrid]);
 
   const handleNewRasterLayer = useCallback(() => {
     const ras: RasterNode = {
@@ -1405,8 +1520,7 @@ function EditorInner({ design }: { design: Design }) {
       const res = await fetch(dataUrl);
       const blob = await res.blob();
       const file = new File([blob], `${singleSelected.name || 'cutout'}-抠图.png`, { type: 'image/png' });
-      const uploaded = await uploadAsset(file, { name: `${singleSelected.name || '图片'}-抠图`, category: '图片' });
-      loadAssets();
+      const uploaded = await uploadAsset(file, { name: `${singleSelected.name || '图片'}-抠图`, category: '图片', addToLibrary: false });
       store.commit((d) => {
         const reg = registerImageAsset(d, uploaded);
         const nextNodes = reg.pages[pageIndex].nodes.map((n) =>
@@ -1543,63 +1657,108 @@ function EditorInner({ design }: { design: Design }) {
       ];
     }
     if (contextMenu.kind === 'node' && selectedIds.length > 0) {
+      const sc = (id: string) => getShortcutDisplay(id);
       const singleNode = selectedIds.length === 1 ? findNode(nodes, selectedIds[0]) : null;
       const canUngroup = selectedIds.some((id) => {
         const n = findNode(nodes, id);
         return n?.type === 'group' || n?.type === 'bool';
       });
-      return [
-        { id: 'cut', label: '剪切', shortcut: 'Ctrl+X', onSelect: cutSelection },
-        { id: 'copy', label: '复制', shortcut: 'Ctrl+C', onSelect: copySelection },
-        { id: 'paste-here', label: '原位粘贴', shortcut: 'Ctrl+Shift+V', disabled: clipboard.current.length === 0, onSelect: () => pasteClipboard(true) },
-        { id: 'dup', label: '再制副本', shortcut: 'Ctrl+D', onSelect: duplicateSelection },
-        { id: 'sep-1', label: '', sep: true },
-        { id: 'front', label: '置于顶层', shortcut: 'Ctrl+Shift+]', onSelect: () => orderCommand(store, selectedIds, 'front', pageIndex) },
-        { id: 'up', label: '上移一层', shortcut: 'Ctrl+]', onSelect: () => orderCommand(store, selectedIds, 'up', pageIndex) },
-        { id: 'down', label: '下移一层', shortcut: 'Ctrl+[', onSelect: () => orderCommand(store, selectedIds, 'down', pageIndex) },
-        { id: 'back', label: '置于底层', shortcut: 'Ctrl+Shift+[', onSelect: () => orderCommand(store, selectedIds, 'back', pageIndex) },
-        { id: 'sep-2', label: '', sep: true },
-        { id: 'flip-h', label: '水平翻转', shortcut: 'Shift+H', onSelect: () => flipCommand(store, selectedIds, 'h', pageIndex) },
-        { id: 'flip-v', label: '垂直翻转', shortcut: 'Shift+V', onSelect: () => flipCommand(store, selectedIds, 'v', pageIndex) },
+      const isVectorNode = Boolean(
+        singleNode && ['rect', 'ellipse', 'polygon', 'path', 'bool', 'brushPath'].includes(singleNode.type),
+      );
+      const allLocked = selectedIds.every((id) => findNode(nodes, id)?.locked);
+
+      const items: ContextMenuItem[] = [
+        { id: 'copy', label: '复制', icon: 'copy', shortcut: sc('copy'), onSelect: copySelection },
+        ...(singleNode
+          ? [
+              {
+                id: 'copy-style',
+                label: '复制样式',
+                icon: 'palette',
+                shortcut: sc('copyStyle'),
+                onSelect: () => {
+                  if (copyStyleCommand(store, singleNode.id, pageIndex)) toast('已复制样式');
+                },
+              },
+            ]
+          : []),
+        ...(hasStyleClipboard()
+          ? [
+              {
+                id: 'paste-style',
+                label: '粘贴样式',
+                icon: 'sparkles',
+                shortcut: sc('pasteStyle'),
+                onSelect: () => {
+                  pasteStyleCommand(store, selectedIds, pageIndex);
+                  toast('已粘贴样式');
+                },
+              },
+            ]
+          : []),
+        ...(clipboard.current.length > 0
+          ? [
+              {
+                id: 'paste-here',
+                label: '原位粘贴',
+                icon: 'copy',
+                shortcut: sc('pasteInPlace'),
+                onSelect: () => pasteClipboard(true),
+              },
+            ]
+          : []),
+        { id: 'dup', label: '创建副本', icon: 'plus', shortcut: sc('duplicate'), onSelect: duplicateSelection },
+        { id: 'cut', label: '剪切', icon: 'crop', shortcut: sc('cut'), onSelect: cutSelection },
+        { id: 'del', label: '删除', icon: 'trash', shortcut: sc('delete'), danger: true, onSelect: deleteSelection },
+        { id: 'sep-edit', label: '', sep: true },
+        { id: 'grp-order', label: '', groupLabel: '调整图层' },
+        {
+          id: 'row-order',
+          label: '层级排序',
+          inlineActions: [
+            { id: 'front', label: '顶层', shortcut: sc('bringFront'), onSelect: () => orderCommand(store, selectedIds, 'front', pageIndex) },
+            { id: 'up', label: '上移', shortcut: sc('bringForward'), onSelect: () => orderCommand(store, selectedIds, 'up', pageIndex) },
+            { id: 'down', label: '下移', shortcut: sc('sendBackward'), onSelect: () => orderCommand(store, selectedIds, 'down', pageIndex) },
+            { id: 'back', label: '底层', shortcut: sc('sendBack'), onSelect: () => orderCommand(store, selectedIds, 'back', pageIndex) },
+          ],
+        },
+        { id: 'flip-h', label: '水平翻转', icon: 'flip-h', shortcut: sc('flipH'), onSelect: () => flipCommand(store, selectedIds, 'h', pageIndex) },
+        { id: 'flip-v', label: '垂直翻转', icon: 'flip-v', shortcut: sc('flipV'), onSelect: () => flipCommand(store, selectedIds, 'v', pageIndex) },
+        { id: 'sep-ops', label: '', sep: true },
         ...(selectedIds.length >= 2
           ? [
-              { id: 'grp', label: '编组', shortcut: 'Ctrl+G', onSelect: () => setSelectedIds(groupCommand(store, selectedIds, pageIndex)) },
-              { id: 'clip', label: '创建剪贴蒙版', shortcut: 'Ctrl+7', onSelect: () => setSelectedIds(clipMaskCommand(store, selectedIds, pageIndex)) },
+              { id: 'grp', label: '编组', icon: 'layers', shortcut: sc('group'), onSelect: () => setSelectedIds(groupCommand(store, selectedIds, pageIndex)) },
+              { id: 'clip', label: '创建剪贴蒙版', icon: 'crop', shortcut: sc('clipMask'), onSelect: () => setSelectedIds(clipMaskCommand(store, selectedIds, pageIndex)) },
+              { id: 'union', label: '布尔合并', icon: 'square', shortcut: sc('booleanUnion'), onSelect: () => setSelectedIds(booleanCommand(store, selectedIds, 'union', pageIndex)) },
             ]
           : []),
-        ...(canUngroup ? [{ id: 'ungrp', label: '取消编组', shortcut: 'Ctrl+Shift+G', onSelect: () => setSelectedIds(ungroupCommand(store, selectedIds, pageIndex)) }] : []),
-        { id: 'sep-pro', label: '', sep: true },
-        { id: 'cad-m', label: 'CAD 精确移动（选基点 + 输数值）', shortcut: 'M', onSelect: () => triggerCadCommand('move') },
-        { id: 'cad-co', label: 'CAD 精确复制（连续落位）', shortcut: 'CO', onSelect: () => triggerCadCommand('copy') },
-        { id: 'cad-ro', label: 'CAD 基点旋转…', shortcut: 'RO', onSelect: () => triggerCadCommand('rotate') },
-        { id: 'cad-sc', label: 'CAD 基点缩放…', shortcut: 'SC', onSelect: () => triggerCadCommand('scale') },
-        { id: 'cad-mi', label: 'CAD 任意轴镜像…', shortcut: 'MI', onSelect: () => triggerCadCommand('mirror') },
-        { id: 'cad-o', label: 'CAD 交互式连续偏移…', shortcut: 'O', onSelect: () => triggerCadCommand('offset') },
-        { id: 'cad-f', label: 'CAD 精确倒圆角…', shortcut: 'F', onSelect: () => triggerCadCommand('fillet') },
-        { id: 'cad-cha', label: 'CAD 精确倒斜角…', shortcut: 'CHA', onSelect: () => triggerCadCommand('chamfer') },
-        { id: 'cad-aa', label: 'CAD 测量面积与切割周长', shortcut: 'AA', onSelect: () => triggerCadCommand('area') },
-        { id: 'cad-dim', label: '添加动态关联双向尺寸标注', shortcut: 'DIM', onSelect: () => addDimension('both') },
-        { id: 'arr', label: '阵列复制（网格 / 环形）…', onSelect: () => setArrayOpen(true) },
-        ...(singleNode && ['rect', 'ellipse', 'polygon', 'path', 'bool', 'brushPath'].includes(singleNode.type)
+        ...(canUngroup
+          ? [{ id: 'ungrp', label: '取消编组', icon: 'layers', shortcut: sc('ungroup'), onSelect: () => setSelectedIds(ungroupCommand(store, selectedIds, pageIndex)) }]
+          : []),
+        { id: 'arr', label: '阵列复制…', icon: 'repeat', shortcut: sc('arrayCopy'), onSelect: () => setArrayOpen(true) },
+        ...(isVectorNode
           ? [
-              { id: 'offset', label: '路径偏移（外扩 / 刀版）…', onSelect: () => setOffsetOpen(true) },
-              { id: 'outline-s', label: '轮廓化描边为路径', onSelect: handleOutlineStroke },
+              { id: 'offset', label: '路径偏移…', icon: 'corner-radius', onSelect: () => setOffsetOpen(true) },
+              { id: 'outline-s', label: '轮廓化描边', icon: 'pen', onSelect: handleOutlineStroke },
             ]
           : []),
-        ...(singleNode?.type === 'bool' ? [{ id: 'flatten-b', label: '展平布尔为实体路径', onSelect: handleFlattenBool }] : []),
-        ...(singleNode?.type === 'path' ? [{ id: 'simp-p', label: '简化并平滑路径', onSelect: handleSimplifyPath }] : []),
+        ...(singleNode?.type === 'bool' ? [{ id: 'flatten-b', label: '展平布尔路径', icon: 'layers', onSelect: handleFlattenBool }] : []),
+        ...(singleNode?.type === 'path' ? [{ id: 'simp-p', label: '简化平滑路径', icon: 'pencil', onSelect: handleSimplifyPath }] : []),
         ...(singleNode?.type === 'image'
           ? [
-              { id: 'rm-bg', label: '智能抠图（去除背景）', onSelect: () => void handleRemoveBg() },
-              { id: 'trace-img', label: '位图描摹转为矢量路径', onSelect: () => void handleTraceImage() },
+              { id: 'rm-bg', label: '智能抠图', icon: 'sparkles', onSelect: () => void handleRemoveBg() },
+              { id: 'trace-img', label: '位图转矢量', icon: 'pen', onSelect: () => void handleTraceImage() },
             ]
           : []),
-        { id: 'sep-3', label: '', sep: true },
+        { id: 'ai-edit', label: 'AI 局部改稿', icon: 'sparkles', shortcut: 'Ctrl+J', onSelect: () => setAiOpen(true) },
+        { id: 'sep-state', label: '', sep: true },
         ...(singleNode
           ? [
               {
                 id: 'to-guides',
-                label: '按对象边缘生成参考线',
+                label: '边缘生成参考线',
+                icon: 'dimension',
                 onSelect: () => {
                   const b = nodeBounds(singleNode);
                   addGuidesBatchCommand(store, [
@@ -1610,68 +1769,66 @@ function EditorInner({ design }: { design: Design }) {
                   ]);
                 },
               },
-              {
-                id: 'lock',
-                label: singleNode.locked ? '解锁对象' : '锁定对象',
-                onSelect: () => toggleFlagCommand(store, singleNode.id, { locked: !singleNode.locked }, pageIndex),
-              },
-              {
-                id: 'hide',
-                label: '隐藏对象',
-                onSelect: () => {
-                  toggleFlagCommand(store, singleNode.id, { visible: false }, pageIndex);
-                  setSelectedIds([]);
-                },
-              },
             ]
-          : [
-              {
-                id: 'lock-multi',
-                label: selectedIds.every((id) => findNode(nodes, id)?.locked) ? '解锁所选对象' : '锁定所选对象',
-                onSelect: () => {
-                  const allLocked = selectedIds.every((id) => findNode(nodes, id)?.locked);
-                  store.commit(
-                    (d) =>
-                      withPageNodes(
-                        d,
-                        patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, locked: !allLocked })),
-                        pageIndex,
-                      ),
-                    allLocked ? '批量解锁' : '批量锁定',
-                  );
-                },
-              },
-              {
-                id: 'hide-multi',
-                label: '隐藏所选对象',
-                onSelect: () => {
-                  store.commit(
-                    (d) =>
-                      withPageNodes(
-                        d,
-                        patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, visible: false })),
-                        pageIndex,
-                      ),
-                    '批量隐藏',
-                  );
-                  setSelectedIds([]);
-                },
-              },
-            ]),
-        { id: 'del', label: '删除', shortcut: 'Delete', danger: true, onSelect: deleteSelection },
+          : []),
+        {
+          id: 'lock',
+          label: singleNode ? (singleNode.locked ? '解锁对象' : '锁定对象') : allLocked ? '解锁所选' : '锁定所选',
+          icon: (singleNode ? singleNode.locked : allLocked) ? 'unlock' : 'lock',
+          shortcut: sc('toggleLock'),
+          onSelect: () => {
+            if (singleNode) {
+              toggleFlagCommand(store, singleNode.id, { locked: !singleNode.locked }, pageIndex);
+            } else {
+              store.commit(
+                (d) =>
+                  withPageNodes(
+                    d,
+                    patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, locked: !allLocked })),
+                    pageIndex,
+                  ),
+                allLocked ? '批量解锁' : '批量锁定',
+              );
+            }
+          },
+        },
+        {
+          id: 'hide',
+          label: singleNode ? '隐藏对象' : '隐藏所选',
+          icon: 'eye',
+          shortcut: sc('toggleHide'),
+          onSelect: () => {
+            if (singleNode) {
+              toggleFlagCommand(store, singleNode.id, { visible: false }, pageIndex);
+            } else {
+              store.commit(
+                (d) =>
+                  withPageNodes(
+                    d,
+                    patchTree(d.pages[pageIndex].nodes, new Set(selectedIds), (n) => ({ ...n, visible: false })),
+                    pageIndex,
+                  ),
+                '批量隐藏',
+              );
+            }
+            setSelectedIds([]);
+          },
+        },
       ];
+      return items;
     }
+    const sc = (id: string) => getShortcutDisplay(id);
     return [
-      { id: 'paste', label: '粘贴', shortcut: 'Ctrl+V', disabled: clipboard.current.length === 0, onSelect: () => pasteClipboard(false) },
-      { id: 'paste-in-place', label: '原位粘贴', shortcut: 'Ctrl+Shift+V', disabled: clipboard.current.length === 0, onSelect: () => pasteClipboard(true) },
-      { id: 'sel-all', label: '全选', shortcut: 'Ctrl+A', onSelect: () => setSelectedIds(nodes.filter((n) => !n.locked && n.visible !== false).map((n) => n.id)) },
+      { id: 'paste', label: '粘贴', shortcut: sc('paste'), disabled: clipboard.current.length === 0, onSelect: () => pasteClipboard(false) },
+      { id: 'paste-in-place', label: '原位粘贴', shortcut: sc('pasteInPlace'), disabled: clipboard.current.length === 0, onSelect: () => pasteClipboard(true) },
+      { id: 'sel-all', label: '全选', shortcut: sc('selectAll'), onSelect: () => setSelectedIds(nodes.filter((n) => !n.locked && n.visible !== false).map((n) => n.id)) },
       { id: 'sep-c1', label: '', sep: true },
-      { id: 'rulers', label: '显示标尺', shortcut: 'Ctrl+R', checked: prefs.showRulers, onSelect: () => setPrefs({ ...prefs, showRulers: !prefs.showRulers }) },
-      { id: 'guides', label: '显示参考线', shortcut: 'Ctrl+;', checked: prefs.showGuides, onSelect: () => setPrefs({ ...prefs, showGuides: !prefs.showGuides }) },
-      { id: 'grid', label: '显示网格', shortcut: "Ctrl+'", checked: prefs.showGrid, onSelect: () => setPrefs({ ...prefs, showGrid: !prefs.showGrid }) },
-      { id: 'outline', label: '轮廓线框视图', shortcut: 'Ctrl+Shift+O', checked: prefs.outlineMode, onSelect: () => setPrefs({ ...prefs, outlineMode: !prefs.outlineMode }) },
+      { id: 'rulers', label: '显示标尺', shortcut: sc('toggleRulers'), checked: prefs.showRulers, onSelect: () => setPrefs({ ...prefs, showRulers: !prefs.showRulers }) },
+      { id: 'guides', label: '显示参考线', shortcut: sc('toggleGuides'), checked: prefs.showGuides, onSelect: () => setPrefs({ ...prefs, showGuides: !prefs.showGuides }) },
+      { id: 'grid', label: '显示网格', shortcut: sc('toggleGrid'), checked: prefs.showGrid, onSelect: () => setPrefs({ ...prefs, showGrid: !prefs.showGrid }) },
+      { id: 'outline', label: '轮廓线框视图', shortcut: sc('toggleOutline'), checked: prefs.outlineMode, onSelect: () => setPrefs({ ...prefs, outlineMode: !prefs.outlineMode }) },
       { id: 'sep-c2', label: '', sep: true },
-      { id: 'fit', label: '适应画板', shortcut: 'Ctrl+0', onSelect: fitPage },
+      { id: 'fit', label: '适应画板', shortcut: sc('fit'), onSelect: fitPage },
     ];
   }, [contextMenu, doc.guides, nodes, page?.id, pageIndex, prefs, selectedIds, store, copySelection, cutSelection, deleteSelection, duplicateSelection, fitPage, pasteClipboard, setPrefs]);
 
@@ -1758,7 +1915,19 @@ function EditorInner({ design }: { design: Design }) {
         />
       )}
       {contextMenu && contextMenuItems.length > 0 && (
-        <ContextMenu x={contextMenu.clientX} y={contextMenu.clientY} items={contextMenuItems} onClose={() => setContextMenu(null)} />
+        <ContextMenu
+          x={contextMenu.clientX}
+          y={contextMenu.clientY}
+          title={
+            contextMenu.kind === 'guide'
+              ? '参考线操作'
+              : contextMenu.kind === 'node'
+                ? undefined
+                : '画布视图与快捷操作'
+          }
+          items={contextMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
       )}
       {searchOpen && <DesignSearch entries={searchEntries} onClose={()=>setSearchOpen(false)} onLocate={locate}/>}
       {productionOpen && <Suspense fallback={<Loading/>}><ProductionDialog doc={doc} pageIndex={pageIndex} selected={selectedIds} assets={assets} cache={productionCache.current}
@@ -1766,7 +1935,7 @@ function EditorInner({ design }: { design: Design }) {
       <div className="editor-top">
         <div className="editor-top-left">
           <button className="btn btn-ghost btn-icon" title="返回" onClick={() => navigate(design.projectId ? `/projects/${design.projectId}` : '/projects')}>
-            <Icon name="arrow-left" size={17} />
+            <Icon name="arrow-left" size={20} />
           </button>
           <button className="project-crumb" onClick={()=>navigate(design.projectId ? '/projects/'+design.projectId : '/')}>{projectName || '工作台'}</button><span className="crumb-divider">/</span>
           <input
@@ -1782,161 +1951,125 @@ function EditorInner({ design }: { design: Design }) {
           </span>
         </div>
 
-        <div className="editor-top-center">
-          <div className="view-switch" role="group" aria-label="工作区模式">
-            <button aria-pressed={!exportOpen && prefs.workspaceMode === 'lite'} title="轻设计模式（Canva 极简体验）" onClick={() => { setExportOpen(false); switchWorkspaceMode('lite'); }}>
-              轻设计
-            </button>
-            <button aria-pressed={!exportOpen && prefs.workspaceMode === 'pro'} title="专业设计模式（全功能工作台）" onClick={() => { setExportOpen(false); switchWorkspaceMode('pro'); }}>
-              专业
-            </button>
-            <button aria-pressed={!exportOpen && prefs.workspaceMode === 'draw'} title="自由绘图模式（压感画笔、像素层与辅助尺）" onClick={() => { setExportOpen(false); switchWorkspaceMode('draw'); }}>
-              绘图
-            </button>
-            <button aria-pressed={exportOpen} title="打开制作与导出预览" onClick={() => setExportOpen(true)}>
-              制作预览
-            </button>
-          </div>
-        </div>
-
         <div className="editor-actions">
-          <div className="history-wrap" style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <button type="button" className="btn top-btn top-btn-soft" title="撤销 (Ctrl+Z)" disabled={!store.canUndo} onClick={store.undo}>
-              <Icon name="undo" size={16} /> 撤销
-            </button>
-            <button type="button" className="btn top-btn top-btn-soft" title="重做 (Ctrl+Y)" disabled={!store.canRedo} onClick={store.redo}>
-              <Icon name="redo" size={16} /> 重做
-            </button>
-            <button
-              type="button"
-              className={`btn top-btn top-btn-soft${historyOpen ? ' active' : ''}`}
-              title="编辑历史记录"
-              aria-expanded={historyOpen}
-              onClick={() => setHistoryOpen(!historyOpen)}
-            >
-              <Icon name="history" size={16} /> 历史
-            </button>
-            {historyOpen && <HistoryPopover store={store} onClose={() => setHistoryOpen(false)} />}
-          </div>
-
-          <button type="button" className="btn top-btn top-btn-soft" title={'查找设计内容 (' + getShortcuts().find + ')'} aria-label="查找设计内容" onClick={() => setSearchOpen(true)}>
-            <Icon name="search" size={16} /> 查找
+          <button type="button" className="btn top-btn top-btn-soft" title="撤销 (Ctrl+Z)" disabled={!store.canUndo} onClick={store.undo}>
+            <Icon name="undo" size={18} /> 撤销
           </button>
-          <button type="button" className="btn top-btn top-btn-soft" title="快捷键速查 (?)" aria-label="快捷键速查" onClick={() => setShortcutsOpen(true)}>
-            <Icon name="help" size={16} /> 帮助
-          </button>
-          <button type="button" className="btn top-btn top-btn-soft" title="全局命令面板 (Ctrl+K)" onClick={() => setPaletteOpen(true)}>
-            <Icon name="command" size={16} /> 命令<span className="sr-only">⌘K</span>
+          <button type="button" className="btn top-btn top-btn-soft" title="重做 (Ctrl+Y)" disabled={!store.canRedo} onClick={store.redo}>
+            <Icon name="redo" size={18} /> 重做
           </button>
 
           <button className="btn top-btn top-btn-ai" title="AI 局部改稿 & 离线版式体检 (Ctrl+J)" onClick={() => setAiOpen(true)}>
-            <Icon name="sparkles" size={16} /> AI
+            <Icon name="sparkles" size={18} /> AI
           </button>
-          <button className="btn top-btn top-btn-soft" onClick={() => setProductionOpen(true)}>
-            <Icon name="package" size={16} /> 制作与交付
-          </button>
-          <details className="document-menu">
-            <summary className="btn top-btn top-btn-soft">
-              <Icon name="file" size={16} /> 文档 <Icon name="chevron-down" size={14} className="doc-caret" />
-            </summary>
-            <div
-              onClick={(e) => {
-                if ((e.target as HTMLElement).closest('button')) e.currentTarget.closest('details')?.removeAttribute('open');
+
+          <div className="history-wrap" style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+            <details
+              className="document-menu"
+              onToggle={(e) => {
+                if ((e.currentTarget as HTMLDetailsElement).open) setHistoryOpen(false);
               }}
             >
-              <div className="doc-menu-bookmarks">
-                <CustomSelect
-                  size="sm"
-                  className="editor-top-select-sm"
-                  style={{ flex: 1 }}
-                  value=""
-                  placeholder="视图书签"
-                  title="视图书签"
-                  ariaLabel="视图书签"
-                  options={views.map((v, i) => ({ value: String(i), label: v.name }))}
-                  onChange={(val) => {
-                    const v = views[Number(val)];
-                    if (v) manualView(v.view);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon btn-sm"
-                  title="保存当前视图为书签"
-                  onClick={async () => {
-                    const nm = await dialog.prompt({
-                      title: '保存视图书签',
-                      message: '给当前画布缩放与位置起个名字，便于随时一键定位。',
-                      defaultValue: `视图 ${views.length + 1}`,
-                      placeholder: '输入视图名称…',
-                      confirmText: '保存书签',
-                    });
-                    if (nm?.trim()) saveViews([...views, { name: nm.trim(), view }]);
-                  }}
-                >
-                  <Icon name="plus" size={14} />
+              <summary className="btn top-btn top-btn-soft">
+                <Icon name="sliders" size={18} /> 更多 <Icon name="chevron-down" size={15} className="doc-caret" />
+              </summary>
+              <div
+                onClick={(e) => {
+                  if ((e.target as HTMLElement).closest('button')) e.currentTarget.closest('details')?.removeAttribute('open');
+                }}
+              >
+                <button type="button" className="doc-menu-item" onClick={() => setHistoryOpen(true)} title="编辑历史记录">
+                  <Icon name="history" size={15} /> 编辑历史
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => setSearchOpen(true)} title={'查找设计内容 (' + getShortcuts().find + ')'}>
+                  <Icon name="search" size={15} /> 查找内容
+                  <kbd className="doc-menu-kbd">{getShortcuts().find}</kbd>
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => setPaletteOpen(true)} title="全局命令面板 (Ctrl+K)">
+                  <Icon name="command" size={15} /> 命令面板
+                  <kbd className="doc-menu-kbd">Ctrl+K</kbd>
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => setProductionOpen(true)} title="拼版 / BOM / 报价单">
+                  <Icon name="package" size={15} /> 制作与交付
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => setShortcutsOpen(true)} title="快捷键速查 (?)">
+                  <Icon name="help" size={15} /> 快捷键帮助
+                  <kbd className="doc-menu-kbd">?</kbd>
+                </button>
+                <div className="doc-menu-sep" />
+                <div className="doc-menu-bookmarks">
+                  <CustomSelect
+                    size="sm"
+                    className="editor-top-select-sm"
+                    style={{ flex: 1 }}
+                    value=""
+                    placeholder="视图书签"
+                    title="视图书签"
+                    ariaLabel="视图书签"
+                    options={views.map((v, i) => ({ value: String(i), label: v.name }))}
+                    onChange={(val) => {
+                      const v = views[Number(val)];
+                      if (v) manualView(v.view);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon btn-sm"
+                    title="保存当前视图为书签"
+                    onClick={async () => {
+                      const nm = await dialog.prompt({
+                        title: '保存视图书签',
+                        message: '给当前画布缩放与位置起个名字，便于随时一键定位。',
+                        defaultValue: `视图 ${views.length + 1}`,
+                        placeholder: '输入视图名称…',
+                        confirmText: '保存书签',
+                      });
+                      if (nm?.trim()) saveViews([...views, { name: nm.trim(), view }]);
+                    }}
+                  >
+                    <Icon name="plus" size={14} />
+                  </button>
+                </div>
+                <div className="doc-menu-sep" />
+                <button type="button" className="doc-menu-item" onClick={() => setMagicResizeOpen(true)} title="一键多尺寸智能延展">
+                  <Icon name="sparkles" size={15} /> 多尺寸延展
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => setTemplateOpen(true)} title="存为模板">
+                  <Icon name="layout" size={15} /> 存为模板
+                </button>
+                <button type="button" className="doc-menu-item" onClick={openVersions}>
+                  <Icon name="history" size={15} /> 版本
+                </button>
+                <button type="button" className="doc-menu-item" onClick={createShare} title="生成免登录看稿链接">
+                  <Icon name="external" size={15} /> 分享
+                </button>
+                <button type="button" className="doc-menu-item" onClick={() => navigate(`/review/${design.id}`)} title="审阅与批注">
+                  <Icon name="layers" size={15} /> 审阅
                 </button>
               </div>
-              <div className="doc-menu-sep" />
-              <button type="button" className="doc-menu-item" onClick={() => localImageInputRef.current?.click()} title="直接选择一张或多张本地图片插入画布">
-                <Icon name="image" size={15} /> 导入本地图片
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => svgFileInputRef.current?.click()} title="导入外部 SVG 为可编辑矢量节点">
-                <Icon name="upload" size={15} /> 导入 SVG
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => { setCadInitialFile(null); setCadImportOpen(true); }} title="导入 CAD 图纸（DXF / DWG）为可编辑矢量图层">
-                <Icon name="upload" size={15} /> 导入 CAD
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => designFileInputRef.current?.click()} title="导入绘界工程源文件 (.artverse.json)">
-                <Icon name="file" size={15} /> 导入源文件
-              </button>
-              <button type="button" className="doc-menu-item" onClick={handleExportDesignFile} title="导出完整无损工程源文件 (.artverse.json)">
-                <Icon name="download" size={15} /> 导出源文件
-              </button>
-              <div className="doc-menu-sep" />
-              <button type="button" className="doc-menu-item" onClick={() => navigate('/ai?mode=replicate')} title="上传参考图多模态复刻为可编辑矢量稿件">
-                <Icon name="sparkles" size={15} /> 参考图复刻
-              </button>
-              <button type="button" className="doc-menu-item" onClick={handleInsertTable} title="插入原生数据表格">
-                <Icon name="grid" size={15} /> 插入表格
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => setQrOpen(true)} title="生成并插入矢量二维码">
-                <Icon name="qrcode" size={15} /> 插入二维码
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => setMagicResizeOpen(true)} title="一键多尺寸智能延展">
-                <Icon name="sparkles" size={15} /> 多尺寸延展
-              </button>
-              <div className="doc-menu-sep" />
-              <button type="button" className="doc-menu-item" onClick={() => setTemplateOpen(true)} title="存为模板">
-                <Icon name="layout" size={15} /> 存为模板
-              </button>
-              <button type="button" className="doc-menu-item" onClick={openVersions}>
-                <Icon name="history" size={15} /> 版本
-              </button>
-              <button type="button" className="doc-menu-item" onClick={createShare} title="生成免登录看稿链接">
-                <Icon name="external" size={15} /> 分享
-              </button>
-              <button type="button" className="doc-menu-item" onClick={() => navigate(`/review/${design.id}`)} title="审阅与批注">
-                <Icon name="layers" size={15} /> 审阅
-              </button>
-            </div>
-          </details>
+            </details>
+            {historyOpen && <HistoryPopover store={store} onClose={() => setHistoryOpen(false)} />}
+          </div>
+
           <button className="btn top-btn top-btn-soft" data-editor-import="1" onClick={() => setImportOpen(true)} title="导入图片 / SVG / CAD / 源文件 (Ctrl+Shift+I)">
-            <Icon name="upload" size={16} /> 导入
+            <Icon name="upload" size={18} /> 导入
           </button>
           <button className={`btn top-btn ${store.dirty ? 'top-btn-save-dirty' : 'top-btn-soft'}`} onClick={handleSave} disabled={saving || !store.dirty}>
-            <Icon name="save" size={16} /> {saving ? '保存中…' : store.dirty ? '保存' : '已保存'}
+            <Icon name="save" size={18} /> {saving ? '保存中…' : store.dirty ? '保存' : '已保存'}
           </button>
-          <button className="btn btn-primary top-btn" onClick={() => setExportOpen(true)} title="导出 (Ctrl+E)">
-            <Icon name="download" size={16} /> 导出
+          <button className="btn btn-primary top-btn" onClick={() => setExportOpen(true)} title="导出与制作预览 (Ctrl+E)">
+            <Icon name="download" size={18} /> 导出
+          </button>
+          <button type="button" className="btn top-btn top-btn-soft" title="系统设置" aria-label="系统设置" onClick={() => setSettingsOpen(true)}>
+            <Icon name="settings" size={18} /> 设置
           </button>
 
           <div className="panel-toggle-group" role="group" aria-label="侧栏显隐">
             <button type="button" className="panel-toggle-btn" title={leftOpen ? '收起左栏' : '展开左栏'} aria-pressed={leftOpen} onClick={() => setLeftOpen(!leftOpen)}>
-              <Icon name="panel-left" size={16} />
+              <Icon name="panel-left" size={18} />
             </button>
             <button type="button" className="panel-toggle-btn" title={rightOpen ? '收起右栏' : '展开右栏'} aria-pressed={rightOpen} onClick={() => setRightOpen(!rightOpen)}>
-              <Icon name="panel-right" size={16} />
+              <Icon name="panel-right" size={18} />
             </button>
           </div>
         </div>
@@ -1983,12 +2116,8 @@ function EditorInner({ design }: { design: Design }) {
             assets={assets}
             onAssetsReload={loadAssets}
             onInsertAsset={insertAsset}
-            onSearch={() => setSearchOpen(true)}
+            onInsertElement={(el) => insertCanvaElement(el)}
             onUpload={() => setUploadOpen(true)}
-            onImport={() => setImportOpen(true)}
-            onInsertShape={insertShape}
-            onInsertTable={handleInsertTable}
-            onInsertQrCode={() => setQrOpen(true)}
             activeTab={leftTab}
             onTabChange={setLeftTab}
           />
@@ -2003,27 +2132,23 @@ function EditorInner({ design }: { design: Design }) {
                 store={store}
                 index={pageIndex}
                 ids={selectedIds}
-                onSelect={setSelectedIds}
                 prefs={prefs}
                 setPrefs={setPrefs}
                 tool={tool}
               />
-              <span className="editor-meta-inline">{selectionLabel || `${Math.round(page.width)}×${Math.round(page.height)} ${doc.canvas.unit}`}</span>
             </div>
-          )}
-
-          {showDrawStrip && (
-            <DrawToolbarStrip
-              tool={tool}
-              onSelectTool={setTool}
-              prefs={prefs}
-              setPrefs={setPrefs}
-              onNewRasterLayer={handleNewRasterLayer}
-            />
           )}
 
           <div className={`stage-shell${colorRailOpen ? '' : ' rail-closed'}`}>
             <div className="canvas-stage-wrap">
+              {showDrawStrip && (
+                <DrawToolbarStrip
+                  tool={tool}
+                  prefs={prefs}
+                  setPrefs={setPrefs}
+                  onNewRasterLayer={handleNewRasterLayer}
+                />
+              )}
               <CanvasStage
                 zoomDock={zoomDock}
                 fitPage={fitPage}
@@ -2043,8 +2168,11 @@ function EditorInner({ design }: { design: Design }) {
                 onInteractingChange={setStageInteracting}
                 autoEditTextId={autoEditTextId}
                 onAutoEditConsumed={() => setAutoEditTextId(null)}
+                autoEditTableId={autoEditTableId}
+                onAutoEditTableConsumed={() => setAutoEditTableId(null)}
                 cadCommandReq={cadCommandReq}
-                onCadPromptChange={setCadPrompt}
+                openCursorCmdReq={openCursorCmdReq}
+                onExecuteCadAlias={submitCadAlias}
                 onCadToast={(msg) => toast(msg)}
               />
 
@@ -2058,6 +2186,11 @@ function EditorInner({ design }: { design: Design }) {
                   area={viewport}
                   onSelect={setSelectedIds}
                   onDelete={deleteSelection}
+                  onEditText={(id) => setAutoEditTextId(id)}
+                  onEditTable={(id) => setAutoEditTableId(id)}
+                  onOpenMoreMenu={(clientX, clientY, targetId) =>
+                    setContextMenu({ clientX, clientY, kind: 'node', targetId })
+                  }
                   onOffsetPath={() => setOffsetOpen(true)}
                   onFlattenBool={handleFlattenBool}
                   onOpenArray={() => setArrayOpen(true)}
@@ -2069,12 +2202,9 @@ function EditorInner({ design }: { design: Design }) {
 
               <EditorToolDock
                 tool={tool}
-                selectedCount={selectedIds.length}
                 dimMenuOpen={dimMenuOpen}
                 onSelectTool={setTool}
-                onGroup={() => setSelectedIds(groupCommand(store, selectedIds, pageIndex))}
-                onDelete={deleteSelection}
-                onOpenImport={() => setImportOpen(true)}
+                onInsertTableGrid={handleInsertTableGrid}
                 onToggleDimMenu={() => setDimMenuOpen((v) => !v)}
                 onAddDimension={addDimension}
               />
@@ -2123,9 +2253,6 @@ function EditorInner({ design }: { design: Design }) {
         unit={doc.canvas.unit}
         scaleRatio={doc.canvas.scaleRatio}
         cursorWorld={cursorWorld}
-        cadPrompt={cadPrompt}
-        cadCmdText={cadCmdText}
-        cadCmdInputRef={cadCmdInputRef}
         prefs={prefs}
         onAddPage={() => {
           setSelectedIds([]);
@@ -2137,13 +2264,17 @@ function EditorInner({ design }: { design: Design }) {
           setPageIndex(idx);
           setSelectedIds([]);
         }}
-        onCadCmdTextChange={setCadCmdText}
-        onSubmitCadAlias={submitCadAlias}
         onChangePrefs={setPrefs}
         onZoomDockMount={setZoomDock}
       />
 
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal open={settingsOpen} defaultTab="workspace" onEditorPrefsChange={setPrefs} onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
 
       {uploadOpen && (
         <UploadDialog

@@ -192,7 +192,7 @@ function NewDesignDialog({ projectId, onClose, onCreated }: { projectId: string;
         projectId,
         width: preset.width,
         height: preset.height,
-        unit: preset.unit,
+        unit: preset.freeform ? loadPrefs().defaultUnit : preset.unit,
       });
       onCreated(design);
     } catch (e) {

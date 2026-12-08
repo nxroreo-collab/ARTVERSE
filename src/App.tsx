@@ -3,14 +3,13 @@ import { NavLink, Outlet, Route, Routes } from 'react-router-dom';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Icon, Loading } from './components/ui.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
-import { applyTheme, applyUiPrefs, loadPrefs, savePrefs } from './lib/prefs.ts';
-import type { ThemeMode } from './lib/prefs.ts';
+import { applyTheme, applyUiPrefs, loadPrefs } from './lib/prefs.ts';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { Projects } from './pages/Projects.tsx';
 import { ProjectDetail } from './pages/ProjectDetail.tsx';
 import { Templates } from './pages/Templates.tsx';
 import { Assets } from './pages/Assets.tsx';
-import { Settings } from './pages/Settings.tsx';
+import { Settings, SettingsModal } from './pages/Settings.tsx';
 import { ShareView } from './pages/ShareView.tsx';
 import { ReviewPage } from './pages/ReviewPage.tsx';
 import { ComingSoon, NotFound } from './pages/ComingSoon.tsx';
@@ -41,31 +40,16 @@ const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: str
       { to: '/openapi', label: '开放平台', icon: 'plug' },
     ],
   },
-  {
-    group: '系统',
-    items: [{ to: '/settings', label: '设置', icon: 'settings' }],
-  },
 ];
 
-const THEME_LABEL: Record<ThemeMode, string> = { light: '浅色外观', dark: '深色外观', system: '跟随系统' };
-
 function Shell() {
-  const [theme, setTheme] = useState<ThemeMode>(() => loadPrefs().theme);
-
-  function cycleTheme() {
-    const order: ThemeMode[] = ['light', 'dark', 'system'];
-    const next = order[(order.indexOf(theme) + 1) % order.length];
-    const prefs = loadPrefs();
-    savePrefs({ ...prefs, theme: next });
-    applyTheme(next);
-    setTheme(next);
-  }
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <LogoLockup size={40} />
+          <LogoLockup size={38} version="v2.0" edition="全能创作版" />
         </div>
 
         <nav className="nav">
@@ -86,14 +70,17 @@ function Shell() {
         </nav>
 
         <div className="sidebar-foot">
-          <button type="button" className="theme-switch-btn" onClick={cycleTheme} title="切换界面外观">
-            <span>{THEME_LABEL[theme]}</span>
-            <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={14} />
+          <button
+            type="button"
+            className={`nav-item sidebar-settings-btn${settingsOpen ? ' active' : ''}`}
+            onClick={() => setSettingsOpen(true)}
+            title="打开系统设置"
+          >
+            <span className="nav-icon">
+              <Icon name="settings" size={16} />
+            </span>
+            <span>设置</span>
           </button>
-          <div>
-            全能创作版 <b>v2.0</b>
-          </div>
-          <div>数据保存在本机工作区 data/</div>
         </div>
       </aside>
 
@@ -102,6 +89,8 @@ function Shell() {
           <Outlet />
         </Suspense>
       </main>
+
+      <SettingsModal open={settingsOpen} defaultTab="appearance" onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

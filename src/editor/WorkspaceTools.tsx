@@ -7,10 +7,7 @@ import type { EditorPrefs, ShapeTool, Tool } from './types.ts';
 import type { RefAnchor } from './geometry-aids.ts';
 import { anchorFactors, rectAnchorPoint, resizeRectByAnchor } from './geometry-aids.ts';
 import {
-  alignCommand,
-  distributeCommand,
   flipCommand,
-  groupCommand,
   moveToCommand,
   patchNodeCommand,
   resizeCommand,
@@ -36,13 +33,14 @@ const SHAPE_TOOL_LABEL: Record<ShapeTool, string> = {
   polygon: '绘制多边形',
   line: '绘制直线',
   text: '绘制文本',
+  table: '绘制表格',
   image: '绘制图片框',
 };
 
 const UNIT_OPTIONS: Unit[] = ['px', 'mm', 'cm', 'm'];
 
 function isShapeTool(t?: Tool): t is ShapeTool {
-  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'image';
+  return t === 'rect' || t === 'ellipse' || t === 'polygon' || t === 'line' || t === 'text' || t === 'table' || t === 'image';
 }
 
 /** 9 点变换基准锚点选择器（对齐 AI / CDR / CAD 变换面板） */
@@ -76,14 +74,12 @@ export function GeometryBar({
   store,
   index,
   ids,
-  onSelect,
   ratio,
   setRatio,
   prefs,
   setPrefs,
   tool,
 }: Props & {
-  onSelect: (ids: string[]) => void;
   ratio: boolean;
   setRatio: (v: boolean) => void;
   prefs?: EditorPrefs;
@@ -365,31 +361,21 @@ export function GeometryBar({
               { value: 'left', label: '左对齐' },
               { value: 'center', label: '居中' },
               { value: 'right', label: '右对齐' },
+              { value: 'justify', label: '两端对齐' },
             ]}
             onChange={(align) => patchNodeCommand(store, node.id, { align }, index)}
           />
         </fieldset>
       )}
 
-      {/* 无选中时的快捷视图开关 */}
+      {/* 无选中时的快捷视图开关（网格/线框已在底部状态栏常驻，此处仅保留标尺与参考线） */}
       {!ids.length && prefs && setPrefs && (
         <div className="ctx-quick-toggles">
           <button type="button" title="显示/隐藏标尺 (Ctrl+R)" aria-pressed={prefs.showRulers} onClick={() => setPrefs({ ...prefs, showRulers: !prefs.showRulers })}>
             标尺
           </button>
-          <button type="button" title="显示/隐藏网格 (Ctrl+')" aria-pressed={prefs.showGrid} onClick={() => setPrefs({ ...prefs, showGrid: !prefs.showGrid })}>
-            网格
-          </button>
           <button type="button" title="显示/隐藏参考线 (Ctrl+;)" aria-pressed={prefs.showGuides} onClick={() => setPrefs({ ...prefs, showGuides: !prefs.showGuides })}>
             参考线
-          </button>
-          <button
-            type="button"
-            title="轮廓线框视图 (Ctrl+Shift+O)"
-            aria-pressed={prefs.outlineMode}
-            onClick={() => setPrefs({ ...prefs, outlineMode: !prefs.outlineMode })}
-          >
-            线框
           </button>
         </div>
       )}
@@ -410,78 +396,8 @@ export function GeometryBar({
         </div>
       )}
 
-      {/* 多选：一键 6 向对齐图标 + 分布 + 翻转 + 编组 */}
-      {ids.length > 1 && (
-        <>
-          <span className="geo-count-pill">{ids.length} 个对象</span>
-          <div className="icon-btn-group" role="group" aria-label="选区对齐">
-            {(
-              [
-                ['left', 'align-left', '左对齐'],
-                ['hcenter', 'align-hcenter', '水平居中'],
-                ['right', 'align-right', '右对齐'],
-                ['top', 'align-top', '顶对齐'],
-                ['vcenter', 'align-vcenter', '垂直居中'],
-                ['bottom', 'align-bottom', '底对齐'],
-              ] as const
-            ).map(([k, icon, label]) => (
-              <button
-                key={k}
-                type="button"
-                className="icon-mini-btn"
-                title={label}
-                aria-label={label}
-                onClick={() => alignCommand(store, ids, k, index, 'selection')}
-              >
-                <Icon name={icon} size={14} />
-              </button>
-            ))}
-          </div>
-          <div className="icon-btn-group" role="group" aria-label="分布与翻转">
-            <button
-              type="button"
-              className="icon-mini-btn"
-              disabled={ids.length < 3}
-              title="水平等距分布（至少选 3 个）"
-              aria-label="水平分布"
-              onClick={() => distributeCommand(store, ids, 'h', index)}
-            >
-              <Icon name="dist-h" size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-mini-btn"
-              disabled={ids.length < 3}
-              title="垂直等距分布（至少选 3 个）"
-              aria-label="垂直分布"
-              onClick={() => distributeCommand(store, ids, 'v', index)}
-            >
-              <Icon name="dist-v" size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-mini-btn"
-              title="水平翻转 (Shift+H)"
-              aria-label="水平翻转"
-              onClick={() => flipCommand(store, ids, 'h', index)}
-            >
-              <Icon name="flip-h" size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-mini-btn"
-              title="垂直翻转 (Shift+V)"
-              aria-label="垂直翻转"
-              onClick={() => flipCommand(store, ids, 'v', index)}
-            >
-              <Icon name="flip-v" size={14} />
-            </button>
-          </div>
-          <button type="button" onClick={() => onSelect(groupCommand(store, ids, index))}>
-            编组
-          </button>
-        </>
-      )}
+      {/* 多选计数提示（完整对齐/分布/编组操作集中在右边栏与悬浮条） */}
+      {ids.length > 1 && <span className="geo-count-pill">{ids.length} 个对象</span>}
     </section>
   );
 }

@@ -178,11 +178,27 @@ export const CanvasGuidesOverlay = memo(function CanvasGuidesOverlay({
             cursor: cadDraft.cursor,
             shiftKey: cadDraft.shiftKey,
             altKey: cadDraft.altKey,
+            ortho: cadEvalOpts.ortho,
+            polar: cadEvalOpts.polar,
+            polarStepDeg: cadEvalOpts.polarStepDeg,
             lockedFirst: cadDraft.lockedFirst,
             lockedSecond: cadDraft.lockedSecond,
           });
+          const guideRad = geom.guideAngleDeg !== null && geom.guideAngleDeg !== undefined ? (geom.guideAngleDeg * Math.PI) / 180 : null;
+          const guideSpan = Math.max(page.width, page.height, geom.length) * 1.6 + 200;
           return (
             <g data-cad-preview="1" pointerEvents="none">
+              {cadDraft.tool === 'line' && guideRad !== null && (geom.guideKind === 'ortho' || geom.guideKind === 'polar') && (
+                <line
+                  x1={cadDraft.start.x - Math.cos(guideRad) * guideSpan}
+                  y1={cadDraft.start.y - Math.sin(guideRad) * guideSpan}
+                  x2={cadDraft.start.x + Math.cos(guideRad) * guideSpan}
+                  y2={cadDraft.start.y + Math.sin(guideRad) * guideSpan}
+                  strokeWidth={1 / zoom}
+                  strokeDasharray={`${5 / zoom} ${4 / zoom}`}
+                  style={{ stroke: '#06b6d4', opacity: 0.72 }}
+                />
+              )}
               {cadDraft.tool === 'ellipse' ? (
                 <ellipse
                   cx={geom.rect.x + geom.rect.width / 2}
@@ -206,6 +222,35 @@ export const CanvasGuidesOverlay = memo(function CanvasGuidesOverlay({
                   strokeDasharray={`${5 / zoom} ${3 / zoom}`}
                   style={{ stroke: 'var(--c-brand)' }}
                 />
+              ) : cadDraft.tool === 'table' ? (
+                (() => {
+                  const rw = Math.max(1, geom.rect.width);
+                  const rh = Math.max(1, geom.rect.height);
+                  const cols = Math.max(2, Math.min(8, Math.round(rw / (unit === 'px' ? 110 : 32))));
+                  const rows = Math.max(2, Math.min(8, Math.round(rh / (unit === 'px' ? 38 : 12))));
+                  return (
+                    <g>
+                      <rect
+                        x={geom.rect.x}
+                        y={geom.rect.y}
+                        width={rw}
+                        height={rh}
+                        fill="rgba(59,130,246,0.06)"
+                        strokeWidth={1.6 / zoom}
+                        strokeDasharray={`${5 / zoom} ${3 / zoom}`}
+                        style={{ stroke: 'var(--c-brand)' }}
+                      />
+                      {Array.from({ length: cols - 1 }, (_, i) => {
+                        const lx = geom.rect.x + (rw * (i + 1)) / cols;
+                        return <line key={`tc-${i}`} x1={lx} y1={geom.rect.y} x2={lx} y2={geom.rect.y + rh} strokeWidth={1 / zoom} style={{ stroke: 'var(--c-brand)', opacity: 0.6 }} />;
+                      })}
+                      {Array.from({ length: rows - 1 }, (_, i) => {
+                        const ly = geom.rect.y + (rh * (i + 1)) / rows;
+                        return <line key={`tr-${i}`} x1={geom.rect.x} y1={ly} x2={geom.rect.x + rw} y2={ly} strokeWidth={1 / zoom} style={{ stroke: 'var(--c-brand)', opacity: 0.6 }} />;
+                      })}
+                    </g>
+                  );
+                })()
               ) : cadDraft.tool === 'line' ? (
                 <>
                   <line

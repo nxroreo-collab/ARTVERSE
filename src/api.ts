@@ -155,7 +155,7 @@ export async function computeAssetSignature(file: Blob): Promise<string | null> 
 
 export async function uploadAsset(
   file: File,
-  meta: { name?: string; category?: string; tags?: string[]; license?: string; signature?: string | null },
+  meta: { name?: string; category?: string; tags?: string[]; license?: string; signature?: string | null; addToLibrary?: boolean },
 ): Promise<Asset> {
   const params = qs({
     name: meta.name ?? file.name.replace(/\.[^.]+$/, ''),
@@ -163,6 +163,7 @@ export async function uploadAsset(
     tags: meta.tags?.length ? meta.tags.join(',') : undefined,
     license: meta.license,
     signature: meta.signature ?? undefined,
+    library: meta.addToLibrary === false ? '0' : undefined,
   });
   return request<Asset>(`/assets/upload${params}`, {
     method: 'POST',
@@ -178,6 +179,7 @@ export const touchAsset = (id: string) => request<Asset>(`/assets/${id}/use`, { 
 export const findSimilarAssets = (assetId: string) => request<Asset[]>(`/assets/similar?assetId=${encodeURIComponent(assetId)}`);
 export const deleteAsset = (id: string, opts?: { force?: boolean }) =>
   request<void>(`/assets/${id}${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
+export const clearAllAssets = () => request<{ deleted: number }>('/assets', { method: 'DELETE' });
 
 /* ------------------------------------------------------------------ 设计 */
 

@@ -143,7 +143,7 @@ export function PreflightPanel({
                         gap: 6,
                         padding: '6px 8px',
                         borderRadius: 7,
-                        background: '#f9fafb',
+                        background: 'var(--c-surface-2)',
                         border: '1px solid var(--line)',
                       }}
                     >
@@ -188,7 +188,7 @@ export function PreflightPanel({
                               fontSize: 11.5,
                               borderRadius: 5,
                               border: '1px solid var(--line)',
-                              background: '#fff',
+                              background: 'var(--c-surface)',
                               color: 'var(--ink)',
                               padding: '0 6px',
                               maxWidth: 190,

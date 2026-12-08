@@ -34,13 +34,11 @@ const RULER_LABELS: { value: DrawRulerMode; label: string }[] = [
 
 export function DrawToolbarStrip({
   tool,
-  onSelectTool,
   prefs,
   setPrefs,
   onNewRasterLayer,
 }: {
   tool: Tool;
-  onSelectTool: (t: Tool) => void;
   prefs: EditorPrefs;
   setPrefs: (p: EditorPrefs) => void;
   onNewRasterLayer: () => void;
@@ -49,20 +47,14 @@ export function DrawToolbarStrip({
   const patchDraw = (p: Partial<DrawSettings>) => setPrefs({ ...prefs, draw: { ...draw, ...p } });
 
   return (
-    <div className="draw-strip" data-draw-strip="1" role="toolbar" aria-label="绘图笔刷与辅助尺">
+    <div
+      className="draw-strip"
+      data-draw-strip="1"
+      role="toolbar"
+      aria-label="绘图笔刷与辅助尺"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <div className="draw-strip-group">
-        <button type="button" className={`chip ${tool === 'pencil' ? 'active' : ''}`} onClick={() => onSelectTool('pencil')}>
-          铅笔 (N)
-        </button>
-        <button type="button" className={`chip ${tool === 'brush' ? 'active' : ''}`} onClick={() => onSelectTool('brush')}>
-          压感矢量笔 (B)
-        </button>
-        <button type="button" className={`chip ${tool === 'pixelBrush' ? 'active' : ''}`} onClick={() => onSelectTool('pixelBrush')}>
-          像素笔 (M)
-        </button>
-        <button type="button" className={`chip ${tool === 'pixelEraser' ? 'active' : ''}`} onClick={() => onSelectTool('pixelEraser')}>
-          橡皮 (E)
-        </button>
         <button type="button" className="btn btn-sm" onClick={onNewRasterLayer} title="新建透明像素绘画层">
           + 像素层
         </button>

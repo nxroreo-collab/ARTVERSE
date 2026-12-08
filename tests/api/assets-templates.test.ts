@@ -70,21 +70,26 @@ async function createDesign(name: string): Promise<any> {
 
 /* ------------------------------------------------------------------ 素材 */
 
-test('GET /api/assets 返回数组，seed 之后有内置图标（图标）与贴纸（装饰）', async () => {
+test('GET /api/assets 初始为空库，上传后支持分类过滤与分类计数', async () => {
+  const initRes = await api(server.base, 'GET', '/assets');
+  assert.equal(initRes.status, 200);
+  assert.ok(Array.isArray(initRes.body.data), 'data 应为数组');
+  assert.equal(initRes.body.data.length, 0, '清空旧内置种子后初始素材库应为空');
+  assert.equal(initRes.body.meta.total, 0);
+
+  // 上传不同分类素材后验证列表与分类统计
+  const upIcon = await uploadAsset(uploadQuery({ name: '自定义图标', category: '图标', tags: '图标,矢量' }));
+  assert.equal(upIcon.status, 201);
+  const upDeco = await uploadAsset(uploadQuery({ name: '自定义贴纸', category: '装饰', tags: '贴纸,边框' }));
+  assert.equal(upDeco.status, 201);
+
   const res = await api(server.base, 'GET', '/assets');
   assert.equal(res.status, 200);
   const assets = res.body.data;
-  assert.ok(Array.isArray(assets), 'data 应为数组');
-  assert.ok(assets.length > 0, 'seed 之后素材不应为空');
-  assert.equal(res.body.meta.total, assets.length, 'meta.total 应等于返回条数');
+  assert.equal(assets.length, 2);
+  assert.equal(res.body.meta.total, 2);
 
-  const counts: Record<string, number> = {};
-  for (const asset of assets) counts[asset.category] = (counts[asset.category] ?? 0) + 1;
-  assert.ok((counts['图标'] ?? 0) > 0, `应有内置图标，实际分类计数 ${JSON.stringify(counts)}`);
-  assert.ok((counts['装饰'] ?? 0) > 0, `应有内置贴纸（装饰），实际分类计数 ${JSON.stringify(counts)}`);
-
-  // 每条素材的公共字段都在
-  for (const asset of assets.slice(0, 10)) {
+  for (const asset of assets) {
     assert.equal(typeof asset.id, 'string');
     assert.equal(typeof asset.name, 'string');
     assert.equal(typeof asset.mimeType, 'string');
@@ -96,15 +101,10 @@ test('GET /api/assets 返回数组，seed 之后有内置图标（图标）与�
     assert.ok(asset.signature === null || typeof asset.signature === 'string');
   }
 
-  // 分类过滤只返回该分类；分类计数与列表一致
   const icons = await api(server.base, 'GET', `/assets?category=${encodeURIComponent('图标')}`);
   assert.equal(icons.status, 200);
-  assert.ok(icons.body.data.length > 0);
-  assert.ok(
-    icons.body.data.every((asset: any) => asset.category === '图标'),
-    '?category=图标 时不应混入其它分类',
-  );
-  assert.equal(icons.body.data.length, counts['图标'], '分类过滤条数应与全量列表里的图标数一致');
+  assert.equal(icons.body.data.length, 1);
+  assert.ok(icons.body.data.every((asset: any) => asset.category === '图标'));
 
   const categories = await api(server.base, 'GET', '/assets/categories');
   assert.equal(categories.status, 200);
@@ -114,7 +114,7 @@ test('GET /api/assets 返回数组，seed 之后有内置图标（图标）与�
     '预设分类顺序应稳定',
   );
   const iconRow = categories.body.data.find((item: any) => item.name === '图标');
-  assert.equal(iconRow.count, counts['图标'], '分类计数应与列表一致');
+  assert.equal(iconRow.count, 1, '分类计数应与列表一致');
 });
 
 test('POST /api/assets/upload 上传二进制 PNG（license/signature）→ 201 且字段齐全', async () => {
@@ -230,8 +230,10 @@ test('GET /api/assets/similar?assetId= 颜色签名相似度：带 score 且相�
   assert.ok(list[nearIndex].score > list[blueIndex].score, '近红的 score 应高于偏蓝');
   assert.ok(list[nearIndex].score > 0.9, `近红 score 应明显偏高，实际 ${list[nearIndex].score}`);
 
-  // seed 的图标没有颜色签名 → 400
-  const noSignature = await api(server.base, 'GET', '/assets/similar?assetId=as_icon_phone');
+  // 无颜色签名的素材 → 400
+  const unsigned = await uploadAsset(uploadQuery({ name: '无签名素材', category: '贴图' }));
+  assert.equal(unsigned.status, 201);
+  const noSignature = await api(server.base, 'GET', `/assets/similar?assetId=${unsigned.body.data.id}`);
   assert.equal(noSignature.status, 400);
   assert.equal(noSignature.body.error.code, 'VALIDATION_FAILED');
 
@@ -442,4 +444,19 @@ test('DELETE /api/assets/:id 引用保护：被设计稿引用时默认返回 40
 
   const forced = await api(server.base, 'DELETE', `/assets/${asset.id}?force=1`);
   assert.equal(forced.status, 204);
+});
+
+test('DELETE /api/assets 可清空整个素材库并清理 uploads 文件', async () => {
+  const a1 = await uploadAsset(uploadQuery({ name: '批量清空测试1' }));
+  const a2 = await uploadAsset(uploadQuery({ name: '批量清空测试2' }));
+  assert.equal(a1.status, 201);
+  assert.equal(a2.status, 201);
+
+  const cleared = await api(server.base, 'DELETE', '/assets');
+  assert.equal(cleared.status, 200);
+  assert.ok(cleared.body.data.deleted >= 2);
+
+  const afterList = await api(server.base, 'GET', '/assets');
+  assert.equal(afterList.status, 200);
+  assert.equal(afterList.body.data.length, 0);
 });

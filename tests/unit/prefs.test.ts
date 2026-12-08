@@ -22,6 +22,9 @@ import {
   keyTokenFromEvent,
   isModifierOnly,
   formatShortcut,
+  getShortcutDisplay,
+  registerFeatureShortcut,
+  unregisterFeatureShortcut,
   applyTheme,
   getResolvedTheme,
 } from '../../src/lib/prefs.ts';
@@ -541,3 +544,40 @@ test(
     assert.equal(matchesShortcut(event, 'Num+'), true);
   },
 );
+
+/* ------------------------------------------------------------------ 新功能自动注册快捷键 */
+
+test('registerFeatureShortcut：省略或冲突键位时自动分配不冲突的快捷键并同步到 loadPrefs', () => {
+  const created1 = registerFeatureShortcut({
+    id: 'demoAutoFeature',
+    group: 'edit',
+    label: '演示新功能',
+  });
+  const created2 = registerFeatureShortcut({
+    id: 'demoConflictFeature',
+    group: 'arrange',
+    label: '演示冲突回退',
+    preferredKey: 'Ctrl+S', // 与保存冲突，应自动改派其他键位
+  });
+
+  try {
+    assert.ok(created1.defaultKey, '未指定 preferredKey 时应自动分配键位');
+    assert.notEqual(created2.defaultKey.toLowerCase(), 'ctrl+s', '冲突键位应自动避让');
+    assert.notEqual(created1.defaultKey.toLowerCase(), created2.defaultKey.toLowerCase());
+
+    const prefs = loadPrefs();
+    assert.equal(prefs.shortcuts.demoAutoFeature, created1.defaultKey);
+    assert.equal(prefs.shortcuts.demoConflictFeature, created2.defaultKey);
+    assert.equal(getShortcutDisplay('demoAutoFeature'), formatShortcut(created1.defaultKey));
+
+    // 全表依然零冲突
+    const values = Object.values(DEFAULT_SHORTCUTS).map((v) => v.toLowerCase());
+    assert.equal(new Set(values).size, values.length, '动态注册后默认键位不应存在冲突');
+  } finally {
+    unregisterFeatureShortcut('demoAutoFeature');
+    unregisterFeatureShortcut('demoConflictFeature');
+  }
+
+  assert.equal(DEFAULT_SHORTCUTS.demoAutoFeature, undefined);
+  assert.equal(SHORTCUT_ACTIONS.some((a) => a.id === 'demoAutoFeature'), false);
+});

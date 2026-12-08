@@ -3,9 +3,6 @@ import { useMemo, useState } from 'react';
 import type { SceneNode } from '../../shared/design-schema.ts';
 import { Icon } from '../../components/ui.tsx';
 import {
-  clipMaskCommand,
-  deleteCommand,
-  groupCommand,
   reorderByDropCommand,
   renameCommand,
   toggleCollapseCommand,
@@ -120,33 +117,6 @@ export function LayersPanel({
           ))}
         </div>
       </div>
-
-      {selectedIds.length > 1 && (
-        <div className="layer-batch">
-          <span className="hint" style={{ fontSize: 12, marginRight: 2 }}>已选 {selectedIds.length}：</span>
-          <button className="btn btn-sm" onClick={() => onSelect(groupCommand(store, selectedIds, pageIndex))}>
-            编组
-          </button>
-          <button className="btn btn-sm" title="以底层对象形状创建剪贴蒙版 (Ctrl+7)" onClick={() => onSelect(clipMaskCommand(store, selectedIds, pageIndex))}>
-            蒙版
-          </button>
-          <button className="btn btn-sm" onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { visible: false }, pageIndex))}>
-            隐藏
-          </button>
-          <button className="btn btn-sm" onClick={() => selectedIds.forEach((id) => toggleFlagCommand(store, id, { locked: true }, pageIndex))}>
-            锁定
-          </button>
-          <button
-            className="btn btn-sm btn-danger"
-            onClick={() => {
-              deleteCommand(store, selectedIds, pageIndex);
-              onSelect([]);
-            }}
-          >
-            删除
-          </button>
-        </div>
-      )}
 
       <div className="layer-list" style={{ overflowY: 'auto', flex: 1 }}>
         {visible.length === 0 && <div className="hint" style={{ padding: 14 }}>{rows.length === 0 ? '还没有图层。用左侧工具添加第一个元素。' : '没有匹配的图层。'}</div>}

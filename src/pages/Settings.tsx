@@ -29,6 +29,8 @@ import {
   DEFAULT_SHORTCUTS,
   SHORTCUT_ACTIONS,
   SHORTCUT_GROUP_LABELS,
+  resolveShortcutLabel,
+  subscribeShortcuts,
   applyTheme,
   applyUiPrefs,
   formatShortcut,
@@ -65,11 +67,45 @@ import { NetworkTab } from './settings/NetworkTab.tsx';
 
 /* ------------------------------------------------------------------ 主设置页面 */
 
-export function Settings() {
+export interface SettingsProps {
+  embedded?: boolean;
+  defaultTab?: SettingsTab;
+  onEditorPrefsChange?: (next: EditorPrefs) => void;
+  onClose?: () => void;
+}
+
+export function SettingsModal({
+  open,
+  onClose,
+  defaultTab = 'appearance',
+  onEditorPrefsChange,
+}: {
+  open: boolean;
+  onClose: () => void;
+  defaultTab?: SettingsTab;
+  onEditorPrefsChange?: (next: EditorPrefs) => void;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="modal-mask"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal settings-modal" role="dialog" aria-modal="true" aria-label="系统设置">
+        <Settings embedded defaultTab={defaultTab} onEditorPrefsChange={onEditorPrefsChange} onClose={onClose} />
+      </div>
+    </div>
+  );
+}
+
+export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, onClose }: SettingsProps = {}) {
   const toast = useToast();
   const dialog = useDialog();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (() => {
+    if (embedded) return defaultTab && VALID_TABS.has(defaultTab) ? defaultTab : 'workspace';
     const q = searchParams.get('tab') as SettingsTab | null;
     return q && VALID_TABS.has(q) ? q : 'appearance';
   })();
@@ -78,7 +114,7 @@ export function Settings() {
 
   const selectTab = (tab: SettingsTab) => {
     setActiveTab(tab);
-    setSearchParams({ tab }, { replace: true });
+    if (!embedded) setSearchParams({ tab }, { replace: true });
   };
 
   /* ---------------- 全局偏好 & 编辑器偏好 ---------------- */
@@ -102,8 +138,9 @@ export function Settings() {
   const commitEditorPrefs = useCallback((next: EditorPrefs, message?: string) => {
     setEditorPrefs(next);
     saveEditorPrefs(next);
+    onEditorPrefsChange?.(next);
     if (message) toast(message, 'ok');
-  }, [toast]);
+  }, [onEditorPrefsChange, toast]);
 
   const patchExportDefaults = (patch: Partial<ExportDefaults>) => {
     commitPrefs({ ...prefsRef.current, exportDefaults: { ...prefsRef.current.exportDefaults, ...patch } }, t('settings.saved'));
@@ -118,6 +155,16 @@ export function Settings() {
   const [capturing, setCapturing] = useState<string | null>(null);
   const [shortcutFilter, setShortcutFilter] = useState('');
   const [shortcutGroup, setShortcutGroup] = useState<'all' | ShortcutAction['group']>('all');
+  const [, setShortcutRev] = useState(0);
+
+  useEffect(
+    () =>
+      subscribeShortcuts(() => {
+        setPrefs(loadPrefs());
+        setShortcutRev((v) => v + 1);
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (!capturing) return;
@@ -151,7 +198,7 @@ export function Settings() {
 
   const actionLabel = (id: string) => {
     const action = SHORTCUT_ACTIONS.find((a) => a.id === id);
-    return action ? t(action.labelKey) : id;
+    return action ? resolveShortcutLabel(action, t) : id;
   };
 
   /* ---------------- 导出预设 & 本机字体 ---------------- */
@@ -225,6 +272,18 @@ export function Settings() {
   const [restartNote, setRestartNote] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement | null>(null);
   const prefsFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (capturing || pendingRestore || resetOpen) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [capturing, onClose, pendingRestore, resetOpen]);
 
   const refreshDiagnostics = useCallback(async () => {
     try {
@@ -429,22 +488,50 @@ export function Settings() {
   /* ------------------------------------------------------------------ 渲染 */
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">{t('settings.title')}</h1>
-          <p className="page-desc">集中管理外观主题、画布工作区、绘图笔刷、印刷导出、快捷键、AI 网关与本机数据备份。</p>
+    <div className={embedded ? 'settings-embedded' : 'page'}>
+      <input ref={prefsFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={(e) => void importSettingsJson(e)} />
+
+      {embedded ? (
+        <div className="settings-modal-head">
+          <div className="settings-modal-title-wrap">
+            <span className="settings-modal-ico">
+              <Icon name="settings" size={16} />
+            </span>
+            <div>
+              <div className="modal-title">系统设置</div>
+              <div className="settings-modal-sub">外观主题、画布工作区、绘图笔刷、导出字体、快捷键与本机数据</div>
+            </div>
+          </div>
+          <div className="settings-modal-actions">
+            <button type="button" className="btn btn-sm" onClick={exportSettingsJson}>
+              <Icon name="download" size={13} /> 导出配置
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => prefsFileRef.current?.click()}>
+              <Icon name="upload" size={13} /> 导入配置
+            </button>
+            {onClose && (
+              <button type="button" className="btn btn-ghost btn-icon modal-close" onClick={onClose} aria-label="关闭">
+                <Icon name="x" size={16} />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="page-head-actions">
-          <button className="btn btn-sm" onClick={exportSettingsJson}>
-            <Icon name="download" size={14} /> 导出配置
-          </button>
-          <button className="btn btn-sm" onClick={() => prefsFileRef.current?.click()}>
-            <Icon name="upload" size={14} /> 导入配置
-          </button>
-          <input ref={prefsFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={(e) => void importSettingsJson(e)} />
+      ) : (
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">{t('settings.title')}</h1>
+            <p className="page-desc">集中管理外观主题、画布工作区、绘图笔刷、印刷导出、快捷键、AI 网关与本机数据备份。</p>
+          </div>
+          <div className="page-head-actions">
+            <button className="btn btn-sm" onClick={exportSettingsJson}>
+              <Icon name="download" size={14} /> 导出配置
+            </button>
+            <button className="btn btn-sm" onClick={() => prefsFileRef.current?.click()}>
+              <Icon name="upload" size={14} /> 导入配置
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {restartNote && (
         <div
@@ -645,6 +732,19 @@ export function Settings() {
                   />
                 </Row>
 
+                <Row label="默认画布单位" hint="新建自由画布时的默认计量单位，默认使用毫米 (mm)。">
+                  <Seg
+                    value={prefs.defaultUnit}
+                    options={[
+                      { value: 'mm' as const, label: 'mm（毫米）' },
+                      { value: 'cm' as const, label: 'cm（厘米）' },
+                      { value: 'm' as const, label: 'm（米）' },
+                      { value: 'px' as const, label: 'px（像素）' },
+                    ]}
+                    onChange={(defaultUnit) => commitPrefs({ ...prefs, defaultUnit }, '默认画布单位已保存')}
+                  />
+                </Row>
+
                 <Row label="新建设计默认规格" hint="项目管理与工作台新建设计时默认选中的画板尺寸。">
                   <CustomSelect
                     ariaLabel="新建设计默认规格"
@@ -712,12 +812,12 @@ export function Settings() {
                   </div>
                 </Row>
 
-                <Row label="画布滚轮习惯" hint="CAD 习惯直接滚轮缩放、中键/空格平移；触控板习惯直接滚动平移、Ctrl+滚轮缩放。">
+                <Row label="画布滚轮习惯" hint="默认直接滚轮缩放、中键/空格平移；也可切换为滚轮平移、Ctrl+滚轮缩放。">
                   <Seg
                     value={editorPrefs.wheelMode}
                     options={[
-                      { value: 'zoom' as const, label: 'CAD 直接滚轮缩放' },
-                      { value: 'pan' as const, label: '滚动平移（Ctrl 缩放）' },
+                      { value: 'zoom' as const, label: '滚轮直接缩放（默认）' },
+                      { value: 'pan' as const, label: '滚轮平移（Ctrl 缩放）' },
                     ]}
                     onChange={(wheelMode) => commitEditorPrefs({ ...editorPrefs, wheelMode }, '画布滚轮习惯已保存')}
                   />
@@ -1083,13 +1183,13 @@ export function Settings() {
                 </button>
               }
             >
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
+              <div className="settings-shortcut-bar">
                 <input
                   className="input"
                   placeholder="筛选操作名或快捷键（如：铅笔、对齐、Ctrl+K）…"
                   value={shortcutFilter}
                   onChange={(e) => setShortcutFilter(e.target.value)}
-                  style={{ flex: '1 1 220px', maxWidth: 320 }}
+                  style={{ flex: '1 1 200px', minWidth: 180 }}
                 />
                 <Seg
                   value={shortcutGroup}
@@ -1097,6 +1197,7 @@ export function Settings() {
                     { value: 'all' as const, label: '全部' },
                     { value: 'tools' as const, label: '工具' },
                     { value: 'edit' as const, label: '编辑' },
+                    { value: 'arrange' as const, label: '层级与变换' },
                     { value: 'view' as const, label: '视图' },
                     { value: 'file' as const, label: '文件' },
                   ]}
@@ -1136,7 +1237,7 @@ export function Settings() {
                       const actions = SHORTCUT_ACTIONS.filter((a) => {
                         if (a.group !== group) return false;
                         if (!q) return true;
-                        const lbl = t(a.labelKey).toLowerCase();
+                        const lbl = resolveShortcutLabel(a, t).toLowerCase();
                         const bind = (prefs.shortcuts[a.id] ?? '').toLowerCase();
                         return lbl.includes(q) || bind.includes(q) || a.id.toLowerCase().includes(q);
                       });
@@ -1155,7 +1256,7 @@ export function Settings() {
                             const isConflict = conflicts.some(([, ids]) => ids.includes(action.id));
                             return (
                               <tr key={action.id}>
-                                <td style={{ fontWeight: 500 }}>{t(action.labelKey)}</td>
+                                <td style={{ fontWeight: 500 }}>{resolveShortcutLabel(action, t)}</td>
                                 <td>
                                   <button
                                     type="button"
@@ -1425,8 +1526,7 @@ export function Settings() {
                 {t('settings.cancel')}
               </button>
               <button
-                className="btn btn-primary"
-                style={{ background: 'var(--c-danger)' }}
+                className="btn btn-danger-solid"
                 disabled={busy !== null || resetInput.trim().toUpperCase() !== 'RESET'}
                 onClick={() => void confirmReset()}
               >

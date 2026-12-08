@@ -243,10 +243,32 @@ assetsRouter.post(
     const payload = ext === 'svg' ? Buffer.from(sanitizeSvg(buffer.toString('utf8')), 'utf8') : buffer;
     fs.writeFileSync(target, payload);
 
+    const createdAt = nowIso();
+    const rawLibrary = qString(req.query.library)?.toLowerCase();
+    const saveToLibrary = rawLibrary !== '0' && rawLibrary !== 'false' && rawLibrary !== 'no';
+
+    if (!saveToLibrary) {
+      res.status(201);
+      ok(res, {
+        id,
+        name,
+        category,
+        tags,
+        mimeType: mime,
+        size: payload.length,
+        url: assetUrl(filename),
+        createdAt,
+        favorite: false,
+        usedAt: null,
+        license,
+      });
+      return;
+    }
+
     db.prepare(
       `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
-    ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, nowIso(), license, signature);
+    ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, createdAt, license, signature);
 
     res.status(201);
     ok(res, toAsset(getAssetRow(id)));
@@ -338,6 +360,19 @@ function findAssetReferences(assetId: string, filename: string): { id: string; n
   }
   return refs;
 }
+
+assetsRouter.delete(
+  '/',
+  handler(async (_req, res) => {
+    const rows = db.prepare('SELECT filename FROM assets').all() as { filename: string }[];
+    for (const row of rows) {
+      const filePath = path.join(UPLOAD_DIR, row.filename);
+      if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+    }
+    const info = db.prepare('DELETE FROM assets').run() as { changes?: number };
+    ok(res, { deleted: Number(info.changes ?? 0) });
+  }),
+);
 
 assetsRouter.delete(
   '/:id',

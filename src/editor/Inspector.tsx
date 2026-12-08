@@ -29,7 +29,6 @@ import {
   rotateByCommand,
   setLayoutCommand,
   setNoteCommand,
-  stepRepeatCommand,
   toggleGuideLockCommand,
   ungroupCommand,
 } from './commands.ts';
@@ -137,9 +136,7 @@ export function Inspector({
     else if (externalAction.kind === 'replaceText') setReplaceOpen(true);
   }, [externalAction]);
   const [styleName, setStyleName] = useState('');
-  const [repeatCount, setRepeatCount] = useState(3);
-  const [repeatDx, setRepeatDx] = useState(20);
-  const [repeatDy, setRepeatDy] = useState(0);
+  const isLiteMode = prefs.workspaceMode === 'lite';
 
   const doc = store.doc;
   const nodes = doc.pages[pageIndex]?.nodes ?? [];
@@ -238,23 +235,27 @@ export function Inspector({
                       }}
                     />
                   </div>
-                  <Row>
-                    <NumField label={`宽（${doc.canvas.unit}）`} value={page?.width ?? doc.canvas.width} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, width: v } : p)) }))} />
-                    <NumField label="高" value={page?.height ?? doc.canvas.height} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, height: v } : p)) }))} />
-                  </Row>
+                  {isLiteMode && (
+                    <Row>
+                      <NumField label={`宽（${doc.canvas.unit}）`} value={page?.width ?? doc.canvas.width} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, width: v } : p)) }))} />
+                      <NumField label="高" value={page?.height ?? doc.canvas.height} min={1} onCommit={(v) => store.commit((d) => ({ ...d, pages: d.pages.map((p, i) => (i === pageIndex ? { ...p, height: v } : p)) }))} />
+                    </Row>
+                  )}
                   <div style={{ marginTop: 6 }}>
                     <Row>
-                      <SelectField<Unit>
-                        label="文档单位"
-                        value={doc.canvas.unit}
-                        options={[
-                          { value: 'mm', label: '毫米 (mm)' },
-                          { value: 'cm', label: '厘米 (cm)' },
-                          { value: 'm', label: '米 (m)' },
-                          { value: 'px', label: '像素 (px)' },
-                        ]}
-                        onCommit={(unit) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, unit } }), `切换单位为 ${unit}`)}
-                      />
+                      {isLiteMode && (
+                        <SelectField<Unit>
+                          label="文档单位"
+                          value={doc.canvas.unit}
+                          options={[
+                            { value: 'mm', label: '毫米 (mm)' },
+                            { value: 'cm', label: '厘米 (cm)' },
+                            { value: 'm', label: '米 (m)' },
+                            { value: 'px', label: '像素 (px)' },
+                          ]}
+                          onCommit={(unit) => store.commit((d) => ({ ...d, canvas: { ...d.canvas, unit } }), `切换单位为 ${unit}`)}
+                        />
+                      )}
                       <SelectField
                         label="工程比例尺"
                         value={String(doc.canvas.scaleRatio ?? 1)}
@@ -290,31 +291,19 @@ export function Inspector({
                   </div>
                 </Group>
 
-                <Group title="画布辅助">
+                <Group title="画布设置" collapsible defaultOpen={false}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <Toggle label="智能吸附对齐" checked={prefs.snap} onChange={(v) => setPrefs({ ...prefs, snap: v })} />
+                    {isLiteMode && (
+                      <>
+                        <Toggle label="显示标尺 (Ctrl+R)" checked={prefs.showRulers} onChange={(v) => setPrefs({ ...prefs, showRulers: v })} />
+                        <Toggle label="显示参考线 (Ctrl+;)" checked={prefs.showGuides} onChange={(v) => setPrefs({ ...prefs, showGuides: v })} />
+                      </>
+                    )}
                     <Toggle label="吸附到参考线" checked={prefs.snapGuides} onChange={(v) => setPrefs({ ...prefs, snapGuides: v })} />
-                    <Toggle label="吸附到网格" checked={prefs.snapGrid} onChange={(v) => setPrefs({ ...prefs, snapGrid: v })} />
-                    <Toggle label="显示标尺 (Ctrl+R)" checked={prefs.showRulers} onChange={(v) => setPrefs({ ...prefs, showRulers: v })} />
-                    <Toggle label="显示参考线 (Ctrl+;)" checked={prefs.showGuides} onChange={(v) => setPrefs({ ...prefs, showGuides: v })} />
                     <Toggle label="锁定全部参考线" checked={prefs.lockGuides} onChange={(v) => setPrefs({ ...prefs, lockGuides: v })} />
-                    <Toggle label="显示网格 (Ctrl+')" checked={prefs.showGrid} onChange={(v) => setPrefs({ ...prefs, showGrid: v })} />
+                    <Toggle label="CAD 鼠标旁命令输入（空格确认）" checked={prefs.cadCursorCommand} onChange={(v) => setPrefs({ ...prefs, cadCursorCommand: v })} />
                     <Toggle label="显示出血线" checked={prefs.showBleed} onChange={(v) => setPrefs({ ...prefs, showBleed: v })} />
-                    <Toggle label="轮廓线框视图 (Ctrl+Shift+O)" checked={prefs.outlineMode} onChange={(v) => setPrefs({ ...prefs, outlineMode: v })} />
                     <Toggle label="深色画布" checked={prefs.canvasDark} onChange={(v) => setPrefs({ ...prefs, canvasDark: v })} />
-                    <Row>
-                      <NumField label="网格间距" value={prefs.grid} min={1} onCommit={(v) => setPrefs({ ...prefs, grid: v })} />
-                      <NumField label="细分数" value={prefs.gridSubdivisions} min={1} max={20} onCommit={(v) => setPrefs({ ...prefs, gridSubdivisions: Math.max(1, Math.round(v)) })} />
-                    </Row>
-                    <SelectField
-                      label="网格样式"
-                      value={prefs.gridStyle}
-                      options={[
-                        { value: 'line', label: '主次线条网格' },
-                        { value: 'dot', label: '点阵网格' },
-                      ]}
-                      onCommit={(v) => setPrefs({ ...prefs, gridStyle: v })}
-                    />
                   </div>
                 </Group>
 
@@ -444,7 +433,7 @@ export function Inspector({
             {selected.length > 1 && (
               <>
                 <Group title={`已选 ${selected.length} 个对象`}>
-                  <AlignBar store={store} pageIndex={pageIndex} ids={selectedIds} multi canGroup onSelect={onSelect} base={prefs.alignBase} />
+                  <AlignBar store={store} pageIndex={pageIndex} ids={selectedIds} multi canGroup={false} onSelect={onSelect} base={prefs.alignBase} />
                   {bounds && (
                     <div style={{ marginTop: 6 }}>
                       <Row>
@@ -582,72 +571,78 @@ export function Inspector({
                 >
                   <AlignBar store={store} pageIndex={pageIndex} ids={selectedIds} multi={false} canGroup={false} onSelect={onSelect} base={prefs.alignBase} />
                   <div style={{ marginTop: 6 }}>
-                    {(() => {
-                      const sb = nodeBounds(single);
-                      const ap = rectAnchorPoint(sb, prefs.refAnchor);
-                      const px = page?.x ?? 0;
-                      const py = page?.y ?? 0;
-                      const { fx, fy } = anchorFactors(prefs.refAnchor);
-                      return (
-                        <Row>
-                          <NumField
-                            label="X"
-                            disabled={single.locked}
-                            value={Math.round((ap.x - px) * 100) / 100}
-                            onCommit={(v) => moveToCommand(store, [single.id], v + px - sb.width * fx, sb.y, pageIndex)}
-                          />
-                          <NumField
-                            label="Y"
-                            disabled={single.locked}
-                            value={Math.round((ap.y - py) * 100) / 100}
-                            onCommit={(v) => moveToCommand(store, [single.id], sb.x, v + py - sb.height * fy, pageIndex)}
-                          />
-                          <NumField
-                            label="宽"
-                            disabled={single.locked}
-                            value={Math.round(sb.width * 100) / 100}
-                            min={single.type === 'line' ? 0 : 0.5}
-                            onCommit={(v) => {
-                              const nextH = prefs.aspectLock && sb.width > 0 ? (v * sb.height) / sb.width : sb.height;
-                              resizeCommand(store, single.id, resizeRectByAnchor(sb, v, nextH, prefs.refAnchor), pageIndex);
-                            }}
-                          />
-                          <NumField
-                            label="高"
-                            disabled={single.locked}
-                            value={Math.round(sb.height * 100) / 100}
-                            min={single.type === 'line' ? 0 : 0.5}
-                            onCommit={(v) => {
-                              const nextW = prefs.aspectLock && sb.height > 0 ? (v * sb.width) / sb.height : sb.width;
-                              resizeCommand(store, single.id, resizeRectByAnchor(sb, nextW, v, prefs.refAnchor), pageIndex);
-                            }}
-                          />
-                          <NumField label="旋转°" disabled={single.locked} value={single.rotation ?? 0} step={5} onCommit={(v) => patch({ rotation: v })} />
-                          <NumField label="不透明%" disabled={single.locked} value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
-                        </Row>
-                      );
-                    })()}
+                    {isLiteMode ? (
+                      (() => {
+                        const sb = nodeBounds(single);
+                        const ap = rectAnchorPoint(sb, prefs.refAnchor);
+                        const px = page?.x ?? 0;
+                        const py = page?.y ?? 0;
+                        const { fx, fy } = anchorFactors(prefs.refAnchor);
+                        return (
+                          <Row>
+                            <NumField
+                              label="X"
+                              disabled={single.locked}
+                              value={Math.round((ap.x - px) * 100) / 100}
+                              onCommit={(v) => moveToCommand(store, [single.id], v + px - sb.width * fx, sb.y, pageIndex)}
+                            />
+                            <NumField
+                              label="Y"
+                              disabled={single.locked}
+                              value={Math.round((ap.y - py) * 100) / 100}
+                              onCommit={(v) => moveToCommand(store, [single.id], sb.x, v + py - sb.height * fy, pageIndex)}
+                            />
+                            <NumField
+                              label="宽"
+                              disabled={single.locked}
+                              value={Math.round(sb.width * 100) / 100}
+                              min={single.type === 'line' ? 0 : 0.5}
+                              onCommit={(v) => {
+                                const nextH = prefs.aspectLock && sb.width > 0 ? (v * sb.height) / sb.width : sb.height;
+                                resizeCommand(store, single.id, resizeRectByAnchor(sb, v, nextH, prefs.refAnchor), pageIndex);
+                              }}
+                            />
+                            <NumField
+                              label="高"
+                              disabled={single.locked}
+                              value={Math.round(sb.height * 100) / 100}
+                              min={single.type === 'line' ? 0 : 0.5}
+                              onCommit={(v) => {
+                                const nextW = prefs.aspectLock && sb.height > 0 ? (v * sb.width) / sb.height : sb.width;
+                                resizeCommand(store, single.id, resizeRectByAnchor(sb, nextW, v, prefs.refAnchor), pageIndex);
+                              }}
+                            />
+                            <NumField label="旋转°" disabled={single.locked} value={single.rotation ?? 0} step={5} onCommit={(v) => patch({ rotation: v })} />
+                            <NumField label="不透明%" disabled={single.locked} value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
+                          </Row>
+                        );
+                      })()
+                    ) : (
+                      <NumField label="不透明%" disabled={single.locked} value={Math.round((single.opacity ?? 1) * 100)} min={0} max={100} step={5} onCommit={(v) => patch({ opacity: v / 100 })} />
+                    )}
                   </div>
                 </Group>
 
                 <Group title="变换">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                    <AnchorMatrix value={prefs.refAnchor} onChange={(refAnchor) => setPrefs({ ...prefs, refAnchor })} />
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, flex: 1 }}>
-                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'h', pageIndex)}>
-                        水平翻转
-                      </button>
-                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'v', pageIndex)}>
-                        垂直翻转
-                      </button>
-                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], -90, pageIndex)}>
-                        逆转 90°
-                      </button>
-                      <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], 90, pageIndex)}>
-                        顺转 90°
-                      </button>
+                  {isLiteMode && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                      <AnchorMatrix value={prefs.refAnchor} onChange={(refAnchor) => setPrefs({ ...prefs, refAnchor })} />
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, flex: 1 }}>
+                        <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'h', pageIndex)}>
+                          水平翻转
+                        </button>
+                        <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => flipCommand(store, [single.id], 'v', pageIndex)}>
+                          垂直翻转
+                        </button>
+                        <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], -90, pageIndex)}>
+                          逆转 90°
+                        </button>
+                        <button type="button" className="btn btn-xs" disabled={single.locked} onClick={() => rotateByCommand(store, [single.id], 90, pageIndex)}>
+                          顺转 90°
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                   <SelectField
                     label="对齐基准"
                     value={prefs.alignBase}
@@ -657,9 +652,11 @@ export function Inspector({
                     ]}
                     onCommit={(v) => setPrefs({ ...prefs, alignBase: v })}
                   />
-                  <div style={{ marginTop: 5 }}>
-                    <Toggle label="锁定宽高比（拖拽时生效）" checked={prefs.aspectLock} onChange={(v) => setPrefs({ ...prefs, aspectLock: v })} />
-                  </div>
+                  {isLiteMode && (
+                    <div style={{ marginTop: 5 }}>
+                      <Toggle label="锁定宽高比（拖拽时生效）" checked={prefs.aspectLock} onChange={(v) => setPrefs({ ...prefs, aspectLock: v })} />
+                    </div>
+                  )}
                   <div style={{ marginTop: 5 }}>
                     <NumField
                       label="所选比例 %"
@@ -772,23 +769,6 @@ export function Inspector({
                     </Group>
                   );
                 })()}
-
-                <Group title="步进与重复（阵列）" collapsible defaultOpen={false}>
-                  <Row cols={3}>
-                    <NumField label="份数" value={repeatCount} min={1} max={100} onCommit={(v) => setRepeatCount(Math.max(1, Math.round(v)))} />
-                    <NumField label="步距 ΔX" value={repeatDx} onCommit={setRepeatDx} />
-                    <NumField label="步距 ΔY" value={repeatDy} onCommit={setRepeatDy} />
-                  </Row>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ width: '100%', marginTop: 6 }}
-                    disabled={single.locked}
-                    onClick={() => onSelect(stepRepeatCommand(store, [single.id], repeatCount, repeatDx, repeatDy, pageIndex))}
-                  >
-                    生成 {repeatCount} 个等距副本
-                  </button>
-                </Group>
 
                 {single.type === 'polygon' && (
                   <Group title="多边形">

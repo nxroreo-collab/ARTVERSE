@@ -389,7 +389,7 @@ export function ReviewPage() {
                         marginBottom: 8,
                         cursor: 'pointer',
                         borderColor: c.id === activeId ? 'var(--brand)' : undefined,
-                        background: c.id === activeId ? 'var(--brand-weak)' : '#fff',
+                        background: c.id === activeId ? 'var(--brand-weak)' : 'var(--c-surface)',
                         boxShadow: 'none',
                       }}
                       onClick={() => setActiveId(c.id)}
@@ -960,7 +960,7 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
         </div>
 
         {created && (
-          <div className="card" style={{ padding: 12, background: 'var(--brand-weak)', borderColor: '#cddbfe' }}>
+          <div className="card" style={{ padding: 12, background: 'var(--brand-weak)', borderColor: 'color-mix(in srgb, var(--c-brand) 42%, transparent)' }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>链接已生成（明文只显示这一次）</div>
             <div className="inline">
               <input className="input" readOnly value={`${shareOrigin}${created.url}`} onFocus={(e) => e.currentTarget.select()} />

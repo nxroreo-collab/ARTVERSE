@@ -146,65 +146,68 @@
 :root {
   color-scheme: light;
 
-  /* ---------- 中性色 ---------- */
-  --c-bg: #f8f9fb;
+  /* ---------- 中性色（Canva 清晰通透浅灰底 + 纯白浮层体系） ---------- */
+  --c-bg: #f0f1f5;
   --c-surface: #ffffff;
-  --c-surface-2: #f1f2f6;
-  --c-surface-3: #e7e9ef;
-  --c-ink: #111318;
-  --c-ink-2: #4b505c;
-  --c-muted: #707584;
-  --c-muted-2: #989dab;
-  --c-line: #e2e4ea;
-  --c-line-strong: #c8ccd6;
-  --c-action: #101219;
+  --c-surface-2: #f4f5f8;
+  --c-surface-3: #e9ecf2;
+  --c-ink: #05070b;
+  --c-ink-2: #1f2630;
+  --c-muted: #47505e;
+  --c-muted-2: #646f7e;
+  --c-line: rgba(13, 18, 22, 0.1);
+  --c-line-strong: rgba(13, 18, 22, 0.18);
+  --c-action: #0d1216;
   --c-on-action: #ffffff;
 
-  /* ---------- 品牌 ---------- */
-  --c-brand: #8b3dff;
-  --c-brand-ink: #7d2ae8;
-  --c-brand-deep: #6a1fd0;
-  --c-brand-weak: #f2ebff;
-  --c-brand-weak-2: #e7d9ff;
+  /* ---------- 品牌（保留绘界蓝主色 #1867D7 + Canva 青紫渐变点缀） ---------- */
+  --c-brand: #1867d7;
+  --c-brand-ink: #1256ba;
+  --c-brand-deep: #0e4599;
+  --c-brand-weak: #ebf3ff;
+  --c-brand-weak-2: #d8e8ff;
   --c-teal: #00c4cc;
-  --c-teal-ink: #17a4b8;
+  --c-teal-ink: #0fa3b1;
   --c-teal-weak: #e2fbfc;
+  --c-violet: #7d2ae8;
   --c-pink: #e950f7;
   --c-pink-weak: #fdf0ff;
   --c-orange: #ff6105;
   --c-orange-weak: #fff1e8;
 
   /* ---------- 状态色 ---------- */
-  --c-danger: #ff3d4d;
-  --c-danger-weak: #ffebed;
-  --c-warn: #ff6105;
-  --c-warn-weak: #fff0e6;
-  --c-ok: #12a594;
-  --c-ok-weak: #e3f8f4;
+  --c-danger: #e53946;
+  --c-danger-weak: #ffedf0;
+  --c-warn: #f26419;
+  --c-warn-weak: #fff2e8;
+  --c-ok: #10a37f;
+  --c-ok-weak: #e3f8f2;
 
   /* ---------- 渐变 ---------- */
-  --grad-brand: linear-gradient(135deg, #7d2ae8 0%, #00c4cc 100%);
-  --grad-brand-hover: linear-gradient(135deg, #8b3dff 0%, #16d3dc 100%);
-  --grad-brand-soft: linear-gradient(135deg, rgba(125, 42, 232, 0.1) 0%, rgba(0, 196, 204, 0.1) 100%);
-  --grad-pink-teal: linear-gradient(135deg, #e950f7 0%, #00c4cc 100%);
-  --grad-canvas: radial-gradient(1200px 600px at 20% -10%, rgba(139, 61, 255, 0.06), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(0, 196, 204, 0.06), transparent 55%);
+  --grad-topbar: linear-gradient(90deg, #00c4cc 0%, #3b6df0 50%, #7d2ae8 100%);
+  --grad-brand: linear-gradient(135deg, #277bea 0%, #1867d7 100%);
+  --grad-brand-hover: linear-gradient(135deg, #3285f5 0%, #145bc2 100%);
+  --grad-brand-soft: linear-gradient(135deg, rgba(24, 103, 215, 0.1) 0%, rgba(0, 196, 204, 0.1) 100%);
+  --grad-ai: linear-gradient(135deg, #00c4cc 0%, #4b6cf7 52%, #8b3dff 100%);
+  --grad-pink-teal: linear-gradient(135deg, #7d2ae8 0%, #00c4cc 100%);
+  --grad-canvas: radial-gradient(1100px 540px at 18% -12%, rgba(0, 196, 204, 0.05), transparent 60%),
+    radial-gradient(900px 500px at 96% 0%, rgba(125, 42, 232, 0.05), transparent 55%);
 
-  /* ---------- 圆角（高密度专业工具风） ---------- */
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 10px;
-  --r-xl: 14px;
+  /* ---------- 圆角（Canva 圆润灵动体系） ---------- */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 18px;
   --r-pill: 9999px;
 
-  /* ---------- 阴影（克制、高对比度物理边界） ---------- */
-  --sh-1: 0 1px 2px rgba(15, 16, 21, 0.04);
-  --sh-2: 0 2px 8px rgba(15, 16, 21, 0.06);
-  --sh-3: 0 8px 24px rgba(15, 16, 21, 0.1);
-  --sh-4: 0 16px 48px rgba(15, 16, 21, 0.14);
-  --sh-focus: 0 0 0 3px rgba(139, 61, 255, 0.18);
-  --sh-brand: 0 4px 14px rgba(125, 42, 232, 0.24);
+  /* ---------- 阴影（Canva 多层柔和冷调扩散影 + 极轻微光环） ---------- */
+  --sh-1: 0 1px 2px rgba(13, 18, 22, 0.05);
+  --sh-2: 0 4px 14px rgba(13, 18, 22, 0.08), 0 0 0 1px rgba(13, 18, 22, 0.05);
+  --sh-3: 0 10px 30px rgba(13, 18, 22, 0.12), 0 2px 8px rgba(13, 18, 22, 0.05), 0 0 0 1px rgba(13, 18, 22, 0.05);
+  --sh-4: 0 20px 56px rgba(13, 18, 22, 0.16), 0 0 0 1px rgba(13, 18, 22, 0.06);
+  --sh-focus: 0 0 0 3px rgba(24, 103, 215, 0.2);
+  --sh-brand: 0 4px 14px rgba(24, 103, 215, 0.28);
 
   /* ---------- 间距（4px 基数） ---------- */
   --sp-1: 4px;
@@ -222,15 +225,15 @@
   --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
 
   /* ---------- 动效 ---------- */
-  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
-  --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.22, 1.25, 0.36, 1);
   --dur-1: 140ms;
   --dur-2: 200ms;
-  --dur-3: 250ms;
+  --dur-3: 260ms;
 
-  /* ---------- 布局尺寸 ---------- */
+  /* ---------- 布局尺寸（严格保持工作区布局不变） ---------- */
   --layout-sidebar: 224px;
-  --layout-topbar: 52px;
+  --layout-topbar: 56px;
   --layout-left-panel: 276px;
   --layout-panel: 304px;
   --layout-toolrail: 44px;
@@ -240,7 +243,7 @@
      ========================================================================= */
   --bg: var(--c-bg);
   --panel: var(--c-surface);
-  --sidebar: #fbfbfc;
+  --sidebar: #ffffff;
   --sidebar-2: var(--c-surface-2);
   --ink: var(--c-ink);
   --ink-2: var(--c-ink-2);
@@ -251,7 +254,7 @@
   --brand: var(--c-brand);
   --brand-ink: var(--c-brand-ink);
   --brand-weak: var(--c-brand-weak);
-  --violet: var(--c-brand);
+  --violet: var(--c-violet);
   --ok: var(--c-ok);
   --ok-weak: var(--c-ok-weak);
   --warn: var(--c-warn);
@@ -267,55 +270,60 @@
 }
 
 /* =============================================================================
-   深色模式：纯黑画布 #000000 + 极深炭黑面板 #0B0B0D，去除蓝色偏色
+   深色模式：柔和深炭黑画布 + 清透微光浮层 + 绘界蓝高亮 + 暗夜极光顶栏
    ========================================================================== */
 html[data-theme='dark'] {
   color-scheme: dark;
 
-  --c-bg: #000000;
-  --c-surface: #0b0b0d;
-  --c-surface-2: #141418;
-  --c-surface-3: #1e1e24;
-  --c-ink: #f4f4f5;
-  --c-ink-2: #b8b8c0;
-  --c-muted: #84848e;
-  --c-muted-2: #5c5c66;
-  --c-line: #1f1f24;
-  --c-line-strong: #2f2f37;
-  --c-action: #f4f4f5;
-  --c-on-action: #000000;
+  --c-bg: #0c0d11;
+  --c-surface: #14161c;
+  --c-surface-2: #1c1f27;
+  --c-surface-3: #262a35;
+  --c-ink: #ffffff;
+  --c-ink-2: #e5e9f0;
+  --c-muted: #b0b8c5;
+  --c-muted-2: #8a94a4;
+  --c-line: rgba(255, 255, 255, 0.08);
+  --c-line-strong: rgba(255, 255, 255, 0.14);
+  --c-action: #f4f5f7;
+  --c-on-action: #0d1216;
 
-  --c-brand: #a06bff;
-  --c-brand-ink: #8b3dff;
-  --c-brand-deep: #b98bff;
-  --c-brand-weak: #241a3a;
-  --c-brand-weak-2: #2f2148;
+  --c-brand: #4d94ff;
+  --c-brand-ink: #7eb2ff;
+  --c-brand-deep: #a5c9ff;
+  --c-brand-weak: rgba(77, 148, 255, 0.16);
+  --c-brand-weak-2: rgba(77, 148, 255, 0.26);
   --c-teal: #2ad4dc;
-  --c-teal-ink: #17a4b8;
+  --c-teal-ink: #4ae3ea;
   --c-teal-weak: #103134;
+  --c-violet: #9d5cff;
   --c-pink: #ef74f9;
   --c-pink-weak: #331a37;
   --c-orange: #ff7c33;
   --c-orange-weak: #33200f;
 
   --c-danger: #ff5c69;
-  --c-danger-weak: #3a1a1e;
+  --c-danger-weak: rgba(255, 92, 105, 0.16);
   --c-warn: #ff7c33;
-  --c-warn-weak: #33220f;
+  --c-warn-weak: rgba(255, 124, 51, 0.16);
   --c-ok: #2fbfae;
-  --c-ok-weak: #0f2e2b;
+  --c-ok-weak: rgba(47, 191, 174, 0.16);
 
-  --grad-brand-soft: linear-gradient(135deg, rgba(139, 61, 255, 0.22) 0%, rgba(0, 196, 204, 0.18) 100%);
+  --grad-topbar: linear-gradient(90deg, #0b3440 0%, #19316b 50%, #371b66 100%);
+  --grad-brand: linear-gradient(135deg, #3b89ff 0%, #1f6feb 100%);
+  --grad-brand-hover: linear-gradient(135deg, #5499ff 0%, #2b7df5 100%);
+  --grad-brand-soft: linear-gradient(135deg, rgba(77, 148, 255, 0.2) 0%, rgba(0, 196, 204, 0.16) 100%);
   --grad-canvas: none;
 
-  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --sh-2: 0 4px 16px rgba(0, 0, 0, 0.42);
-  --sh-3: 0 12px 32px rgba(0, 0, 0, 0.5);
-  --sh-4: 0 24px 64px rgba(0, 0, 0, 0.6);
-  --sh-focus: 0 0 0 4px rgba(160, 107, 255, 0.22);
+  --sh-1: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --sh-2: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --sh-3: 0 14px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --sh-4: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --sh-focus: 0 0 0 3px rgba(77, 148, 255, 0.28);
+  --sh-brand: 0 4px 16px rgba(59, 137, 255, 0.32);
 
-  --sidebar: #070709;
-  --sidebar-2: #0f0f13;
+  --sidebar: #111318;
+  --sidebar-2: #191c24;
 }
 
 /* =============================================================================
@@ -336,7 +344,8 @@ body {
   background: var(--c-bg);
   color: var(--c-ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -372,6 +381,12 @@ svg,
 video,
 canvas {
   max-width: 100%;
+}
+
+button svg,
+a svg,
+summary svg {
+  flex-shrink: 0;
 }
 
 h1,

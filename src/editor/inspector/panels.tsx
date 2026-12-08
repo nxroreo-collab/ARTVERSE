@@ -1,5 +1,4 @@
 /** 画板（页面）面板与组件面板 */
-import { newId } from '../../shared/design-schema.ts';
 import { useState } from 'react';
 import { DocumentPreview, PageThumb } from '../../components/SvgRenderer.tsx';
 import { CustomSelect, Icon, useDialog } from '../../components/ui.tsx';
@@ -73,22 +72,11 @@ export function PagesPanel({ store, pageIndex, onPageSelect }: { store: EditorSt
           ) : undefined
         }
       >
-        <button className="btn btn-sm" title="在当前画板宽度的三分之一、三分之二处加入非印刷参考线"
-          onClick={()=>store.commit(d=>{
-            const page=d.pages[pageIndex];
-            const guides=d.guides ?? [];
-            const additions=[1,2].map(n=>page.x+page.width*n/3)
-              .filter(position=>!guides.some(g=>g.axis==='x' && (!g.pageId || g.pageId===page.id) && Math.abs(g.position-position)<0.001))
-              .map(position=>({id:newId('gd'),axis:'x' as const,position,pageId:page.id}));
-            return additions.length ? {...d,guides:[...guides,...additions]} : d;
-          })}>添加三等分折页参考线</button>
         <TextField label="画板名称" value={doc.pages[pageIndex]?.name ?? ''} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { name: v }))} />
         <div style={{ marginTop: 6 }}>
           <Row>
             <NumField label="X" value={doc.pages[pageIndex]?.x ?? 0} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { x: v }))} />
             <NumField label="Y" value={doc.pages[pageIndex]?.y ?? 0} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { y: v }))} />
-            <NumField label="宽" value={doc.pages[pageIndex]?.width ?? 0} min={1} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { width: v }))} />
-            <NumField label="高" value={doc.pages[pageIndex]?.height ?? 0} min={1} onCommit={(v) => store.commit((d) => withPage(d, pageIndex, { height: v }))} />
           </Row>
         </div>
         <div style={{ marginTop: 6 }}>

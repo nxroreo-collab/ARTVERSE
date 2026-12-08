@@ -309,7 +309,14 @@ test('Phase 1 架构与存储升级：轻量设计列表/素材分页、压缩�
   assert.equal(fullList.status, 200);
   assert.ok(fullList.body.data[0]?.document?.pages, '?includeDocument=1 应返回完整文档');
 
-  // 2) GET /api/assets 分页查询
+  // 2) GET /api/assets 分页查询（先准备 6 条上传素材以验证分页与 hasMore）
+  for (let i = 0; i < 6; i += 1) {
+    const up = await apiRaw(server.base, 'POST', `/api/assets/upload?name=page-asset-${i}`, {
+      body: pngBuffer(),
+      contentType: 'image/png',
+    });
+    assert.equal(up.status, 201);
+  }
   const assetPage = await api(server.base, 'GET', '/assets?page=1&limit=5');
   assert.equal(assetPage.status, 200);
   assert.equal(assetPage.body.data.length, 5);

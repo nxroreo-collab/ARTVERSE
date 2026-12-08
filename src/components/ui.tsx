@@ -186,7 +186,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback((text: string, kind: ToastKind = 'info') => {
     const id = ++seq.current;
     setItems((prev) => [...prev, { id, kind, text }]);
-    window.setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 2800);
+    const duration = kind === 'error' ? 4600 : 3000;
+    window.setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), duration);
+  }, []);
+
+  const dismiss = useCallback((id: number) => {
+    setItems((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const dialogApi = useMemo<DialogApi>(
@@ -214,10 +219,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <DialogContext.Provider value={dialogApi}>
         {children}
         {activeDialog && <UnifiedDialogView dialog={activeDialog} onDone={() => setActiveDialog(null)} />}
-        <div className="toast-stack">
+        <div className="toast-stack" aria-live="polite">
           {items.map((t) => (
-            <div key={t.id} className={`toast ${t.kind}`}>
-              {t.kind === 'error' ? '⚠' : t.kind === 'ok' ? '✓' : '·'} {t.text}
+            <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
+              <span className="toast-icon" aria-hidden="true">
+                {t.kind === 'error' ? '!' : t.kind === 'ok' ? '✓' : 'i'}
+              </span>
+              <span className="toast-text">{t.text}</span>
+              <button type="button" className="toast-close" aria-label="关闭提示" onClick={() => dismiss(t.id)}>
+                ×
+              </button>
             </div>
           ))}
         </div>

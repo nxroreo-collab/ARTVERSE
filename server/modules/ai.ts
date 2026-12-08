@@ -435,10 +435,6 @@ aiRouter.post(
       const id = `ast_ref_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const filename = `${id}.${ext}`;
       fs.writeFileSync(path.join(UPLOAD_DIR, filename), buf);
-      db.prepare(
-        `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, NULL)`,
-      ).run(id, `参考图-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`, '参考图', '["参考图复刻"]', mimeType, buf.length, filename, nowIso(), 'internal');
       referenceAssetId = id;
       referenceUrl = `/uploads/${filename}`;
     }

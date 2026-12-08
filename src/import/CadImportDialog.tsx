@@ -242,7 +242,7 @@ export function CadImportDialog({
                   height: 260,
                   borderRadius: 'var(--r-md)',
                   border: '1px solid var(--c-line)',
-                  background: '#ffffff',
+                  background: previewSvg ? '#ffffff' : 'var(--c-surface-2)',
                   overflow: 'hidden',
                   display: 'grid',
                   placeItems: 'center',

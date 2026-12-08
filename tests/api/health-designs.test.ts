@@ -225,7 +225,7 @@ test('GET /api/health 返回 200 且 data.ok === true', async () => {
   assert.equal(typeof res.body.data.dataDir, 'string');
 });
 
-test('GET /api/workbench 返回齐全 stats，seed 之后有模板与内置素材', async () => {
+test('GET /api/workbench 返回齐全 stats，seed 之后有内置模板且统计字段齐全', async () => {
   const res = await api(server.base, 'GET', '/workbench');
   assert.equal(res.status, 200);
   const data = res.body.data;
@@ -235,7 +235,7 @@ test('GET /api/workbench 返回齐全 stats，seed 之后有模板与内置素�
     assert.ok(data.stats[key] >= 0, `stats.${key} 不应为负`);
   }
   assert.ok(data.stats.templates > 0, `seed 后模板数应 > 0，实际 ${data.stats.templates}`);
-  assert.ok(data.stats.assets > 0, `seed 后素材数应 > 0，实际 ${data.stats.assets}`);
+  assert.equal(data.stats.assets, 0, `清空旧素材种子后初始上传素材数应为 0，实际 ${data.stats.assets}`);
   assert.ok(Array.isArray(data.featuredTemplates) && data.featuredTemplates.length > 0, 'featuredTemplates 应为非空数组');
   assert.equal(data.featuredTemplates[0].document.schemaVersion, 3);
   assert.ok(Array.isArray(data.recentDesigns), 'recentDesigns 应为数组');

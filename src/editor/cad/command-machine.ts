@@ -74,92 +74,75 @@ export const CAD_COMMAND_META: Record<CadCommandKind, CadCommandMeta> = {
 export type ParsedAliasCommand =
   | { type: 'modal'; kind: CadCommandKind }
   | { type: 'tool'; tool: Tool }
-  | { type: 'action'; action: 'dim-h' | 'dim-v' | 'dim-both' };
+  | { type: 'action'; action: 'dim-h' | 'dim-v' | 'dim-both' | 'toggle-grid' | 'toggle-ortho' | 'toggle-polar' | 'toggle-osnap' };
 
-/** 解析底部 CAD 命令输入胶囊中的命令别名（大小写不敏感） */
+export interface CadAliasCatalogItem {
+  alias: string;
+  aliases: string[];
+  label: string;
+  desc: string;
+  command: ParsedAliasCommand;
+}
+
+/** 光标旁 CAD 动态命令自动补全词典 */
+export const CAD_ALIAS_CATALOG: CadAliasCatalogItem[] = [
+  { alias: 'L', aliases: ['l', 'line'], label: '直线', desc: '绘制精确长度与角度直线', command: { type: 'tool', tool: 'line' } },
+  { alias: 'PL', aliases: ['pl', 'pline', 'polyline'], label: '多段线', desc: '连续折线/圆弧绘制', command: { type: 'modal', kind: 'polyline' } },
+  { alias: 'C', aliases: ['c', 'ci', 'circle'], label: '画圆', desc: '指定圆心与半径/直径', command: { type: 'modal', kind: 'circle' } },
+  { alias: 'REC', aliases: ['rec', 'rect', 'r'], label: '矩形', desc: '两步或拖拽绘制矩形', command: { type: 'tool', tool: 'rect' } },
+  { alias: 'EL', aliases: ['el', 'ellipse'], label: '椭圆', desc: '绘制椭圆图形', command: { type: 'tool', tool: 'ellipse' } },
+  { alias: 'POL', aliases: ['pol', 'polygon'], label: '多边形', desc: '绘制正多边形/星形', command: { type: 'tool', tool: 'polygon' } },
+  { alias: 'T', aliases: ['t', 'text', 'txt'], label: '文字', desc: '创建 Word 富文本文本框', command: { type: 'tool', tool: 'text' } },
+  { alias: 'TB', aliases: ['tb', 'table'], label: '表格', desc: '快捷绘制 Excel 交互表格', command: { type: 'tool', tool: 'table' } },
+  { alias: 'PEN', aliases: ['pen'], label: '钢笔', desc: '贝塞尔曲线路径绘制', command: { type: 'tool', tool: 'pen' } },
+  { alias: 'M', aliases: ['m', 'move'], label: '移动', desc: '指定基点精确移动对象', command: { type: 'modal', kind: 'move' } },
+  { alias: 'CO', aliases: ['co', 'cp', 'copy'], label: '复制', desc: '连续定距精确复制', command: { type: 'modal', kind: 'copy' } },
+  { alias: 'RO', aliases: ['ro', 'rot', 'rotate'], label: '旋转', desc: '指定基点精确旋转', command: { type: 'modal', kind: 'rotate' } },
+  { alias: 'SC', aliases: ['sc', 'scale'], label: '缩放', desc: '指定基点按倍率缩放', command: { type: 'modal', kind: 'scale' } },
+  { alias: 'MI', aliases: ['mi', 'mirror'], label: '镜像', desc: '两点轴线对称镜像', command: { type: 'modal', kind: 'mirror' } },
+  { alias: 'O', aliases: ['o', 'of', 'offset'], label: '偏移', desc: '等距内外偏移轮廓', command: { type: 'modal', kind: 'offset' } },
+  { alias: 'F', aliases: ['f', 'fillet'], label: '倒圆角', desc: '输入圆角半径实时预览', command: { type: 'modal', kind: 'fillet' } },
+  { alias: 'CHA', aliases: ['cha', 'chamfer'], label: '倒斜角', desc: '输入斜角距离实时预览', command: { type: 'modal', kind: 'chamfer' } },
+  { alias: 'TR', aliases: ['tr', 'trim'], label: '修剪', desc: '剪除相交多余线段', command: { type: 'modal', kind: 'trim' } },
+  { alias: 'EX', aliases: ['ex', 'extend'], label: '延伸', desc: '将端点延伸至最近边界', command: { type: 'modal', kind: 'extend' } },
+  { alias: 'DI', aliases: ['di', 'dist', 'measure'], label: '测距', desc: '两点距离/ΔX/ΔY/角度', command: { type: 'modal', kind: 'measure' } },
+  { alias: 'AA', aliases: ['aa', 'area'], label: '面积/周长', desc: '测算对象或圈选净面积', command: { type: 'modal', kind: 'area' } },
+  { alias: 'DIM', aliases: ['dim', 'dimb'], label: '双向标注', desc: '添加水平+垂直工程尺寸', command: { type: 'action', action: 'dim-both' } },
+  { alias: 'DLI', aliases: ['dli', 'dimh'], label: '水平标注', desc: '添加水平工程尺寸线', command: { type: 'action', action: 'dim-h' } },
+  { alias: 'DIMV', aliases: ['dimv'], label: '垂直标注', desc: '添加垂直工程尺寸线', command: { type: 'action', action: 'dim-v' } },
+  { alias: 'GRID', aliases: ['grid', 'gr'], label: '网格开关', desc: '显示/隐藏画布自适应网格', command: { type: 'action', action: 'toggle-grid' } },
+  { alias: 'ORTHO', aliases: ['ortho', 'or'], label: '正交开关', desc: '开启/关闭正交 0°/90° 锁定', command: { type: 'action', action: 'toggle-ortho' } },
+  { alias: 'POLAR', aliases: ['polar'], label: '极轴开关', desc: '开启/关闭极轴角度追踪', command: { type: 'action', action: 'toggle-polar' } },
+  { alias: 'OSNAP', aliases: ['osnap', 'os'], label: '对象捕捉', desc: '开启/关闭几何特征点捕捉', command: { type: 'action', action: 'toggle-osnap' } },
+  { alias: 'V', aliases: ['v', 'select'], label: '选择工具', desc: '返回默认选择/移动工具', command: { type: 'tool', tool: 'select' } },
+];
+
+/** 按输入前缀检索匹配的 CAD 命令列表（精确匹配置顶，其次前缀匹配，再其次中文名匹配） */
+export function matchCadAliasCatalog(raw: string, limit = 6): CadAliasCatalogItem[] {
+  const q = raw.trim().toLowerCase();
+  if (!q) return CAD_ALIAS_CATALOG.slice(0, limit);
+  const scored: { item: CadAliasCatalogItem; score: number }[] = [];
+  for (const item of CAD_ALIAS_CATALOG) {
+    if (item.aliases.includes(q)) {
+      scored.push({ item, score: 0 });
+    } else if (item.aliases.some((a) => a.startsWith(q))) {
+      scored.push({ item, score: 1 });
+    } else if (item.label.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q)) {
+      scored.push({ item, score: 2 });
+    }
+  }
+  scored.sort((a, b) => a.score - b.score || a.item.alias.length - b.item.alias.length);
+  return scored.slice(0, limit).map((s) => s.item);
+}
+
+/** 解析 CAD 命令别名（大小写不敏感） */
 export function parseCadCommandAlias(raw: string): ParsedAliasCommand | null {
   const key = raw.trim().toLowerCase();
   if (!key) return null;
-  switch (key) {
-    case 'm':
-    case 'move':
-      return { type: 'modal', kind: 'move' };
-    case 'co':
-    case 'cp':
-    case 'copy':
-      return { type: 'modal', kind: 'copy' };
-    case 'ro':
-    case 'rot':
-    case 'rotate':
-      return { type: 'modal', kind: 'rotate' };
-    case 'sc':
-    case 'scale':
-      return { type: 'modal', kind: 'scale' };
-    case 'di':
-    case 'dist':
-    case 'measure':
-      return { type: 'modal', kind: 'measure' };
-    case 'mi':
-    case 'mirror':
-      return { type: 'modal', kind: 'mirror' };
-    case 'o':
-    case 'of':
-    case 'offset':
-      return { type: 'modal', kind: 'offset' };
-    case 'c':
-    case 'ci':
-    case 'circle':
-      return { type: 'modal', kind: 'circle' };
-    case 'pl':
-    case 'pline':
-    case 'polyline':
-      return { type: 'modal', kind: 'polyline' };
-    case 'f':
-    case 'fillet':
-      return { type: 'modal', kind: 'fillet' };
-    case 'cha':
-    case 'chamfer':
-      return { type: 'modal', kind: 'chamfer' };
-    case 'tr':
-    case 'trim':
-      return { type: 'modal', kind: 'trim' };
-    case 'ex':
-    case 'extend':
-      return { type: 'modal', kind: 'extend' };
-    case 'aa':
-    case 'area':
-      return { type: 'modal', kind: 'area' };
-    case 'dim':
-    case 'dimb':
-      return { type: 'action', action: 'dim-both' };
-    case 'dimh':
-    case 'dli':
-      return { type: 'action', action: 'dim-h' };
-    case 'dimv':
-      return { type: 'action', action: 'dim-v' };
-    case 'l':
-    case 'line':
-      return { type: 'tool', tool: 'line' };
-    case 'rec':
-    case 'rect':
-      return { type: 'tool', tool: 'rect' };
-    case 'el':
-    case 'ellipse':
-      return { type: 'tool', tool: 'ellipse' };
-    case 'pol':
-    case 'polygon':
-      return { type: 'tool', tool: 'polygon' };
-    case 'pen':
-      return { type: 'tool', tool: 'pen' };
-    case 't':
-    case 'text':
-      return { type: 'tool', tool: 'text' };
-    case 'v':
-    case 'select':
-      return { type: 'tool', tool: 'select' };
-    default:
-      return null;
+  for (const item of CAD_ALIAS_CATALOG) {
+    if (item.aliases.includes(key)) return item.command;
   }
+  return null;
 }
 
 export interface CadMeasureResult {

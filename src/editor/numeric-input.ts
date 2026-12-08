@@ -193,6 +193,12 @@ export interface CadShapeGeometryInput {
   cursor: { x: number; y: number };
   shiftKey: boolean;
   altKey: boolean;
+  /** CAD 正交模式（F8）：强制约束水平/垂直 0°/90°/180°/-90° */
+  ortho?: boolean;
+  /** CAD 极轴追踪（F10）：在容差范围内自动吸附步进角 */
+  polar?: boolean;
+  /** 极轴步进角（默认 15°） */
+  polarStepDeg?: number;
   /** 矩形/椭圆等为宽；直线为长度 */
   lockedFirst?: number | null;
   /** 矩形/椭圆等为高；直线为角度（度） */
@@ -206,6 +212,61 @@ export interface CadGeometryResult {
   lineDir: 'tlbr' | 'trbl';
   length: number;
   angleDeg: number;
+  guideKind?: 'none' | 'ortho' | 'polar' | 'locked-angle';
+  guideAngleDeg?: number | null;
+}
+
+/** 根据锚点与目标点，按正交（F8 / Shift）或极轴（F10）约束输出目标点坐标（供钢笔/自由绘图共用） */
+export function constrainPointWithOrtho(
+  anchor: { x: number; y: number },
+  target: { x: number; y: number },
+  opts: { ortho?: boolean; shiftKey?: boolean; polar?: boolean; polarStepDeg?: number; polarToleranceDeg?: number },
+): { point: { x: number; y: number }; guideKind: 'none' | 'ortho' | 'polar'; guideAngleDeg: number | null } {
+  const dx = target.x - anchor.x;
+  const dy = target.y - anchor.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-4) return { point: { x: round2(target.x), y: round2(target.y) }, guideKind: 'none', guideAngleDeg: null };
+
+  if (opts.ortho || opts.shiftKey) {
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const angle = dx < 0 ? 180 : 0;
+      return { point: { x: round2(target.x), y: round2(anchor.y) }, guideKind: 'ortho', guideAngleDeg: angle };
+    }
+    const angle = dy < 0 ? -90 : 90;
+    return { point: { x: round2(anchor.x), y: round2(target.y) }, guideKind: 'ortho', guideAngleDeg: angle };
+  }
+
+  if (opts.polar) {
+    const step = opts.polarStepDeg && opts.polarStepDeg > 0 ? opts.polarStepDeg : 15;
+    const tol = opts.polarToleranceDeg ?? 4;
+    const rawAngle = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const snapped = Math.round(rawAngle / step) * step;
+    if (Math.abs(rawAngle - snapped) <= tol) {
+      const a = normalizeDeg(snapped);
+      const rad = (a * Math.PI) / 180;
+      const proj = Math.max(0, dx * Math.cos(rad) + dy * Math.sin(rad));
+      return {
+        point: { x: round2(anchor.x + Math.cos(rad) * proj), y: round2(anchor.y + Math.sin(rad) * proj) },
+        guideKind: 'polar',
+        guideAngleDeg: a,
+      };
+    }
+  }
+
+  return { point: { x: round2(target.x), y: round2(target.y) }, guideKind: 'none', guideAngleDeg: null };
+}
+
+/** 缩放自适应网格主步长：无论缩放到 5% 还是 2000%，网格屏幕像素间距始终保持清晰可读 */
+export function computeAdaptiveGridStep(baseGrid: number, zoom: number, minScreenPx = 22): number {
+  let step = Math.max(1, baseGrid);
+  if (!Number.isFinite(zoom) || zoom <= 0) return step;
+  const factors = [2, 2.5, 2]; // 1 -> 2 -> 5 -> 10 -> 20 -> 50 -> 100 ...
+  let guard = 0;
+  while (step * zoom < minScreenPx && guard < 18) {
+    step *= factors[guard % 3];
+    guard += 1;
+  }
+  return round2(step);
 }
 
 function normalizeDeg(deg: number): number {
@@ -220,17 +281,44 @@ function normalizeDeg(deg: number): number {
  * - 矩形/椭圆/多边形/文字/图片：支持宽与高单独/联合锁定、Shift 1:1 正比、Alt 中心向外绘制
  */
 export function computeCadShapeGeometry(input: CadShapeGeometryInput): CadGeometryResult {
-  const { tool, start, cursor, shiftKey, altKey, lockedFirst, lockedSecond } = input;
+  const { tool, start, cursor, shiftKey, altKey, ortho = false, polar = false, polarStepDeg = 15, lockedFirst, lockedSecond } = input;
   const rawDx = cursor.x - start.x;
   const rawDy = cursor.y - start.y;
 
   if (tool === 'line') {
     const rawDist = Math.hypot(rawDx, rawDy);
     let angleDeg = rawDist > 1e-4 ? (Math.atan2(rawDy, rawDx) * 180) / Math.PI : 0;
+    let guideKind: 'none' | 'ortho' | 'polar' | 'locked-angle' = 'none';
+    let guideAngleDeg: number | null = null;
+    let projectedDist = rawDist;
+
     if (lockedSecond !== undefined && lockedSecond !== null && Number.isFinite(lockedSecond)) {
       angleDeg = lockedSecond;
+      guideKind = 'locked-angle';
+      guideAngleDeg = normalizeDeg(angleDeg);
+    } else if (ortho) {
+      if (Math.abs(rawDx) >= Math.abs(rawDy)) {
+        angleDeg = rawDx < -1e-6 ? 180 : 0;
+        projectedDist = Math.abs(rawDx);
+      } else {
+        angleDeg = rawDy < -1e-6 ? -90 : 90;
+        projectedDist = Math.abs(rawDy);
+      }
+      guideKind = 'ortho';
+      guideAngleDeg = normalizeDeg(angleDeg);
     } else if (shiftKey) {
       angleDeg = Math.round(angleDeg / 15) * 15;
+      guideKind = 'polar';
+      guideAngleDeg = normalizeDeg(angleDeg);
+    } else if (polar && rawDist > 1e-4 && polarStepDeg > 0) {
+      const snapped = Math.round(angleDeg / polarStepDeg) * polarStepDeg;
+      if (Math.abs(angleDeg - snapped) <= 4) {
+        angleDeg = snapped;
+        const radSnap = (angleDeg * Math.PI) / 180;
+        projectedDist = Math.max(0, rawDx * Math.cos(radSnap) + rawDy * Math.sin(radSnap));
+        guideKind = 'polar';
+        guideAngleDeg = normalizeDeg(angleDeg);
+      }
     }
     angleDeg = normalizeDeg(angleDeg);
     const rad = (angleDeg * Math.PI) / 180;
@@ -241,7 +329,7 @@ export function computeCadShapeGeometry(input: CadShapeGeometryInput): CadGeomet
     if (lockedFirst !== undefined && lockedFirst !== null && Number.isFinite(lockedFirst) && lockedFirst > 0) {
       totalLen = lockedFirst;
     } else {
-      totalLen = altKey ? rawDist * 2 : rawDist;
+      totalLen = altKey ? projectedDist * 2 : projectedDist;
     }
 
     let p1: { x: number; y: number };
@@ -271,10 +359,12 @@ export function computeCadShapeGeometry(input: CadShapeGeometryInput): CadGeomet
       lineDir,
       length: round2(totalLen),
       angleDeg,
+      guideKind,
+      guideAngleDeg,
     };
   }
 
-  // 矩形 / 椭圆 / 多边形 / 文字 / 图片框
+  // 矩形 / 椭圆 / 多边形 / 文字 / 图片框 / 表格
   const signX = rawDx < 0 ? -1 : 1;
   const signY = rawDy < 0 ? -1 : 1;
   const hasLockW = lockedFirst !== undefined && lockedFirst !== null && Number.isFinite(lockedFirst) && lockedFirst > 0;
@@ -283,7 +373,9 @@ export function computeCadShapeGeometry(input: CadShapeGeometryInput): CadGeomet
   let w = hasLockW ? lockedFirst! : altKey ? Math.abs(rawDx) * 2 : Math.abs(rawDx);
   let h = hasLockH ? lockedSecond! : altKey ? Math.abs(rawDy) * 2 : Math.abs(rawDy);
 
-  if (shiftKey && !(hasLockW && hasLockH)) {
+  // 正交模式或按住 Shift 时，矩形/椭圆/多边形可保持 1:1 规整正方/正圆（仅在未锁定双边时生效；文字与表格自由比例）
+  const forceSquare = (shiftKey || (ortho && (tool === 'rect' || tool === 'ellipse' || tool === 'polygon'))) && !(hasLockW && hasLockH);
+  if (forceSquare) {
     if (hasLockW) {
       h = w;
     } else if (hasLockH) {
@@ -316,5 +408,7 @@ export function computeCadShapeGeometry(input: CadShapeGeometryInput): CadGeomet
     lineDir: 'tlbr',
     length: round2(Math.hypot(rw, rh)),
     angleDeg: normalizeDeg((Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI),
+    guideKind: ortho ? 'ortho' : 'none',
+    guideAngleDeg: null,
   };
 }

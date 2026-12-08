@@ -110,6 +110,8 @@ interface RenderCtx {
   mode: 'screen' | 'export';
   /** 同一次渲染里多个画板会共用一段 SVG，必须给 id 加前缀避免冲突 */
   prefix: string;
+  /** 正在内联编辑中的节点 id（编辑态跳过 SVG 渲染，避免重影） */
+  hiddenNodeId?: string | null;
 }
 
 function nextId(ctx: RenderCtx, prefix: string): string {
@@ -188,21 +190,27 @@ function effectsMarkup(node: SceneNode, ctx: RenderCtx): string | undefined {
 
 interface LineSeg {
   text: string;
+  fontFamily: string;
   fontSize: number;
   fontWeight: number;
   color: string;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
+  highlight?: string;
+  script?: 'sub' | 'sup';
 }
 
 function segmentsForLine(node: TextNode, lineStart: number, lineEnd: number): LineSeg[] {
   const base: LineSeg = {
     text: '',
+    fontFamily: node.fontFamily,
     fontSize: node.fontSize,
     fontWeight: node.fontWeight,
     color: node.color,
     italic: node.italic,
     underline: node.underline,
+    strikethrough: node.strikethrough,
   };
   const runs = node.runs ?? [];
   if (runs.length === 0) return [{ ...base, text: node.text.slice(lineStart, lineEnd) }];
@@ -210,34 +218,58 @@ function segmentsForLine(node: TextNode, lineStart: number, lineEnd: number): Li
   const segs: LineSeg[] = [];
   let cursor = lineStart;
   while (cursor < lineEnd) {
-    const run = runs.find((r) => cursor >= r.start && cursor < r.end);
-    const boundary = run ? Math.min(lineEnd, run.end) : lineEnd;
-    const text = node.text.slice(cursor, boundary);
-    if (text) {
-      segs.push({
-        ...base,
-        text,
-        fontSize: run?.style.fontSize ?? base.fontSize,
-        fontWeight: run?.style.fontWeight ?? base.fontWeight,
-        color: run?.style.color ?? base.color,
-        italic: run?.style.italic ?? base.italic,
-        underline: run?.style.underline ?? base.underline,
-      });
+    const active = runs.filter((r) => cursor >= r.start && cursor < r.end);
+    let nextBoundary = lineEnd;
+    for (const r of runs) {
+      if (r.start > cursor && r.start < nextBoundary) nextBoundary = r.start;
+      if (r.end > cursor && r.end < nextBoundary) nextBoundary = r.end;
     }
-    cursor = boundary;
+    const text = node.text.slice(cursor, nextBoundary);
+    if (text) {
+      const merged: LineSeg = { ...base, text };
+      for (const r of active) {
+        if (r.style.fontFamily !== undefined) merged.fontFamily = r.style.fontFamily;
+        if (r.style.fontSize !== undefined) merged.fontSize = r.style.fontSize;
+        if (r.style.fontWeight !== undefined) merged.fontWeight = r.style.fontWeight;
+        if (r.style.color !== undefined) merged.color = r.style.color;
+        if (r.style.italic !== undefined) merged.italic = r.style.italic;
+        if (r.style.underline !== undefined) merged.underline = r.style.underline;
+        if (r.style.strikethrough !== undefined) merged.strikethrough = r.style.strikethrough;
+        if (r.style.highlight !== undefined) merged.highlight = r.style.highlight;
+        if (r.style.script !== undefined) merged.script = r.style.script;
+      }
+      segs.push(merged);
+    }
+    cursor = nextBoundary;
   }
   return segs;
 }
 
+function textDecorationAttr(underline?: boolean, strikethrough?: boolean): string {
+  const list: string[] = [];
+  if (underline) list.push('underline');
+  if (strikethrough) list.push('line-through');
+  return list.length ? `text-decoration="${list.join(' ')}"` : '';
+}
+
 function renderText(node: TextNode, _ctx: RenderCtx): string {
+  const pad = Math.max(0, node.padding ?? 0);
+  const innerX = node.x + pad;
+  const innerY = node.y + pad;
+  const innerW = Math.max(1, node.width - pad * 2);
+  const innerH = Math.max(1, node.height - pad * 2);
   const anchor = node.align === 'center' ? 'middle' : node.align === 'right' ? 'end' : 'start';
-  const tx = node.align === 'center' ? node.x + node.width / 2 : node.align === 'right' ? node.x + node.width : node.x;
+  const tx = node.align === 'center' ? innerX + innerW / 2 : node.align === 'right' ? innerX + innerW : innerX;
   const letterSpacing = node.letterSpacing ? ` letter-spacing="${num(node.letterSpacing)}"` : '';
+  const bgMarkup =
+    node.backgroundColor && node.backgroundColor !== 'transparent'
+      ? `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" fill="${escapeXml(node.backgroundColor)}" rx="${num(Math.min(4, pad))}"/>`
+      : '';
 
   // 沿路径
   if (node.pathId) {
     const href = `#${node.pathId}`;
-    return `<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
+    return `${bgMarkup}<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
   }
 
   // 原生竖排文字（自上而下、从右向左分列，精确逐字定位，100% 兼容 SVG/PNG/PDF 导出）
@@ -245,7 +277,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
     const stepY = node.fontSize * node.lineHeight + (node.letterSpacing ?? 0);
     const colW = node.fontSize * 1.25;
     const wrap = node.wrap !== false;
-    const maxPerCol = wrap && node.height > stepY ? Math.max(1, Math.floor(node.height / stepY)) : Infinity;
+    const maxPerCol = wrap && innerH > stepY ? Math.max(1, Math.floor(innerH / stepY)) : Infinity;
     const cols: string[][] = [];
     for (const para of node.text.split('\n')) {
       const chars = Array.from(para);
@@ -260,15 +292,15 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
     const totalCols = Math.max(1, cols.length);
     const startRightX =
       node.align === 'center'
-        ? node.x + node.width / 2 + ((totalCols - 1) * colW) / 2
+        ? innerX + innerW / 2 + ((totalCols - 1) * colW) / 2
         : node.align === 'left'
-          ? node.x + colW / 2 + (totalCols - 1) * colW
-          : node.x + node.width - colW / 2;
+          ? innerX + colW / 2 + (totalCols - 1) * colW
+          : innerX + innerW - colW / 2;
     const vSpans: string[] = [];
     cols.forEach((col, ci) => {
       const cx = startRightX - ci * colW;
       col.forEach((ch, ri) => {
-        const cy = node.y + node.fontSize * 0.88 + ri * stepY;
+        const cy = innerY + node.fontSize * 0.88 + ri * stepY;
         vSpans.push(`<tspan x="${num(cx)}" y="${num(cy)}">${escapeXml(ch)}</tspan>`);
       });
     });
@@ -278,53 +310,116 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
       : node.stroke
         ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
         : '';
-    return `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}" text-anchor="middle" xml:space="preserve">${vSpans.join('')}</text>`;
+    return `${bgMarkup}<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}" text-anchor="middle" xml:space="preserve">${vSpans.join('')}</text>`;
   }
 
   const wrap = node.wrap !== false;
-  const lines = wrap ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
+  const listStyle = node.listStyle ?? 'none';
+  const listPrefixW = listStyle === 'none' ? 0 : node.fontSize * 1.45;
+  const firstIndent = Math.max(0, node.textIndent ?? 0);
+  const effectiveWrapW = Math.max(node.fontSize, innerW - listPrefixW);
+  const lines = wrap ? wrapLines(node.text, effectiveWrapW, node.fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
   const lineH = node.fontSize * node.lineHeight;
   const para = node.paragraphSpacing ?? 0;
 
+  // 垂直对齐偏移
+  const totalParaBreaks = Math.max(0, node.text.split('\n').length - 1);
+  const contentH = lines.length * lineH + totalParaBreaks * para;
+  const vOffset =
+    node.verticalAlign === 'middle'
+      ? Math.max(0, (innerH - contentH) / 2)
+      : node.verticalAlign === 'bottom'
+        ? Math.max(0, innerH - contentH)
+        : 0;
+
   const tspans: string[] = [];
+  const highlights: string[] = [];
   let offset = 0;
+  let lastParaIndex = -1;
   lines.forEach((line, i) => {
     const segs = segmentsForLine(node, offset, offset + line.length);
-    // 段距按「本行之前已经历的段落数」累加，不能只判断有没有换行（3 段以上会少算）
-    const paragraphOffset = node.text.slice(0, offset).split('\n').length - 1;
-    const y = node.y + node.fontSize * 0.86 + i * lineH + paragraphOffset * para;
+    const paraIndex = node.text.slice(0, offset).split('\n').length - 1;
+    const isParaStart = paraIndex !== lastParaIndex;
+    lastParaIndex = paraIndex;
+
+    const indentX = isParaStart && node.align === 'left' ? firstIndent : 0;
+    const lineStartX =
+      node.align === 'center'
+        ? tx
+        : node.align === 'right'
+          ? tx
+          : innerX + listPrefixW + indentX;
+    const y = innerY + vOffset + node.fontSize * 0.86 + i * lineH + paraIndex * para;
+
+    // 列表符号 / 编号（仅段落首行）
+    if (isParaStart && listStyle !== 'none') {
+      const marker = listStyle === 'bullet' ? '•' : `${paraIndex + 1}.`;
+      const mx = node.align === 'right' ? innerX + innerW - listPrefixW : innerX;
+      tspans.push(`<tspan x="${num(mx)}" y="${num(y)}" fill="${escapeXml(node.color)}" font-weight="${node.fontWeight}">${escapeXml(marker)}</tspan>`);
+    }
+
+    // 计算整行渲染宽，用于渲染高亮底块（左/中/右对齐精确对位）
+    const segWidths = segs.map((s) => {
+      const fs = s.script ? s.fontSize * 0.68 : s.fontSize;
+      return textWidth(s.text, fs, s.fontWeight, s.fontFamily);
+    });
+    const totalLineW = segWidths.reduce((a, b) => a + b, 0);
+    let hlCursorX =
+      node.align === 'center'
+        ? lineStartX - totalLineW / 2
+        : node.align === 'right'
+          ? lineStartX - totalLineW
+          : lineStartX;
+
+    // 两端对齐（非段落末行且行宽未满时展开 textLength）
+    const isEndOfPara = offset + line.length >= node.text.length || node.text[offset + line.length] === '\n';
+    const justifyAttr =
+      node.align === 'justify' && !isEndOfPara && line.trim().length > 1 && totalLineW > effectiveWrapW * 0.45 && totalLineW < effectiveWrapW
+        ? ` textLength="${num(effectiveWrapW - indentX)}" lengthAdjust="spacing"`
+        : '';
+
     const inner = segs.length
       ? segs
-          .map((s) => {
+          .map((s, si) => {
+            const fs = s.script ? s.fontSize * 0.68 : s.fontSize;
+            const sw = segWidths[si];
+            if (s.highlight && s.highlight !== 'transparent' && sw > 0) {
+              highlights.push(
+                `<rect x="${num(hlCursorX)}" y="${num(y - s.fontSize * 0.84)}" width="${num(sw)}" height="${num(s.fontSize * 1.12)}" rx="${num(Math.max(1, s.fontSize * 0.08))}" fill="${escapeXml(s.highlight)}"/>`,
+              );
+            }
+            hlCursorX += sw;
+            const baselineDy = s.script === 'sup' ? -s.fontSize * 0.28 : s.script === 'sub' ? s.fontSize * 0.18 : 0;
             const attrs = [
-              `x="${num(tx)}"`,
-              `y="${num(y)}"`,
-              s.fontSize !== node.fontSize ? `font-size="${num(s.fontSize)}"` : '',
+              si === 0 ? `x="${num(lineStartX)}"` : '',
+              si === 0 ? `y="${num(y + baselineDy)}"` : baselineDy !== 0 ? `y="${num(y + baselineDy)}"` : '',
+              si === 0 && justifyAttr ? justifyAttr.trim() : '',
+              s.fontFamily !== node.fontFamily ? `font-family="${escapeXml(s.fontFamily)}"` : '',
+              fs !== node.fontSize ? `font-size="${num(fs)}"` : '',
               s.fontWeight !== node.fontWeight ? `font-weight="${s.fontWeight}"` : '',
               s.color !== node.color ? `fill="${escapeXml(s.color)}"` : '',
               s.italic ? 'font-style="italic"' : '',
-              s.underline ? 'text-decoration="underline"' : '',
+              textDecorationAttr(s.underline, s.strikethrough),
             ]
               .filter(Boolean)
               .join(' ');
             return `<tspan ${attrs}>${escapeXml(s.text)}</tspan>`;
           })
           .join('')
-      : `<tspan x="${num(tx)}" y="${num(y)}"> </tspan>`;
+      : `<tspan x="${num(lineStartX)}" y="${num(y)}"> </tspan>`;
     tspans.push(inner);
     offset += line.length;
-    // 跳过换行符
     if (node.text[offset] === '\n') offset += 1;
   });
 
   const fill = node.outlineOnly ? 'none' : escapeXml(node.color);
-  // 文字描边：paint-order="stroke fill" 让描边画在填充下面，避免字形被描边吃掉
   const strokeAttr = node.outlineOnly
     ? ` stroke="${escapeXml(node.color)}" stroke-width="${num(node.fontSize * 0.05)}"`
     : node.stroke
       ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
       : '';
-  return `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
+  const textMarkup = `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
+  return `${bgMarkup}${highlights.join('')}${textMarkup}`;
 }
 
 /**
@@ -389,6 +484,7 @@ function strokeAttrs(node: { stroke?: { color: string; width: number; dash?: num
 
 function renderNode(node: SceneNode, ctx: RenderCtx): string {
   if (node.visible === false) return '';
+  if (ctx.hiddenNodeId && node.id === ctx.hiddenNodeId) return '';
 
   switch (node.type) {
     case 'rect': {
@@ -487,38 +583,66 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       const rowHeights = node.rowHeights;
       const borderColor = escapeXml(node.borderColor ?? '#cbd5e1');
       const borderWidth = node.borderWidth ?? 1;
-      const fontSize = node.fontSize ?? 14;
+      const baseFontSize = node.fontSize ?? 14;
       const fontFamily = escapeXml(node.fontFamily ?? 'sans-serif');
       const headerFill = escapeXml(node.headerFill ?? '#1e293b');
       const headerColor = escapeXml(node.headerColor ?? '#ffffff');
       const cellColor = escapeXml(node.cellColor ?? '#0f172a');
+      const colOffsets: number[] = [];
+      let accX = node.x;
+      for (const cw of colWidths) {
+        colOffsets.push(accX);
+        accX += cw;
+      }
+      const rowOffsets: number[] = [];
+      let accY = node.y;
+      for (const rh of rowHeights) {
+        rowOffsets.push(accY);
+        accY += rh;
+      }
       const parts: string[] = [];
-      let cy = node.y;
-      rowHeights.forEach((rh, rIdx) => {
-        let cx = node.x;
+      rowHeights.forEach((_, rIdx) => {
         const isHeader = Boolean(node.headerRow && rIdx === 0);
         const isStripe = Boolean(node.striped && !isHeader && rIdx % 2 === 0);
-        colWidths.forEach((cw, cIdx) => {
+        colWidths.forEach((__, cIdx) => {
           const cell = node.cells[rIdx]?.[cIdx] ?? { text: '' };
+          if (cell.mergedInto) return;
+          const rSpan = Math.max(1, Math.min(rowHeights.length - rIdx, cell.rowSpan ?? 1));
+          const cSpan = Math.max(1, Math.min(colWidths.length - cIdx, cell.colSpan ?? 1));
+          const cx = colOffsets[cIdx];
+          const cy = rowOffsets[rIdx];
+          let cw = 0;
+          for (let k = 0; k < cSpan; k++) cw += colWidths[cIdx + k] ?? 0;
+          let rh = 0;
+          for (let k = 0; k < rSpan; k++) rh += rowHeights[rIdx + k] ?? 0;
           const bg = cell.fill ? escapeXml(cell.fill) : isHeader ? headerFill : isStripe ? '#f8fafc' : '#ffffff';
           const tc = cell.color ? escapeXml(cell.color) : isHeader ? headerColor : cellColor;
+          const fs = cell.fontSize ?? baseFontSize;
           parts.push(
             `<rect x="${num(cx)}" y="${num(cy)}" width="${num(cw)}" height="${num(rh)}" fill="${bg}"${borderWidth > 0 ? ` stroke="${borderColor}" stroke-width="${num(borderWidth)}"` : ''}/>`,
           );
           if (cell.text) {
             const align = cell.align ?? (isHeader ? 'center' : 'left');
+            const vAlign = cell.vAlign ?? 'middle';
             const anchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
-            const pad = Math.min(cw * 0.12, fontSize * 0.6);
+            const pad = Math.min(cw * 0.12, fs * 0.6);
             const tx = align === 'center' ? cx + cw / 2 : align === 'right' ? cx + cw - pad : cx + pad;
-            const ty = cy + rh / 2 + fontSize * 0.35;
+            const ty =
+              vAlign === 'top'
+                ? cy + pad + fs * 0.85
+                : vAlign === 'bottom'
+                  ? cy + rh - pad - fs * 0.15
+                  : cy + rh / 2 + fs * 0.35;
             const fw = cell.bold || isHeader ? 700 : 400;
+            const clipId = nextId(ctx, 'tc');
+            ctx.defs.push(`<clipPath id="${clipId}"><rect x="${num(cx + 1)}" y="${num(cy + 1)}" width="${num(Math.max(0.5, cw - 2))}" height="${num(Math.max(0.5, rh - 2))}"/></clipPath>`);
+            const italicAttr = cell.italic ? ' font-style="italic"' : '';
+            const underlineAttr = cell.underline ? ' text-decoration="underline"' : '';
             parts.push(
-              `<text x="${num(tx)}" y="${num(ty)}" fill="${tc}" font-size="${num(fontSize)}" font-family="${fontFamily}" font-weight="${fw}" text-anchor="${anchor}">${escapeXml(cell.text)}</text>`,
+              `<text clip-path="url(#${clipId})" x="${num(tx)}" y="${num(ty)}" fill="${tc}" font-size="${num(fs)}" font-family="${fontFamily}" font-weight="${fw}"${italicAttr}${underlineAttr} text-anchor="${anchor}">${escapeXml(cell.text)}</text>`,
             );
           }
-          cx += cw;
         });
-        cy += rh;
       });
       return `<g ${nodeCommonAttrs(node, ctx)}>${parts.join('')}</g>`;
     }
@@ -618,8 +742,9 @@ export function pageToSvgInner(
   doc: DesignDocument,
   mode: 'screen' | 'export' = 'screen',
   idPrefix = '',
+  hiddenNodeId?: string | null,
 ): { inner: string; defs: string[] } {
-  const ctx: RenderCtx = { doc, defs: [], seq: 0, mode, prefix: idPrefix };
+  const ctx: RenderCtx = { doc, defs: [], seq: 0, mode, prefix: idPrefix, hiddenNodeId };
   const bg = page.background;
   const bgMarkup =
     bg.kind === 'none'

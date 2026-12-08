@@ -9,7 +9,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, UPLOAD_DIR } from './db.ts';
-import { seedIfEmpty, seedIconsIfMissing } from './seed.ts';
+import { seedIfEmpty } from './seed.ts';
 import { errorMiddleware } from './lib/http.ts';
 import { parsePositiveInt } from './lib/config.ts';
 import { getLanAddresses, isLanBindHost } from './lib/network.ts';
@@ -40,11 +40,6 @@ bootstrapAuthFromEnv();
 const seeded = seedIfEmpty();
 if (seeded.seededTemplates || seeded.seededAssets) {
   console.log(`[seed] 写入内置模板 ${seeded.seededTemplates} 个、示例素材 ${seeded.seededAssets} 个`);
-}
-// 内置图标/贴纸按 id 幂等补齐（老库升级后也能拿到内容库）
-const icons = seedIconsIfMissing();
-if (icons.seededIcons || icons.seededStickers) {
-  console.log(`[seed] 补齐内置图标 ${icons.seededIcons} 个、贴纸 ${icons.seededStickers} 个`);
 }
 
 const app = express();

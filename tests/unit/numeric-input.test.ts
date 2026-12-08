@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeCadShapeGeometry, evaluateNumericExpr, formatCleanNumber } from '../../src/editor/numeric-input.ts';
+import {
+  computeAdaptiveGridStep,
+  computeCadShapeGeometry,
+  constrainPointWithOrtho,
+  evaluateNumericExpr,
+  formatCleanNumber,
+} from '../../src/editor/numeric-input.ts';
 
 test('formatCleanNumber：去除多余尾零与 -0，保留最多两位小数', () => {
   assert.equal(formatCleanNumber(100), '100');
@@ -128,4 +134,58 @@ test('computeCadShapeGeometry：直线四向 tlbr/trbl、长度+角度锁定与 
     altKey: false,
   });
   assert.equal(snapped.angleDeg, 15);
+});
+
+
+test('computeCadShapeGeometry：正交模式 (ortho=true) 对直线与形状绘制生效', () => {
+  // 水平偏斜 20° 的直线在正交模式下强制锁死 0° 纯水平线
+  const lineH = computeCadShapeGeometry({
+    tool: 'line',
+    start: { x: 100, y: 100 },
+    cursor: { x: 240, y: 140 },
+    shiftKey: false,
+    altKey: false,
+    ortho: true,
+  });
+  assert.equal(lineH.angleDeg, 0);
+  assert.equal(lineH.guideKind, 'ortho');
+  assert.equal(lineH.p2.y, 100);
+  assert.equal(lineH.p2.x, 240);
+
+  // 垂直偏斜直线强制锁死 90° 纯垂直线
+  const lineV = computeCadShapeGeometry({
+    tool: 'line',
+    start: { x: 100, y: 100 },
+    cursor: { x: 120, y: 260 },
+    shiftKey: false,
+    altKey: false,
+    ortho: true,
+  });
+  assert.equal(lineV.angleDeg, 90);
+  assert.equal(lineV.p2.x, 100);
+  assert.equal(lineV.p2.y, 260);
+
+  // 矩形在正交模式下自动 1:1 正方
+  const sq = computeCadShapeGeometry({
+    tool: 'rect',
+    start: { x: 0, y: 0 },
+    cursor: { x: 120, y: 60 },
+    shiftKey: false,
+    altKey: false,
+    ortho: true,
+  });
+  assert.equal(sq.rect.width, 120);
+  assert.equal(sq.rect.height, 120);
+});
+
+test('constrainPointWithOrtho & computeAdaptiveGridStep：钢笔正交约束与缩放自适应网格', () => {
+  const res = constrainPointWithOrtho({ x: 50, y: 50 }, { x: 180, y: 78 }, { ortho: true });
+  assert.deepEqual(res.point, { x: 180, y: 50 });
+  assert.equal(res.guideKind, 'ortho');
+
+  // 低缩放比时网格间距自动按 1-2-5 序列倍增，保证屏幕像素间距 >= 22px
+  const s1 = computeAdaptiveGridStep(10, 0.25, 22);
+  assert.ok(s1 * 0.25 >= 22, `期望 ${s1} * 0.25 >= 22`);
+  const s2 = computeAdaptiveGridStep(10, 4, 22);
+  assert.equal(s2, 10);
 });

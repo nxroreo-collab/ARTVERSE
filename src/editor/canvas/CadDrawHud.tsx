@@ -20,6 +20,9 @@ export interface CadDrawHudProps {
   secondLocked: boolean;
   activeField: 0 | 1;
   typingBuf: string;
+  ortho?: boolean;
+  polar?: boolean;
+  guideKind?: 'none' | 'ortho' | 'polar' | 'locked-angle';
 }
 
 export function CadDrawHud({
@@ -35,6 +38,9 @@ export function CadDrawHud({
   secondLocked,
   activeField,
   typingBuf,
+  ortho,
+  polar,
+  guideKind,
 }: CadDrawHudProps) {
   const isLine = tool === 'line';
   const label0 = isLine ? '长' : '宽';
@@ -45,8 +51,8 @@ export function CadDrawHud({
   const display0 = activeField === 0 && typingBuf !== '' ? typingBuf : formatCleanNumber(firstValue);
   const display1 = activeField === 1 && typingBuf !== '' ? typingBuf : formatCleanNumber(secondValue);
 
-  const hudW = 228;
-  const hudH = 56;
+  const hudW = 248;
+  const hudH = ortho || guideKind === 'polar' ? 76 : 56;
   const left = Math.max(12, Math.min(Math.max(12, areaW - hudW - 12), screenX + 18));
   const top = Math.max(30, Math.min(Math.max(30, areaH - hudH - 16), screenY + 18));
 
@@ -56,6 +62,15 @@ export function CadDrawHud({
       data-cad-hud="1"
       style={{ left, top }}
     >
+      {(ortho || (polar && guideKind === 'polar')) && (
+        <div className="cad-hud-head">
+          <span className="cad-hud-cmd">{tool === 'line' ? '直线' : tool === 'table' ? '表格' : '绘制'}</span>
+          <div className="cad-hud-badges">
+            {ortho && <span className="cad-hud-badge tone-cyan">正交</span>}
+            {!ortho && polar && guideKind === 'polar' && <span className="cad-hud-badge tone-cyan">极轴</span>}
+          </div>
+        </div>
+      )}
       <div className="cad-hud-row">
         <div
           className={`cad-hud-cell${activeField === 0 ? ' active' : ''}${firstLocked ? ' locked' : ''}`}

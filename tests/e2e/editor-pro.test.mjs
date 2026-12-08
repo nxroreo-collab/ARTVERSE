@@ -91,20 +91,20 @@ test('参考线系统：拖出、单次撤销、拖回标尺删除与预设生�
 }));
 
 test('画布辅助：网格精确世界坐标渲染与轮廓线框模式', step(page, '网格与线框模式', async () => {
-  // 点击快捷按钮开启网格
-  await page.clickText('网格', { scope: '.ctx-quick-toggles button' });
+  // 点击底栏网格开关开启网格
+  await page.clickSelector('[data-grid-toggle-btn="1"]');
   await page.waitFor(`!!document.querySelector('[data-grid-overlay]')`, { label: '网格显示' });
   const patternWidth = await page.eval(`Number(document.querySelector('#grid-pattern')?.getAttribute('width') ?? 0)`);
   assert.equal(patternWidth, 10, '网格 pattern 宽度应精确等于世界坐标网格步长 10（不再受 zoom² 变形）');
   // 关闭网格
-  await page.clickText('网格', { scope: '.ctx-quick-toggles button' });
+  await page.clickSelector('[data-grid-toggle-btn="1"]');
 
   // 切换轮廓线框模式 (Ctrl+Shift+O)
-  await page.clickText('线框', { scope: '.ctx-quick-toggles button' });
+  await page.clickText('线框', { scope: '.board-dock button' });
   await page.waitFor(`document.querySelector('.canvas-area').classList.contains('outline-mode') && !!document.querySelector('[data-outline-badge]')`, {
     label: '轮廓线框模式激活',
   });
-  await page.clickText('线框', { scope: '.ctx-quick-toggles button' });
+  await page.clickText('线框', { scope: '.board-dock button' });
   await page.waitFor(`!document.querySelector('.canvas-area').classList.contains('outline-mode')`, {
     label: '退出轮廓线框模式',
   });

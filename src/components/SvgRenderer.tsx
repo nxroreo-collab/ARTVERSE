@@ -2,21 +2,36 @@
  * 屏幕渲染层：直接复用 src/render/svg.ts 的序列化结果。
  * 这样编辑器、缩略图、导出三者永远一致。
  */
-import { useId, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import type { DesignDocument, Page } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
 import { pageToSvgInner } from '../render/svg.ts';
 
-export function PageSvg({ page, doc, idPrefix }: { page: Page; doc: DesignDocument; idPrefix?: string }) {
+export const PageSvg = memo(function PageSvg({
+  page,
+  doc,
+  idPrefix,
+  hiddenNodeId,
+}: {
+  page: Page;
+  doc: DesignDocument;
+  idPrefix?: string;
+  hiddenNodeId?: string | null;
+}) {
   const prefix = idPrefix ?? `${page.id}_`;
-  const { inner, defs } = useMemo(() => pageToSvgInner(page, doc, 'screen', prefix), [page, doc, prefix]);
+  const { inner, defs } = useMemo(
+    () => pageToSvgInner(page, doc, 'screen', prefix, hiddenNodeId),
+    [page, doc, prefix, hiddenNodeId],
+  );
+  const defsMarkup = useMemo(() => ({ __html: defs.join('') }), [defs]);
+  const innerMarkup = useMemo(() => ({ __html: inner }), [inner]);
   return (
     <>
-      <defs dangerouslySetInnerHTML={{ __html: defs.join('') }} />
-      <g dangerouslySetInnerHTML={{ __html: inner }} />
+      <defs dangerouslySetInnerHTML={defsMarkup} />
+      <g dangerouslySetInnerHTML={innerMarkup} />
     </>
   );
-}
+});
 
 /** 全部画板（编辑器画布用） */
 export function AllPagesSvg({ doc }: { doc: DesignDocument }) {

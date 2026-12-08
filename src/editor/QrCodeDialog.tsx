@@ -114,12 +114,13 @@ export function QrCodeDialog({ page, unit, onInsert, onClose }: QrCodeDialogProp
 
         <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr', gap: 14, alignItems: 'center' }}>
           <div
+            className={!qr || !withCard ? 'asset-thumb-surface' : undefined}
             style={{
               width: 150,
               height: 150,
               borderRadius: 'var(--r-md)',
               border: '1px solid var(--c-line)',
-              background: withCard ? bgColor : 'repeating-conic-gradient(#e2e8f0 0% 25%, #f8fafc 0% 50%) 50% / 14px 14px',
+              ...(qr && withCard ? { background: bgColor } : {}),
               display: 'grid',
               placeItems: 'center',
               padding: 8,
