@@ -21,7 +21,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, reopenDatabase } from '../db.ts';
 import { seedIconsIfMissing, seedIfEmpty } from '../seed.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
-import { readZip as parseZipRaw, type ReadZipEntry } from '../lib/zip.ts';
+import { readZip as parseZipRaw, type ReadZipEntry, type ReadZipOptions } from '../lib/zip.ts';
+import { sanitizeSvg } from '../lib/svg-sanitize.ts';
 
 const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
 
@@ -171,9 +172,9 @@ export type { ReadZipEntry };
 /**
  * 解析 zip：委托给无 DB 副作用的 server/lib/zip.ts，并把格式错误统一映射为 400 VALIDATION_FAILED。
  */
-export function readZip(buf: Buffer): ReadZipEntry[] {
+export function readZip(buf: Buffer, opts?: ReadZipOptions): ReadZipEntry[] {
   try {
-    return parseZipRaw(buf);
+    return parseZipRaw(buf, opts);
   } catch (err) {
     throw badRequest(err instanceof Error ? err.message : '无效的 zip 备份文件');
   }
@@ -415,6 +416,122 @@ backupRouter.get(
 
 /* ------------------------------------------------------------------ POST /restore */
 
+const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
+const ALLOWED_RESTORE_UPLOAD_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'svg',
+  'avif',
+  'bmp',
+  'ttf',
+  'otf',
+  'woff',
+  'woff2',
+  'json',
+]);
+
+/** 在关闭现有数据库之前，用临时库实例校验待恢复的 artverse.db 完整性与基本结构 */
+function validateRestoreDatabase(dbData: Buffer): void {
+  if (dbData.length < 16 || !dbData.subarray(0, 16).equals(SQLITE_MAGIC)) {
+    throw badRequest('备份包中的 artverse.db 不是有效的 SQLite 数据库文件');
+  }
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const tmpFile = path.join(TMP_DIR, `restore-check-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
+  let conn: DatabaseSync | null = null;
+  try {
+    fs.writeFileSync(tmpFile, dbData);
+    conn = new DatabaseSync(tmpFile);
+    const checkRow = conn.prepare('PRAGMA quick_check').get() as Record<string, unknown> | undefined;
+    const checkVal = checkRow ? String(Object.values(checkRow)[0] ?? '') : '';
+    if (checkVal.toLowerCase() !== 'ok') {
+      throw badRequest(`备份包中的数据库完整性校验失败（${checkVal || 'unknown'}）`);
+    }
+    const designsTable = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'designs'").get();
+    if (!designsTable) {
+      throw badRequest('备份包中的数据库缺少 designs 表，不是有效的绘界备份');
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw badRequest(`备份包中的数据库无法打开或已损坏：${err instanceof Error ? err.message : '未知错误'}`);
+  } finally {
+    if (conn) {
+      try {
+        conn.close();
+      } catch {
+        /* 忽略关闭错误 */
+      }
+    }
+    for (const suffix of ['', '-wal', '-shm'] as const) {
+      try {
+        if (fs.existsSync(`${tmpFile}${suffix}`)) fs.rmSync(`${tmpFile}${suffix}`, { force: true });
+      } catch {
+        /* 忽略临时文件清理错误 */
+      }
+    }
+  }
+}
+
+/** 将 staging 目录内容移动至目标目录（优先 rename，跨盘失败则 copy + 删除） */
+function moveDirContents(srcDir: string, destDir: string): void {
+  if (!fs.existsSync(srcDir)) return;
+  const items = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const item of items) {
+    const src = path.join(srcDir, item.name);
+    const dest = path.join(destDir, item.name);
+    if (item.isDirectory()) {
+      fs.mkdirSync(dest, { recursive: true });
+      moveDirContents(src, dest);
+      try {
+        fs.rmdirSync(src);
+      } catch {
+        /* 忽略空目录清理错误 */
+      }
+    } else if (item.isFile()) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      try {
+        fs.renameSync(src, dest);
+      } catch {
+        fs.copyFileSync(src, dest);
+        fs.rmSync(src, { force: true });
+      }
+    }
+  }
+}
+
+/** 恢复中途失败时，从 preBackupDir 回滚数据库与素材文件并重新打开数据库连接 */
+function rollbackFromPreBackup(preBackupDir: string): void {
+  try {
+    closeDatabase();
+  } catch {
+    /* 忽略关闭异常 */
+  }
+  for (const suffix of ['-wal', '-shm'] as const) {
+    const p = `${DB_FILE}${suffix}`;
+    if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+  }
+  const backupDb = path.join(preBackupDir, 'artverse.db');
+  if (existsFile(backupDb)) {
+    fs.copyFileSync(backupDb, DB_FILE);
+  }
+  for (const suffix of ['-wal', '-shm'] as const) {
+    const src = path.join(preBackupDir, `artverse.db${suffix}`);
+    if (existsFile(src)) fs.copyFileSync(src, `${DB_FILE}${suffix}`);
+  }
+  clearUploads();
+  const backupUploads = path.join(preBackupDir, 'uploads');
+  if (fs.existsSync(backupUploads)) {
+    fs.cpSync(backupUploads, UPLOAD_DIR, { recursive: true, force: true });
+  }
+  const backupRaster = path.join(preBackupDir, 'raster');
+  if (fs.existsSync(backupRaster)) {
+    fs.cpSync(backupRaster, RASTER_DIR, { recursive: true, force: true });
+  }
+  reopenDatabase();
+}
+
 backupRouter.post(
   '/restore',
   express.raw({ type: () => true, limit: MAX_BACKUP_BYTES }),
@@ -428,65 +545,98 @@ backupRouter.post(
       ?? entries.find((e) => e.name.replace(/\\/g, '/').endsWith('/artverse.db'));
     if (!dbEntry) throw badRequest('备份包中缺少 artverse.db，无法恢复');
 
-    const uploadEntries = entries
-      .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
-      .filter((e) => e.rel.startsWith('uploads/') && e.rel.length > 'uploads/'.length)
-      .map((e) => ({ rel: e.rel.slice('uploads/'.length), data: e.data }));
-    const rasterEntries = entries
-      .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
-      .filter((e) => e.rel.startsWith('raster/') && e.rel.length > 'raster/'.length)
-      .map((e) => ({ rel: e.rel.slice('raster/'.length), data: e.data }));
-    const uploadTargets = uploadEntries.map((e) => resolveSafeTarget(UPLOAD_DIR, e.rel));
-    const rasterTargets = rasterEntries.map((e) => resolveSafeTarget(RASTER_DIR, e.rel));
-
-    // 先备份当前数据，再动任何文件
-    const preBackupDir = createLocalBackup();
-    checkpoint();
+    // 在关闭现有库之前先校验备份库完整性
+    validateRestoreDatabase(dbEntry.data);
 
     const warnings: string[] = [];
     if (entries.some((e) => e.name.replace(/\\/g, '/') === 'artverse.db-wal')) {
       warnings.push('备份包内含有 artverse.db-wal（未落盘的数据库增量），恢复时已忽略；如果恢复后数据不全，请用备份方工具的完整快照重试');
     }
 
-    // 关键：在替换数据库文件前先安全关闭 SQLite 连接（释放 Windows 文件锁），替换后再自动重连并跑幂等迁移
+    const rawUploadEntries = entries
+      .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
+      .filter((e) => e.rel.startsWith('uploads/') && e.rel.length > 'uploads/'.length)
+      .map((e) => ({ rel: e.rel.slice('uploads/'.length), data: e.data }));
+    const uploadEntries: { rel: string; data: Buffer }[] = [];
+    for (const item of rawUploadEntries) {
+      const ext = path.posix.extname(item.rel).slice(1).toLowerCase();
+      if (!ALLOWED_RESTORE_UPLOAD_EXTS.has(ext)) {
+        warnings.push(`已跳过不支持的上传文件类型：uploads/${item.rel}`);
+        continue;
+      }
+      const data = ext === 'svg' ? Buffer.from(sanitizeSvg(item.data.toString('utf8')), 'utf8') : item.data;
+      uploadEntries.push({ rel: item.rel, data });
+    }
+
+    const rasterEntries = entries
+      .map((e) => ({ rel: e.name.replace(/\\/g, '/'), data: e.data }))
+      .filter((e) => e.rel.startsWith('raster/') && e.rel.length > 'raster/'.length)
+      .map((e) => ({ rel: e.rel.slice('raster/'.length), data: e.data }));
+
+    fs.mkdirSync(TMP_DIR, { recursive: true });
+    const stagingDir = path.join(TMP_DIR, `restore-stage-${timestamp()}-${Math.random().toString(36).slice(2, 8)}`);
+    const stagingUploadsDir = path.join(stagingDir, 'uploads');
+    const stagingRasterDir = path.join(stagingDir, 'raster');
+
     let reopenedCleanly = false;
     let replace: { method: string };
+    let preBackupDir = '';
+
     try {
-      closeDatabase();
-      replace = replaceDatabase(dbEntry.data);
-
-      for (const suffix of ['-wal', '-shm'] as const) {
-        const p = `${DB_FILE}${suffix}`;
-        if (!fs.existsSync(p)) continue;
-        try {
-          fs.rmSync(p, { force: true });
-        } catch {
-          warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用）`);
-        }
-      }
-
-      warnings.push(...clearUploads());
-      for (let i = 0; i < uploadEntries.length; i++) {
-        const dest = uploadTargets[i];
+      // 先在 staging 目录校验路径并落盘所有待恢复素材
+      fs.mkdirSync(stagingUploadsDir, { recursive: true });
+      fs.mkdirSync(stagingRasterDir, { recursive: true });
+      for (const item of uploadEntries) {
+        const dest = resolveSafeTarget(stagingUploadsDir, item.rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, uploadEntries[i].data);
+        fs.writeFileSync(dest, item.data);
       }
-      for (let i = 0; i < rasterEntries.length; i++) {
-        const dest = rasterTargets[i];
+      for (const item of rasterEntries) {
+        const dest = resolveSafeTarget(stagingRasterDir, item.rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, rasterEntries[i].data);
+        fs.writeFileSync(dest, item.data);
       }
 
-      reopenDatabase();
-      reopenedCleanly = true;
-    } catch (err) {
-      // 若途中失败，尝试重新打开现有库避免服务陷入半关闭状态
+      // 先备份当前数据，再动任何文件
+      preBackupDir = createLocalBackup();
+      checkpoint();
+
+      // 关键：在替换数据库文件前先安全关闭 SQLite 连接（释放 Windows 文件锁），替换后再自动重连并跑幂等迁移
       try {
+        closeDatabase();
+        replace = replaceDatabase(dbEntry.data);
+
+        for (const suffix of ['-wal', '-shm'] as const) {
+          const p = `${DB_FILE}${suffix}`;
+          if (!fs.existsSync(p)) continue;
+          try {
+            fs.rmSync(p, { force: true });
+          } catch {
+            warnings.push(`无法删除旧 ${path.basename(p)}（文件被占用）`);
+          }
+        }
+
+        warnings.push(...clearUploads());
+        moveDirContents(stagingUploadsDir, UPLOAD_DIR);
+        moveDirContents(stagingRasterDir, RASTER_DIR);
+
         reopenDatabase();
-      } catch {
-        /* 忽略二次异常 */
+        reopenedCleanly = true;
+      } catch (err) {
+        // 若替换数据库/素材或 reopenDatabase 失败，从 preBackupDir 回滚
+        try {
+          rollbackFromPreBackup(preBackupDir);
+        } catch {
+          /* 忽略回滚二次异常 */
+        }
+        throw err;
       }
-      throw err;
+    } finally {
+      try {
+        if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        /* 忽略 staging 目录清理错误 */
+      }
     }
 
     console.log(`[backup] 从备份恢复：db ${dbEntry.data.length} 字节（${replace.method}，reopened=${reopenedCleanly}），素材 ${uploadEntries.length} 个，像素图层 ${rasterEntries.length} 个，恢复前备份 ${preBackupDir}`);

@@ -129,12 +129,24 @@ function isSafeFragmentOrImageHref(rawValue: string, tagLower: string): boolean 
   return false;
 }
 
+function decodeCssEscapes(css: string): string {
+  // 还原 CSS 反斜杠十六进制转义（如 `\75 rl(`）与单字符转义（如 `\u\r\l(`）
+  return css.replace(/\\([0-9a-fA-F]{1,6})\s?|\\([^\r\n\f0-9a-fA-F])/g, (_m, hex?: string, ch?: string) => {
+    if (hex) {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    }
+    return ch ?? '';
+  });
+}
+
 function sanitizeCssText(css: string): string {
-  let out = decodeEntities(css);
+  let out = decodeCssEscapes(decodeEntities(css));
   // 去除 CSS 注释避免拆分关键词
   out = out.replace(/\/\*[\s\S]*?\*\//g, '');
   // 剔除 @import / @charset / behavior / -moz-binding / expression() / javascript:
   out = out.replace(/@import\b[^;]*(;|$)/gi, '');
+  out = out.replace(/@charset\b[^;]*(;|$)/gi, '');
   out = out.replace(/expression\s*\([^)]*\)/gi, '');
   out = out.replace(/(?:behavior|-moz-binding)\s*:[^;]*(;|$)/gi, '');
   out = out.replace(/javascript\s*:/gi, '');
@@ -147,7 +159,11 @@ function sanitizeCssText(css: string): string {
     }
     return 'none';
   });
-  return out;
+  return out.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeTextChunk(text: string): string {
+  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function escapeAttrValue(value: string): string {
@@ -211,18 +227,28 @@ function sanitizeAttributes(rawAttrs: string, tagLower: string): string {
 export function sanitizeSvg(source: string): string {
   if (!source) return '';
 
-  // 1. 清除 XML 声明/处理指令、DOCTYPE/ENTITY 声明、注释与 CDATA 包装
-  let input = source
-    .replace(/<\?[\s\S]*?\?>/g, '')
-    .replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\])?>/gi, '')
-    .replace(/<!ENTITY[\s\S]*?>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
+  // 1. 先循环删除注释直到不动点，防止嵌套注释拼接还原出 `<!DOCTYPE` / `<!ENTITY`
+  let input = source;
+  let prev: string;
+  do {
+    prev = input;
+    input = input.replace(/<!--[\s\S]*?-->/g, '');
+  } while (input !== prev);
+
+  // 清除 CDATA 包装、XML 声明/处理指令、DOCTYPE/ENTITY 声明；若仍残留 `<!` 或 `<?` 则全部转义
+  input = input
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, (_m, body: string) =>
       body.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    );
+    )
+    .replace(/<\?[\s\S]*?\?>/g, '')
+    .replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\])?>/gi, '')
+    .replace(/<!ENTITY[\s\S]*?>/gi, '');
+  if (/<!|<\?/.test(input)) {
+    input = input.replace(/<([!?])/g, '&lt;$1');
+  }
 
-  // 2. 扫描标签流：裁剪高危子树、过滤非白名单标签、清洗属性与 <style> 内容
-  const tokenRe = /<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g;
+  // 2. 扫描标签流：裁剪高危子树、过滤非白名单标签、清洗属性与 <style> 内容（支持 `/` 作为标签名后属性分隔）
+  const tokenRe = /<(\/?)([a-zA-Z][\w:.-]*)((?:(?:\s+|\/(?!>))[^<>]*?)?)(\/?)>/g;
   let out = '';
   let lastIndex = 0;
   let dropDepth = 0;
@@ -239,7 +265,7 @@ export function sanitizeSvg(source: string): string {
       if (inStyle) {
         styleBuf += textChunk;
       } else {
-        out += textChunk;
+        out += escapeTextChunk(textChunk);
       }
     }
 
@@ -277,11 +303,12 @@ export function sanitizeSvg(source: string): string {
       continue;
     }
 
-    // <style> 标签特殊处理：消毒内部 CSS
+    // <style> 标签特殊处理：消毒内部 CSS，并拒绝任何残留 `<`
     if (tagLower === 'style') {
       if (isClose) {
         if (inStyle) {
-          out += `${sanitizeCssText(styleBuf)}</style>`;
+          const cleanedCss = sanitizeCssText(styleBuf);
+          out += `${cleanedCss.includes('<') ? '' : cleanedCss}</style>`;
           styleBuf = '';
           inStyle = false;
         }
@@ -306,9 +333,10 @@ export function sanitizeSvg(source: string): string {
   const tail = input.slice(lastIndex);
   if (dropDepth === 0) {
     if (inStyle) {
-      out += `${sanitizeCssText(styleBuf + tail)}</style>`;
+      const cleanedCss = sanitizeCssText(styleBuf + tail);
+      out += `${cleanedCss.includes('<') ? '' : cleanedCss}</style>`;
     } else {
-      out += tail;
+      out += escapeTextChunk(tail);
     }
   }
 

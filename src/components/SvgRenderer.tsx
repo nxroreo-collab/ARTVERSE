@@ -18,7 +18,7 @@ export const PageSvg = memo(function PageSvg({
   idPrefix?: string;
   hiddenNodeId?: string | null;
 }) {
-  const prefix = idPrefix ?? `${page.id}_`;
+  const prefix = (idPrefix ?? `${page.id}_`).replace(/[^a-zA-Z0-9_-]/g, '');
   const { inner, defs } = useMemo(
     () => pageToSvgInner(page, doc, 'screen', prefix, hiddenNodeId),
     [page, doc, prefix, hiddenNodeId],
@@ -38,7 +38,7 @@ export function AllPagesSvg({ doc }: { doc: DesignDocument }) {
   return (
     <>
       {doc.pages.map((page) => (
-        <PageSvg key={page.id} page={page} doc={doc} idPrefix={`${page.id}_`} />
+        <PageSvg key={page.id} page={page} doc={doc} idPrefix={`${page.id.replace(/[^a-zA-Z0-9_-]/g, '')}_`} />
       ))}
     </>
   );
@@ -62,7 +62,7 @@ export function PageThumb({ doc, pageIndex }: { doc: DesignDocument; pageIndex: 
 export function DocumentPreview({ doc, className }: { doc: DesignDocument; className?: string }) {
   const box = useMemo(() => contentBounds(doc), [doc]);
   const pad = Math.max(1, Math.max(box.width, box.height) * 0.02);
-  const parts = useMemo(() => doc.pages.map((p) => pageToSvgInner(p, doc, 'screen', `${p.id}_`)), [doc]);
+  const parts = useMemo(() => doc.pages.map((p) => pageToSvgInner(p, doc, 'screen', `${p.id.replace(/[^a-zA-Z0-9_-]/g, '')}_`)), [doc]);
 
   if (doc.pages.length === 0) return <div className={`thumb ${className ?? ''}`} />;
 

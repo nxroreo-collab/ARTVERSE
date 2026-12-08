@@ -93,8 +93,17 @@ console.log(`[OK]   Node.js 运行时：${process.version}`);
 const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 if (!fs.existsSync(viteBin)) {
   console.log('[INFO] 未检测到完整依赖，正在自动执行 npm install ...');
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const install = spawnSync(npmCmd, ['install'], { cwd: ROOT, stdio: 'inherit' });
+  let install;
+  if (process.platform === 'win32') {
+    const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (fs.existsSync(npmCli)) {
+      install = spawnSync(process.execPath, [npmCli, 'install'], { cwd: ROOT, stdio: 'inherit' });
+    } else {
+      install = spawnSync('npm.cmd', ['install'], { cwd: ROOT, stdio: 'inherit', shell: true });
+    }
+  } else {
+    install = spawnSync('npm', ['install'], { cwd: ROOT, stdio: 'inherit' });
+  }
   if (install.status !== 0) {
     console.error('[FAIL] 依赖安装失败，请检查网络连接后重试。');
     process.exit(1);

@@ -141,12 +141,26 @@ export interface ReadZipEntry {
   data: Buffer;
 }
 
+export interface ReadZipOptions {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+}
+
+const DEFAULT_MAX_ENTRIES = 10_000;
+const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+
 /**
  * 解析 ZIP：从 EOCD 定位中央目录并按 local header 偏移提取数据，支持 STORE 与 DEFLATE。
  * 纯函数实现（无 Express/DB 副作用），供 backup 模块与测试共同复用。
  */
-export function readZip(buf: Buffer): ReadZipEntry[] {
+export function readZip(buf: Buffer, opts?: ReadZipOptions): ReadZipEntry[] {
   if (!Buffer.isBuffer(buf) || buf.length < 22) throw new Error('不是有效的 zip：文件太小');
+
+  const maxEntries = opts?.maxEntries ?? DEFAULT_MAX_ENTRIES;
+  const maxEntryBytes = opts?.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES;
+  const maxTotalBytes = opts?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
 
   let eocd = -1;
   const scanFrom = Math.max(0, buf.length - 22 - 0xffff);
@@ -159,27 +173,47 @@ export function readZip(buf: Buffer): ReadZipEntry[] {
   if (eocd < 0) throw new Error('不是有效的 zip：找不到中央目录');
 
   const total = buf.readUInt16LE(eocd + 10);
+  if (total > maxEntries) throw new Error(`zip 条目数超过上限（${maxEntries}）`);
   const cdSize = buf.readUInt32LE(eocd + 12);
   const cdOffset = buf.readUInt32LE(eocd + 16);
   if (cdOffset + cdSize > buf.length) throw new Error('zip 文件结构损坏（中央目录越界）');
 
   const entries: ReadZipEntry[] = [];
+  let totalBytes = 0;
   let p = cdOffset;
   for (let i = 0; i < total; i++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) {
       throw new Error('zip 中央目录损坏');
     }
     const method = buf.readUInt16LE(p + 10);
+    const crc = buf.readUInt32LE(p + 16);
     const compSize = buf.readUInt32LE(p + 20);
+    const uncompSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
+    const extAttr = buf.readUInt32LE(p + 38);
     const localOffset = buf.readUInt32LE(p + 42);
+
+    if (p + 46 + nameLen + extraLen + commentLen > buf.length) {
+      throw new Error('zip 中央目录越界');
+    }
 
     const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
     p += 46 + nameLen + extraLen + commentLen;
 
     if (!name || name.endsWith('/')) continue;
+    // 跳过 Unix 符号链接条目（S_IFLNK = 0o120000）
+    if (((extAttr >>> 16) & 0o170000) === 0o120000) continue;
+
+    if (uncompSize > maxEntryBytes) {
+      throw new Error(`zip 条目大小超过单文件上限（${maxEntryBytes} 字节）：${name}`);
+    }
+    const remaining = maxTotalBytes - totalBytes;
+    if (uncompSize > remaining) {
+      throw new Error(`zip 解压总大小超过上限（${maxTotalBytes} 字节）`);
+    }
+
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
       throw new Error(`zip 条目损坏：${name}`);
     }
@@ -189,17 +223,30 @@ export function readZip(buf: Buffer): ReadZipEntry[] {
     if (dataStart + compSize > buf.length) throw new Error(`zip 条目数据越界：${name}`);
 
     const raw = buf.subarray(dataStart, dataStart + compSize);
+    const maxOutputLength = Math.min(maxEntryBytes, remaining);
     let data: Buffer;
     if (method === 0) {
+      if (raw.length > maxOutputLength) {
+        throw new Error(`zip 条目大小超过限制：${name}`);
+      }
       data = Buffer.from(raw);
     } else if (method === 8) {
       try {
-        data = zlib.inflateRawSync(raw);
+        data = zlib.inflateRawSync(raw, { maxOutputLength });
       } catch {
-        throw new Error(`zip 条目解压失败：${name}`);
+        throw new Error(`zip 条目解压失败或超过大小上限：${name}`);
       }
     } else {
       throw new Error(`不支持的 zip 压缩方式：${method}（仅支持 STORE / DEFLATE）`);
+    }
+
+    if (data.length !== uncompSize || crc32(data) !== crc) {
+      throw new Error(`zip 条目校验失败（大小或 CRC 不匹配）：${name}`);
+    }
+
+    totalBytes += data.length;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error(`zip 解压总大小超过上限（${maxTotalBytes} 字节）`);
     }
 
     entries.push({ name, data });

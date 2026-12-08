@@ -455,7 +455,7 @@ export interface DesignDocument {
 
 const stopSchema = z.object({ offset: z.number(), color: z.string(), opacity: z.number().optional() });
 
-const paintSchema: z.ZodType<Paint> = z.union([
+const paintSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('solid'), color: z.string(), opacity: z.number().optional() }),
   z.object({ kind: z.literal('none') }),
   z.object({ kind: z.literal('linear'), angle: z.number(), stops: z.array(stopSchema) }),
@@ -464,6 +464,25 @@ const paintSchema: z.ZodType<Paint> = z.union([
   z.object({ kind: z.literal('pattern'), assetId: z.string(), src: z.string(), scale: z.number() }),
   z.object({ kind: z.literal('token'), token: z.string() }),
 ]) as z.ZodType<Paint>;
+
+const blendModeSchema = z.enum([
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+]);
 
 const effectSchema = z.object({
   kind: z.enum(['shadow', 'innerShadow', 'glow', 'blur']),
@@ -494,7 +513,7 @@ const base = {
   opacity: z.number().min(0).max(1).optional(),
   locked: z.boolean().optional(),
   visible: z.boolean().optional(),
-  blendMode: z.any().optional(),
+  blendMode: blendModeSchema.optional(),
   effects: z.array(effectSchema).optional(),
   note: z.string().optional(),
   gridLock: z.boolean().optional(),
@@ -522,7 +541,7 @@ const runSchema = z.object({
 });
 
 export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
-  z.union([
+  z.discriminatedUnion('type', [
     z.object({
       ...base,
       type: z.literal('rect'),
@@ -550,7 +569,7 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       children: z.array(sceneNodeSchema).min(2),
       fill: paintSchema,
       stroke: strokeSchema.optional(),
-    }) as z.ZodType<BoolNode>,
+    }),
     z.object({
       ...base,
       type: z.literal('text'),
@@ -663,25 +682,24 @@ export const sceneNodeSchema: z.ZodType<SceneNode> = z.lazy(() =>
       headerColor: z.string().optional(),
       cellColor: z.string().optional(),
     }),
-    z
-      .object({
-        ...base,
-        type: z.literal('group'),
-        children: z.array(sceneNodeSchema),
-        collapsed: z.boolean().optional(),
-        clip: z.boolean().optional(),
-        componentId: z.string().optional(),
-        overrides: z.record(z.string(), z.any()).optional(),
-        layout: z
-          .object({
-            direction: z.enum(['row', 'column']),
-            gap: z.number(),
-            padding: z.number(),
-            align: z.enum(['start', 'center', 'end', 'stretch']),
-          })
-          .optional(),
-      }) as z.ZodType<GroupNode>,
-  ]),
+    z.object({
+      ...base,
+      type: z.literal('group'),
+      children: z.array(sceneNodeSchema),
+      collapsed: z.boolean().optional(),
+      clip: z.boolean().optional(),
+      componentId: z.string().optional(),
+      overrides: z.record(z.string(), z.unknown()).optional(),
+      layout: z
+        .object({
+          direction: z.enum(['row', 'column']),
+          gap: z.number(),
+          padding: z.number(),
+          align: z.enum(['start', 'center', 'end', 'stretch']),
+        })
+        .optional(),
+    }),
+  ]) as z.ZodType<SceneNode>,
 );
 
 const pageSchema = z.object({
@@ -711,7 +729,7 @@ export const designDocumentSchema = z.object({
   }),
   pages: z.array(pageSchema).min(1),
   styles: z.object({ colors: z.record(z.string(), z.string()) }),
-  textStyles: z.record(z.string(), z.any()).optional(),
+  textStyles: z.record(z.string(), z.unknown()).optional(),
   assets: z.array(z.object({ id: z.string(), kind: z.literal('image'), src: z.string(), mimeType: z.string(), name: z.string().optional() })),
   guides: z.array(z.object({ id: z.string(), axis: z.enum(['x', 'y']), position: z.number(), color: z.string().optional(), locked: z.boolean().optional(), pageId: z.string().nullish() })).optional(),
   components: z.array(z.object({ id: z.string(), name: z.string(), node: sceneNodeSchema, family: z.string().optional(), variant: z.string().optional(), createdAt: z.string().optional() })).optional(),
@@ -754,35 +772,91 @@ export function ensureDocumentDefaults(input: DesignDocument): DesignDocument {
   };
 }
 
+const MAX_NODE_DEPTH = 10;
+const MAX_TOTAL_NODES = 20000;
+
+function precheckDocumentLimits(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const obj = input as { pages?: unknown; components?: unknown };
+  let totalNodes = 0;
+
+  const checkNodes = (nodes: unknown[], startDepth: number): string | null => {
+    const stack: { list: unknown[]; depth: number }[] = [{ list: nodes, depth: startDepth }];
+    while (stack.length > 0) {
+      const { list, depth } = stack.pop()!;
+      if (depth > MAX_NODE_DEPTH) return '嵌套层级超过 10 层';
+      for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        totalNodes += 1;
+        if (totalNodes > MAX_TOTAL_NODES) return `节点总数超过 ${MAX_TOTAL_NODES} 个`;
+        const children = (item as { children?: unknown }).children;
+        if (Array.isArray(children)) {
+          stack.push({ list: children, depth: depth + 1 });
+        }
+      }
+    }
+    return null;
+  };
+
+  if (Array.isArray(obj.pages)) {
+    for (const page of obj.pages) {
+      if (!page || typeof page !== 'object' || Array.isArray(page)) continue;
+      const nodes = (page as { nodes?: unknown }).nodes;
+      if (Array.isArray(nodes)) {
+        const err = checkNodes(nodes, 0);
+        if (err) return err;
+      }
+    }
+  }
+
+  if (Array.isArray(obj.components)) {
+    for (const comp of obj.components) {
+      if (!comp || typeof comp !== 'object' || Array.isArray(comp)) continue;
+      const node = (comp as { node?: unknown }).node;
+      if (node && typeof node === 'object' && !Array.isArray(node)) {
+        const err = checkNodes([node], 0);
+        if (err) return err;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function validateDocument(input: unknown): ValidationResult {
+  const limitErr = precheckDocumentLimits(input);
+  if (limitErr) return { ok: false, errors: [limitErr] };
   const parsed = designDocumentSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) };
   }
-  const doc = ensureDocumentDefaults(parsed.data as DesignDocument);
+  const doc = ensureDocumentDefaults(parsed.data as unknown as DesignDocument);
   const errors: string[] = [];
   const seen = new Set<string>();
   const assetIds = new Set(doc.assets.map((a) => a.id));
 
-  const visit = (nodes: SceneNode[], depth: number) => {
-    if (depth > 10) {
+  const visit = (nodes: SceneNode[], depth: number, checkIds: boolean) => {
+    if (depth > MAX_NODE_DEPTH) {
       errors.push('嵌套层级超过 10 层');
       return;
     }
     for (const node of nodes) {
-      if (seen.has(node.id)) errors.push(`节点 id 重复: ${node.id}`);
-      seen.add(node.id);
+      if (checkIds) {
+        if (seen.has(node.id)) errors.push(`节点 id 重复: ${node.id}`);
+        seen.add(node.id);
+      }
       if (node.type === 'image' && node.assetId && !assetIds.has(node.assetId)) {
         errors.push(`节点 ${node.id} 引用了不存在的素材 ${node.assetId}`);
       }
       if (node.type === 'group' || node.type === 'bool') {
         if (node.children.length === 0) errors.push(`${node.type} ${node.id} 为空`);
-        visit(node.children, depth + 1);
+        visit(node.children, depth + 1, checkIds);
       }
     }
   };
 
-  for (const page of doc.pages) visit(page.nodes, 0);
+  for (const page of doc.pages) visit(page.nodes, 0, true);
+  for (const comp of doc.components ?? []) visit([comp.node], 0, false);
   return errors.length ? { ok: false, errors } : { ok: true, document: doc };
 }
 

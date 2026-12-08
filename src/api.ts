@@ -179,7 +179,8 @@ export const touchAsset = (id: string) => request<Asset>(`/assets/${id}/use`, { 
 export const findSimilarAssets = (assetId: string) => request<Asset[]>(`/assets/similar?assetId=${encodeURIComponent(assetId)}`);
 export const deleteAsset = (id: string, opts?: { force?: boolean }) =>
   request<void>(`/assets/${id}${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
-export const clearAllAssets = () => request<{ deleted: number }>('/assets', { method: 'DELETE' });
+export const clearAllAssets = (opts?: { force?: boolean }) =>
+  request<{ deleted: number }>(`/assets${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
 
 /* ------------------------------------------------------------------ 设计 */
 

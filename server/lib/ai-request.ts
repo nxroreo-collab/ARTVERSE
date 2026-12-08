@@ -6,6 +6,9 @@
  * - 内置 SSRF 基础防护：禁止非 http(s) 协议，默认拦截云元数据地址与内网/回环地址（ollama 本地推理或显式配置 ALLOW_PRIVATE_AI_ENDPOINTS=1 除外）。
  */
 
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+
 export interface ExternalLlmConfig {
   provider: string;
   endpoint: string;
@@ -41,20 +44,90 @@ function isIpv4PrivateOrSpecial(host: string): 'metadata' | 'loopback' | 'privat
   return null;
 }
 
+function ipv4FromMappedHex(mapped: string): string | null {
+  const m = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (!m) return null;
+  const hi = Number.parseInt(m[1], 16);
+  const lo = Number.parseInt(m[2], 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function classifyHost(rawHostname: string): 'metadata' | 'loopback' | 'private' | 'public' {
   const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return 'private';
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::') return 'loopback';
+  if (host === 'localhost' || host.endsWith('.localhost')) return 'loopback';
   if (host === 'metadata.google.internal' || host === 'metadata.goog') return 'metadata';
-  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return 'private';
-  if (host.startsWith('::ffff:')) {
-    const v4 = isIpv4PrivateOrSpecial(host.slice(7));
-    if (v4) return v4;
+
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::') return 'loopback';
+    if (/^fe[89ab][0-9a-f]:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host)) return 'private';
+    if (host.startsWith('::ffff:')) {
+      const mapped = host.slice(7);
+      const v4Direct = isIpv4PrivateOrSpecial(mapped);
+      if (v4Direct) return v4Direct;
+      const ipv4FromHex = ipv4FromMappedHex(mapped);
+      if (ipv4FromHex) {
+        const v4Hex = isIpv4PrivateOrSpecial(ipv4FromHex);
+        if (v4Hex) return v4Hex;
+      }
+    }
+    return 'public';
   }
+
   const v4 = isIpv4PrivateOrSpecial(host);
   if (v4) return v4;
   if (host.endsWith('.local') || host.endsWith('.internal')) return 'private';
   return 'public';
+}
+
+function checkHostClassification(
+  kind: 'metadata' | 'loopback' | 'private' | 'public',
+  provider: string,
+  allowPrivate: boolean,
+): { ok: true } | { ok: false; reason: string } {
+  if (kind === 'metadata') {
+    return { ok: false, reason: '安全策略拦截：禁止访问链路本地/云元数据地址' };
+  }
+  if ((kind === 'loopback' || kind === 'private') && provider !== 'ollama' && !allowPrivate) {
+    return {
+      ok: false,
+      reason: '安全策略拦截：云模型自定义地址禁止指向本机或内网 IP（如需接入内网网关请使用 Ollama 模式或设置 ALLOW_PRIVATE_AI_ENDPOINTS=1）',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * 解析域名并校验所有返回 IP（防 DNS Rebinding / 内网域名绕过）；
+ * 主机为 IP 字面量时跳过 DNS 查询直接校验。
+ */
+export async function resolveAndCheckHost(
+  hostname: string,
+  provider: string,
+  allowPrivate = process.env.ALLOW_PRIVATE_AI_ENDPOINTS === '1',
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return { ok: false, reason: '外部模型接口主机名不能为空' };
+
+  if (isIP(host) !== 0) {
+    return checkHostClassification(classifyHost(host), provider, allowPrivate);
+  }
+
+  let records: { address: string }[];
+  try {
+    records = await lookup(host, { all: true });
+  } catch {
+    return { ok: false, reason: '外部模型接口域名解析失败，已降级为离线引擎' };
+  }
+  if (!records || records.length === 0) {
+    return { ok: false, reason: '外部模型接口域名未解析到有效地址，已降级为离线引擎' };
+  }
+
+  for (const rec of records) {
+    const check = checkHostClassification(classifyHost(rec.address), provider, allowPrivate);
+    if (!check.ok) return check;
+  }
+  return { ok: true };
 }
 
 /**
@@ -82,16 +155,8 @@ export function validateExternalEndpointUrl(
   if (parsed.username || parsed.password) {
     return { ok: false, reason: '外部模型接口地址不允许内嵌账号密码' };
   }
-  const kind = classifyHost(parsed.hostname);
-  if (kind === 'metadata') {
-    return { ok: false, reason: '安全策略拦截：禁止访问链路本地/云元数据地址' };
-  }
-  if ((kind === 'loopback' || kind === 'private') && provider !== 'ollama' && !allowPrivate) {
-    return {
-      ok: false,
-      reason: '安全策略拦截：云模型自定义地址禁止指向本机或内网 IP（如需接入内网网关请使用 Ollama 模式或设置 ALLOW_PRIVATE_AI_ENDPOINTS=1）',
-    };
-  }
+  const check = checkHostClassification(classifyHost(parsed.hostname), provider, allowPrivate);
+  if (!check.ok) return check;
   return { ok: true, url: parsed.toString() };
 }
 

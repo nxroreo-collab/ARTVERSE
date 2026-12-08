@@ -4,10 +4,10 @@
  */
 import {
   cloneNodeWithNewIds,
-  designDocumentSchema,
   ensureDocumentDefaults,
   newId,
   translateNode,
+  validateDocument,
   type DesignDocument,
   type Page,
 } from '../shared/design-schema.ts';
@@ -71,16 +71,15 @@ export function parseDesignFile(rawText: string): ParseDesignFileResult {
     ...rawCandidate,
   };
 
-  const validated = designDocumentSchema.safeParse(candidate);
-  if (!validated.success) {
-    const first = validated.error.issues[0];
-    const loc = first?.path?.length ? `（字段 ${first.path.join('.')}）` : '';
+  const validated = validateDocument(candidate);
+  if (!validated.ok) {
+    const first = validated.errors[0];
     return {
       ok: false,
-      error: `设计源文件结构校验失败${loc}：${first?.message ?? '请确认该文件由绘界 ARTVERSE 导出'}`,
+      error: `设计源文件结构校验失败：${first ?? '请确认该文件由绘界 ARTVERSE 导出'}`,
     };
   }
-  const doc = ensureDocumentDefaults(validated.data as unknown as DesignDocument);
+  const doc = validated.document;
   const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : doc.metadata?.title;
   return { ok: true, name, document: doc };
 }

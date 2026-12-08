@@ -285,6 +285,16 @@ export function ExportDialog(props: {
       : original;
     return pageToSvgString(preview, { pageIndex:i, withBleed:options.withBleed || options.cropMarks, cropMarks:options.cropMarks });
   }, [output, options.transparent, options.format, options.withBleed, options.cropMarks]);
+  const previewUrl = useMemo(
+    () => (previewSvg ? URL.createObjectURL(new Blob([previewSvg], { type: 'image/svg+xml' })) : ''),
+    [previewSvg],
+  );
+  useEffect(() => {
+    if (!previewUrl) return;
+    return () => {
+      URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
   const planned = useMemo(() => {
     try {
       return describeJobs(jobsPreview, options);
@@ -598,7 +608,9 @@ export function ExportDialog(props: {
             onChange={(v) => setPreviewIndex(Number(v))}
           />
         )}
-        <div className="delivery-sheet" dangerouslySetInnerHTML={{__html:previewSvg}}/>
+        <div className="delivery-sheet">
+          {previewUrl && <img src={previewUrl} alt="制作预览" style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />}
+        </div>
         {previewPage && <><strong>{previewJob.pageName}</strong><span>成品尺寸 · {previewPage.width} × {previewPage.height} {previewJob.doc.canvas.unit}</span>
         <span>出血 · {options.withBleed || options.cropMarks ? previewJob.doc.canvas.bleed : 0} {previewJob.doc.canvas.unit}</span></>}
       </aside>

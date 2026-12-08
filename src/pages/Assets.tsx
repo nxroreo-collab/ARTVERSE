@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
-import { clearAllAssets, deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
+import { ApiError, clearAllAssets, deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
 import { UploadDialog } from '../components/UploadDialog.tsx';
 import { CustomSelect, EmptyState, Field, formatBytes, formatDate, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useDialog, useToast } from '../components/ui.tsx';
 
@@ -217,7 +217,26 @@ export function Assets() {
                   toast(`已清空 ${res.deleted} 条素材`, 'ok');
                   refresh();
                 } catch (e) {
-                  toast(e instanceof Error ? e.message : '清空失败', 'error');
+                  const msg = e instanceof Error ? e.message : '清空失败';
+                  if (e instanceof ApiError && e.status === 409) {
+                    const forceOk = await dialog.confirm({
+                      title: '部分素材仍被引用',
+                      message: `${msg}\n\n确定仍要强制清空所有素材吗？`,
+                      confirmText: '强制清空',
+                      danger: true,
+                    });
+                    if (!forceOk) return;
+                    try {
+                      const res = await clearAllAssets({ force: true });
+                      toast(`已强制清空 ${res.deleted} 条素材`, 'ok');
+                      refresh();
+                      return;
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : '强制清空失败', 'error');
+                      return;
+                    }
+                  }
+                  toast(msg, 'error');
                 }
               }}
             >

@@ -441,6 +441,14 @@ function resolveColor(ent: RawEntity, parsed: ParsedDxf, inheritedLayer: string)
   return parsed.layers.get(layer)?.color ?? '#0f172a';
 }
 
+const MAX_PRIMITIVES = 50_000;
+
+interface ExpandContext {
+  activeBlocks: Set<string>;
+  truncated: boolean;
+  cycleWarned: Set<string>;
+}
+
 function expandEntities(
   rawList: RawEntity[],
   parsed: ParsedDxf,
@@ -449,13 +457,27 @@ function expandEntities(
   depth: number,
   out: CadPrimitive[],
   entityCounts: Record<string, number>,
+  ctx: ExpandContext,
 ): void {
-  if (depth > 8) return;
+  if (depth > 8 || out.length >= MAX_PRIMITIVES) {
+    if (out.length >= MAX_PRIMITIVES && !ctx.truncated) {
+      ctx.truncated = true;
+      parsed.warnings.push(`图纸展开图元数超出上限（${MAX_PRIMITIVES}），已安全截断`);
+    }
+    return;
+  }
   const det = mat.a * mat.d - mat.b * mat.c;
   const isUniformScale = Math.abs(Math.hypot(mat.a, mat.b) - Math.hypot(mat.c, mat.d)) < 1e-4 && det > 0;
   const scaleFactor = Math.hypot(mat.a, mat.b);
 
   for (const ent of rawList) {
+    if (out.length >= MAX_PRIMITIVES) {
+      if (!ctx.truncated) {
+        ctx.truncated = true;
+        parsed.warnings.push(`图纸展开图元数超出上限（${MAX_PRIMITIVES}），已安全截断`);
+      }
+      return;
+    }
     const layer = ent.layer === '0' ? inheritedLayer : ent.layer;
     entityCounts[ent.type] = (entityCounts[ent.type] ?? 0) + 1;
     const color = resolveColor(ent, parsed, inheritedLayer);
@@ -661,6 +683,13 @@ function expandEntities(
     if (ent.type === 'INSERT') {
       const blockName = getFirst(ent.pairs, 2);
       if (!blockName) continue;
+      if (ctx.activeBlocks.has(blockName)) {
+        if (!ctx.cycleWarned.has(blockName)) {
+          ctx.cycleWarned.add(blockName);
+          parsed.warnings.push(`检测到块循环引用（${blockName}），已跳过防止无限展开`);
+        }
+        continue;
+      }
       const block = parsed.blocks.get(blockName);
       if (!block || block.entities.length === 0) continue;
 
@@ -682,7 +711,12 @@ function expandEntities(
         ty: iy,
       };
       const localMat = mulMat(scaleRotTrans, toOrigin);
-      expandEntities(block.entities, parsed, mulMat(mat, localMat), layer, depth + 1, out, entityCounts);
+      ctx.activeBlocks.add(blockName);
+      try {
+        expandEntities(block.entities, parsed, mulMat(mat, localMat), layer, depth + 1, out, entityCounts, ctx);
+      } finally {
+        ctx.activeBlocks.delete(blockName);
+      }
     }
   }
 }
@@ -727,13 +761,7 @@ function primitivesBounds(list: CadPrimitive[]): Rect | null {
 
 /* ------------------------------------------------------------------ 公开 API */
 
-/** 预解析 DXF 文件摘要（版本、单位、图层列表、物理尺寸），用于导入弹窗配置 */
-export function inspectDxf(text: string): DxfSummary {
-  const parsed = parseDxf(text);
-  const primitives: CadPrimitive[] = [];
-  const entityCounts: Record<string, number> = {};
-  expandEntities(parsed.entities, parsed, IDENTITY_MAT, '0', 0, primitives, entityCounts);
-
+function buildDxfSummary(parsed: ParsedDxf, primitives: CadPrimitive[], entityCounts: Record<string, number>): DxfSummary {
   const detectedUnit = insunitsToUnit(parsed.insunits);
   const mmFactor = dxfUnitToMmFactor(detectedUnit);
   const rawBounds = primitivesBounds(primitives);
@@ -775,12 +803,29 @@ export function inspectDxf(text: string): DxfSummary {
   };
 }
 
+/** 预解析 DXF 文件摘要（版本、单位、图层列表、物理尺寸），用于导入弹窗配置 */
+export function inspectDxf(text: string): DxfSummary {
+  const parsed = parseDxf(text);
+  const primitives: CadPrimitive[] = [];
+  const entityCounts: Record<string, number> = {};
+  expandEntities(parsed.entities, parsed, IDENTITY_MAT, '0', 0, primitives, entityCounts, {
+    activeBlocks: new Set(),
+    truncated: false,
+    cycleWarned: new Set(),
+  });
+  return buildDxfSummary(parsed, primitives, entityCounts);
+}
+
 /** 将 ASCII DXF 文本解析并转换为绘界可编辑 SceneNode[] */
 export function importDxfToNodes(text: string, opts: DxfImportOptions): DxfImportResult {
   const parsed = parseDxf(text);
   const primitives: CadPrimitive[] = [];
   const entityCounts: Record<string, number> = {};
-  expandEntities(parsed.entities, parsed, IDENTITY_MAT, '0', 0, primitives, entityCounts);
+  expandEntities(parsed.entities, parsed, IDENTITY_MAT, '0', 0, primitives, entityCounts, {
+    activeBlocks: new Set(),
+    truncated: false,
+    cycleWarned: new Set(),
+  });
 
   const detectedUnit = insunitsToUnit(parsed.insunits);
   const effectiveSourceUnit = !opts.sourceUnit || opts.sourceUnit === 'auto' ? detectedUnit : opts.sourceUnit;
@@ -794,7 +839,7 @@ export function importDxfToNodes(text: string, opts: DxfImportOptions): DxfImpor
     return true;
   });
 
-  const summary = inspectDxf(text);
+  const summary = buildDxfSummary(parsed, primitives, entityCounts);
   const warnings = [...summary.warnings];
   if (filtered.length === 0) {
     return { nodes: [], summary, suggestedPageSize: null, warnings: [...warnings, '未筛选到可导入的 CAD 图元'] };

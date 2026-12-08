@@ -413,6 +413,7 @@ function parseFont(fullPath: string, ttcIndex = 0): ParsedFont {
   const cmapRec = requireTable(tables, 'cmap');
   const hmtxRec = requireTable(tables, 'hmtx');
   if (head.length < 54) throw new Error('head 表长度不足');
+  if (maxp.length < 6) throw new Error('maxp 表长度不足');
   const unitsPerEm = u16(buffer, head.offset + 18);
   if (unitsPerEm < 16 || unitsPerEm > 16384) throw new Error(`unitsPerEm 异常（${unitsPerEm}）`);
   const indexToLocFormat = i16(buffer, head.offset + 50);
@@ -554,14 +555,21 @@ function simpleGlyph(font: ParsedFont, off: number, len: number, numContours: nu
   return contours;
 }
 
-function compoundGlyph(font: ParsedFont, off: number, len: number, depth: number): Point[][] {
-  if (depth > 8) return [];
+const MAX_GLYPH_POINTS = 50_000;
+
+interface GlyphBudget {
+  points: number;
+  visited: Set<number>;
+}
+
+function compoundGlyph(font: ParsedFont, off: number, len: number, depth: number, budget: GlyphBudget): Point[][] {
+  if (depth > 8 || budget.points >= MAX_GLYPH_POINTS) return [];
   const buf = font.buffer;
   const limit = off + len;
   let p = off + 10;
   const contours: Point[][] = [];
   for (let guard = 0; guard < 64; guard++) {
-    if (p + 4 > limit) break;
+    if (p + 4 > limit || budget.points >= MAX_GLYPH_POINTS) break;
     const flags = u16(buf, p);
     const glyphIndex = u16(buf, p + 2);
     p += 4;
@@ -612,7 +620,7 @@ function compoundGlyph(font: ParsedFont, off: number, len: number, depth: number
       d = i16(buf, p + 6) / 16384;
       p += 8;
     }
-    for (const contour of glyphContours(font, glyphIndex, depth + 1)) {
+    for (const contour of glyphContours(font, glyphIndex, depth + 1, budget)) {
       contours.push(
         contour.map((pt) => ({
           x: a * pt.x + c * pt.y + dx,
@@ -626,9 +634,15 @@ function compoundGlyph(font: ParsedFont, off: number, len: number, depth: number
   return contours;
 }
 
-function glyphContours(font: ParsedFont, glyphIndex: number, depth: number): Point[][] {
-  if (depth > 8) return [];
+function glyphContours(
+  font: ParsedFont,
+  glyphIndex: number,
+  depth: number,
+  budget: GlyphBudget = { points: 0, visited: new Set() },
+): Point[][] {
+  if (depth > 8 || budget.points >= MAX_GLYPH_POINTS) return [];
   if (!Number.isInteger(glyphIndex) || glyphIndex < 0 || glyphIndex >= font.numGlyphs) return [];
+  if (budget.visited.has(glyphIndex)) return [];
   const start = font.loca[glyphIndex];
   const end = font.loca[glyphIndex + 1];
   if (end <= start) return []; // 空字形（如空格）
@@ -637,13 +651,25 @@ function glyphContours(font: ParsedFont, glyphIndex: number, depth: number): Poi
   const len = Math.min(end - start, font.buffer.length - off);
   if (len < 10) return [];
   const numberOfContours = i16(font.buffer, off);
+  budget.visited.add(glyphIndex);
   try {
-    if (numberOfContours >= 0) return simpleGlyph(font, off, len, numberOfContours);
-    return compoundGlyph(font, off, len, depth);
+    if (numberOfContours >= 0) {
+      const contours = simpleGlyph(font, off, len, numberOfContours);
+      let pts = 0;
+      for (const c of contours) pts += c.length;
+      if (budget.points + pts > MAX_GLYPH_POINTS) {
+        throw new Error(`字形总点数超过上限（${MAX_GLYPH_POINTS}）`);
+      }
+      budget.points += pts;
+      return contours;
+    }
+    return compoundGlyph(font, off, len, depth, budget);
   } catch (err) {
     // 单个字形损坏就跳过它，不拖垮整段文字
     if (process.env.ARTVERSE_FONT_DEBUG) console.warn('[ttf] 字形解析失败', glyphIndex, err instanceof Error ? err.message : err);
     return [];
+  } finally {
+    budget.visited.delete(glyphIndex);
   }
 }
 

@@ -36,8 +36,11 @@ function readCffIndex(buf: Buffer, offset: number): { items: Buffer[]; nextOffse
   if (count === 0) {
     return { items: [], nextOffset: offset + 2 };
   }
+  if (offset + 3 > buf.length) {
+    throw new Error('CFF INDEX 头部越界');
+  }
   const offSize = buf[offset + 2];
-  if (offSize < 1 || offSize > 4) {
+  if (!Number.isInteger(offSize) || offSize < 1 || offSize > 4) {
     throw new Error(`CFF INDEX offSize 非法（${offSize}）`);
   }
   const offsetsStart = offset + 3;
@@ -165,6 +168,7 @@ export function parseCffTable(cff: Buffer): CffFontData {
   const major = cff[0];
   const hdrSize = cff[2];
   if (major !== 1) throw new Error(`暂仅支持 CFF v1（当前版本 ${major}）`);
+  if (hdrSize < 4 || hdrSize > cff.length) throw new Error(`CFF 头部长度非法（${hdrSize}）`);
 
   const nameIdx = readCffIndex(cff, hdrSize);
   const topDictIdx = readCffIndex(cff, nameIdx.nextOffset);
@@ -237,6 +241,15 @@ export function renderCffGlyph(
 
   const stack: number[] = [];
   const transient = new Array<number>(32).fill(0);
+  const budget = {
+    ops: 0,
+    maxOps: 50_000,
+    subrCalls: 0,
+    maxSubrCalls: 10_000,
+    cmdsAdded: 0,
+    maxCmds: 20_000,
+  };
+  const MAX_STACK = 64;
   let x = 0;
   let y = 0;
   let hasWidth = false;
@@ -244,25 +257,47 @@ export function renderCffGlyph(
   let pathOpen = false;
   let ended = false;
 
+  const pushStack = (...vals: number[]): boolean => {
+    if (stack.length + vals.length > MAX_STACK) {
+      ended = true;
+      return false;
+    }
+    stack.push(...vals);
+    return true;
+  };
+
+  const pushCmd = (cmd: string): boolean => {
+    if (budget.cmdsAdded >= budget.maxCmds) {
+      ended = true;
+      return false;
+    }
+    cmds.push(cmd);
+    budget.cmdsAdded += 1;
+    return true;
+  };
+
   const fx = (v: number) => r4(tx.cursorEm + v / tx.upem);
   const fy = (v: number) => r4(tx.baselineYEm - v / tx.upem);
 
   const moveTo = (nx: number, ny: number) => {
-    if (pathOpen) cmds.push('Z');
+    if (ended) return;
+    if (pathOpen && !pushCmd('Z')) return;
     x = nx;
     y = ny;
-    cmds.push(`M ${fx(x)} ${fy(y)}`);
+    if (!pushCmd(`M ${fx(x)} ${fy(y)}`)) return;
     pathOpen = true;
   };
 
   const lineTo = (nx: number, ny: number) => {
+    if (ended) return;
     x = nx;
     y = ny;
-    cmds.push(`L ${fx(x)} ${fy(y)}`);
+    pushCmd(`L ${fx(x)} ${fy(y)}`);
   };
 
   const curveTo = (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
-    cmds.push(`C ${fx(x1)} ${fy(y1)} ${fx(x2)} ${fy(y2)} ${fx(x3)} ${fy(y3)}`);
+    if (ended) return;
+    if (!pushCmd(`C ${fx(x1)} ${fy(y1)} ${fx(x2)} ${fy(y2)} ${fx(x3)} ${fy(y3)}`)) return;
     x = x3;
     y = y3;
   };
@@ -276,31 +311,35 @@ export function renderCffGlyph(
   };
 
   const run = (code: Buffer, depth: number) => {
-    if (depth > 16) return;
+    if (depth > 16 || ended) return;
     let i = 0;
     while (i < code.length && !ended) {
+      if (++budget.ops > budget.maxOps) {
+        ended = true;
+        break;
+      }
       const b0 = code[i++];
 
       // 数值操作数
       if (b0 >= 32 && b0 <= 246) {
-        stack.push(b0 - 139);
+        pushStack(b0 - 139);
         continue;
       }
       if (b0 >= 247 && b0 <= 250 && i < code.length) {
-        stack.push((b0 - 247) * 256 + code[i++] + 108);
+        pushStack((b0 - 247) * 256 + code[i++] + 108);
         continue;
       }
       if (b0 >= 251 && b0 <= 254 && i < code.length) {
-        stack.push(-(b0 - 251) * 256 - code[i++] - 108);
+        pushStack(-(b0 - 251) * 256 - code[i++] - 108);
         continue;
       }
       if (b0 === 28 && i + 1 < code.length) {
-        stack.push(code.readInt16BE(i));
+        pushStack(code.readInt16BE(i));
         i += 2;
         continue;
       }
       if (b0 === 255 && i + 3 < code.length) {
-        stack.push(code.readInt32BE(i) / 65536);
+        pushStack(code.readInt32BE(i) / 65536);
         i += 4;
         continue;
       }
@@ -492,6 +531,10 @@ export function renderCffGlyph(
         }
 
         case 10: { // callsubr
+          if (++budget.subrCalls > budget.maxSubrCalls) {
+            ended = true;
+            break;
+          }
           const subIdx = (stack.pop() ?? 0) + localBias;
           const sub = localSubrs[subIdx];
           if (sub) run(sub, depth + 1);
@@ -499,6 +542,10 @@ export function renderCffGlyph(
         }
 
         case 29: { // callgsubr
+          if (++budget.subrCalls > budget.maxSubrCalls) {
+            ended = true;
+            break;
+          }
           const subIdx = (stack.pop() ?? 0) + globalBias;
           const sub = cff.globalSubrs[subIdx];
           if (sub) run(sub, depth + 1);
@@ -578,19 +625,19 @@ export function renderCffGlyph(
               stack.length = 0;
               break;
             }
-            case 9: { const a = stack.pop() ?? 0; stack.push(Math.abs(a)); break; }
-            case 10: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; stack.push(a + b); break; }
-            case 11: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; stack.push(a - b); break; }
-            case 12: { const b = stack.pop() ?? 1; const a = stack.pop() ?? 0; stack.push(b ? a / b : 0); break; }
-            case 14: { const a = stack.pop() ?? 0; stack.push(-a); break; }
+            case 9: { const a = stack.pop() ?? 0; pushStack(Math.abs(a)); break; }
+            case 10: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; pushStack(a + b); break; }
+            case 11: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; pushStack(a - b); break; }
+            case 12: { const b = stack.pop() ?? 1; const a = stack.pop() ?? 0; pushStack(b ? a / b : 0); break; }
+            case 14: { const a = stack.pop() ?? 0; pushStack(-a); break; }
             case 18: { stack.pop(); break; }
             case 20: { const idx = Math.trunc(stack.pop() ?? 0); const val = stack.pop() ?? 0; if (idx >= 0 && idx < transient.length) transient[idx] = val; break; }
-            case 21: { const idx = Math.trunc(stack.pop() ?? 0); stack.push(transient[idx] ?? 0); break; }
-            case 22: { const v2 = stack.pop() ?? 0; const v1 = stack.pop() ?? 0; const s2 = stack.pop() ?? 0; const s1 = stack.pop() ?? 0; stack.push(v1 <= v2 ? s1 : s2); break; }
-            case 24: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; stack.push(a * b); break; }
-            case 26: { const a = stack.pop() ?? 0; stack.push(Math.sqrt(Math.max(0, a))); break; }
-            case 27: { const a = stack.pop() ?? 0; stack.push(a, a); break; }
-            case 28: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; stack.push(b, a); break; }
+            case 21: { const idx = Math.trunc(stack.pop() ?? 0); pushStack(transient[idx] ?? 0); break; }
+            case 22: { const v2 = stack.pop() ?? 0; const v1 = stack.pop() ?? 0; const s2 = stack.pop() ?? 0; const s1 = stack.pop() ?? 0; pushStack(v1 <= v2 ? s1 : s2); break; }
+            case 24: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; pushStack(a * b); break; }
+            case 26: { const a = stack.pop() ?? 0; pushStack(Math.sqrt(Math.max(0, a))); break; }
+            case 27: { const a = stack.pop() ?? 0; pushStack(a, a); break; }
+            case 28: { const b = stack.pop() ?? 0; const a = stack.pop() ?? 0; pushStack(b, a); break; }
             default:
               stack.length = 0;
               break;

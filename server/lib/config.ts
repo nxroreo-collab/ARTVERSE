@@ -7,6 +7,7 @@
  * - API 集成测试以临时目录作为 cwd，E2E 测试带 NODE_ENV=test，因此两者均完全隔离，不受仓库 .env 影响。
  */
 import fs from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 
 export interface EnvLoadResult {
@@ -62,6 +63,9 @@ export function loadWorkspaceEnv(cwd = process.cwd()): EnvLoadResult {
 }
 
 function formatEnvValue(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error('环境变量值不能包含换行符或空字符');
+  }
   if (/[\s#"'`]/.test(value)) {
     return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }
@@ -95,7 +99,9 @@ export function upsertWorkspaceEnv(updates: Record<string, string>, cwd = proces
   }
 
   const content = `${nextLines.join('\n').replace(/\n+$/, '')}\n`;
-  fs.writeFileSync(file, content, 'utf8');
+  const tmpFile = path.join(cwd, `.env.tmp.${process.pid}.${Date.now()}`);
+  fs.writeFileSync(tmpFile, content, 'utf8');
+  fs.renameSync(tmpFile, file);
   return file;
 }
 
@@ -118,14 +124,77 @@ export function normalizeBaseUrl(raw: string | undefined | null): string {
 
 export type TrustProxyValue = boolean | number | string;
 
+const TRUST_PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+function isValidIpOrCidr(entry: string): boolean {
+  if (!entry) return false;
+  const slashIdx = entry.indexOf('/');
+  if (slashIdx === -1) {
+    return isIP(entry) !== 0;
+  }
+  const ipPart = entry.slice(0, slashIdx);
+  const prefixPart = entry.slice(slashIdx + 1);
+  if (!/^\d{1,3}$/.test(prefixPart)) return false;
+  const ver = isIP(ipPart);
+  if (ver === 0) return false;
+  const prefix = Number(prefixPart);
+  return ver === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
+}
+
+export function validateTrustProxyInput(
+  raw: unknown,
+): { ok: true; value: TrustProxyValue } | { ok: false; reason: string } {
+  if (typeof raw === 'boolean') {
+    if (raw === false) return { ok: true, value: false };
+    return {
+      ok: false,
+      reason: '出于安全考虑禁止将 trustProxy 设为无界 true，请指定跳数（0-5）、预设名称或 IP/CIDR 白名单',
+    };
+  }
+  if (typeof raw === 'number') {
+    if (Number.isInteger(raw) && raw >= 0 && raw <= 5) {
+      return { ok: true, value: raw };
+    }
+    return { ok: false, reason: 'trustProxy 跳数必须是 0 到 5 之间的整数' };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, reason: 'trustProxy 参数类型不合法' };
+  }
+  if (/[\r\n\0]/.test(raw)) {
+    return { ok: false, reason: 'trustProxy 包含非法换行或控制字符' };
+  }
+  const s = raw.trim().toLowerCase();
+  if (!s || s === 'false' || s === '0') {
+    return { ok: true, value: false };
+  }
+  if (s === 'true' || s === 'on' || s === 'yes') {
+    return {
+      ok: false,
+      reason: '出于安全考虑禁止将 trustProxy 设为无界 true，请指定跳数（0-5）、预设名称或 IP/CIDR 白名单',
+    };
+  }
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (n >= 0 && n <= 5) return { ok: true, value: n };
+    return { ok: false, reason: 'trustProxy 跳数必须是 0 到 5 之间的整数' };
+  }
+  if (TRUST_PROXY_PRESETS.has(s)) {
+    return { ok: true, value: s };
+  }
+  const parts = s.split(',').map((p) => p.trim());
+  if (parts.length === 0 || parts.some((p) => !isValidIpOrCidr(p))) {
+    return {
+      ok: false,
+      reason: 'trustProxy 格式不合法，仅允许 false、0-5 整数、loopback/linklocal/uniquelocal 或逗号分隔的 IP/CIDR',
+    };
+  }
+  return { ok: true, value: parts.join(',') };
+}
+
 export function parseTrustProxy(raw: string | boolean | number | undefined | null): TrustProxyValue {
-  if (typeof raw === 'boolean') return raw;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
-  const s = String(raw ?? '').trim().toLowerCase();
-  if (!s || s === 'false' || s === '0' || s === 'off' || s === 'no') return false;
-  if (s === 'true' || s === 'on' || s === 'yes') return true;
-  if (/^\d+$/.test(s)) return Number(s);
-  return s; // 如 'loopback' / 'uniquelocal' / '127.0.0.1'
+  if (raw === undefined || raw === null) return false;
+  const checked = validateTrustProxyInput(raw);
+  return checked.ok ? checked.value : false;
 }
 
 export function serializeTrustProxy(v: TrustProxyValue): string {

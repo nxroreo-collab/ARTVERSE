@@ -37,6 +37,7 @@ import {
   parseTrustProxy,
   serializeTrustProxy,
   upsertWorkspaceEnv,
+  validateTrustProxyInput,
   type TrustProxyValue,
 } from '../lib/config.ts';
 import { WORKSPACE_ENV } from '../lib/env-bootstrap.ts';
@@ -163,10 +164,17 @@ export function createSystemRouter(opts: { app: Express; listenHost: string; por
       }
 
       if (body.trustProxy !== undefined) {
-        const parsed = parseTrustProxy(body.trustProxy as string | boolean | number);
-        const serialized = serializeTrustProxy(parsed);
+        const checked = validateTrustProxyInput(body.trustProxy);
+        if (!checked.ok) {
+          throw badRequest(checked.reason);
+        }
+        try {
+          opts.app.set('trust proxy', checked.value);
+        } catch (err) {
+          throw badRequest(err instanceof Error ? err.message : 'trustProxy 配置不被 Express 接受');
+        }
+        const serialized = serializeTrustProxy(checked.value);
         setSystemSetting(KEY_TRUST_PROXY, serialized);
-        opts.app.set('trust proxy', parsed);
         envUpdates.TRUST_PROXY = serialized;
       }
 

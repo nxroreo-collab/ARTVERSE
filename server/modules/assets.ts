@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../../src/shared/api-types.ts';
 import { ensureDocumentDefaults, walkNodes, type DesignDocument } from '../../src/shared/design-schema.ts';
 import type { AssetRow } from '../db.ts';
-import { UPLOAD_DIR, db, like, nowIso } from '../db.ts';
+import { UPLOAD_DIR, db, like, nowIso, runInTransaction } from '../db.ts';
 import { badRequest, handler, HttpError, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
 import { assetUrl, toAsset } from '../lib/mappers.ts';
 import { sanitizeSvg } from '../lib/svg-sanitize.ts';
@@ -361,16 +361,90 @@ function findAssetReferences(assetId: string, filename: string): { id: string; n
   return refs;
 }
 
+function safeUploadPath(filename: string): string | null {
+  if (!filename || filename.includes('\0') || filename.includes('/') || filename.includes('\\') || filename.includes('..')) {
+    return null;
+  }
+  const root = path.resolve(UPLOAD_DIR);
+  const target = path.resolve(root, filename);
+  if (target === root || !target.startsWith(root + path.sep)) return null;
+  return target;
+}
+
 assetsRouter.delete(
   '/',
-  handler(async (_req, res) => {
-    const rows = db.prepare('SELECT filename FROM assets').all() as { filename: string }[];
-    for (const row of rows) {
-      const filePath = path.join(UPLOAD_DIR, row.filename);
-      if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+  handler(async (req, res) => {
+    const force = qFlag(req.query.force);
+    const rows = db.prepare('SELECT id, name, filename FROM assets').all() as {
+      id: string;
+      name: string;
+      filename: string;
+    }[];
+
+    if (!force && rows.length > 0) {
+      const designs = db.prepare('SELECT id, name, document FROM designs').all() as {
+        id: string;
+        name: string;
+        document: string;
+      }[];
+      const templates = db.prepare('SELECT id, name, document FROM templates WHERE built_in = 0').all() as {
+        id: string;
+        name: string;
+        document: string;
+      }[];
+      const referencedAssets: {
+        assetId: string;
+        assetName: string;
+        referencedBy: { id: string; name: string; kind: 'design' | 'template' }[];
+      }[] = [];
+
+      for (const row of rows) {
+        const refs: { id: string; name: string; kind: 'design' | 'template' }[] = [];
+        for (const d of designs) {
+          if (documentReferencesAsset(d.document, row.id, row.filename)) {
+            refs.push({ id: d.id, name: d.name, kind: 'design' });
+          }
+        }
+        for (const t of templates) {
+          if (documentReferencesAsset(t.document, row.id, row.filename)) {
+            refs.push({ id: t.id, name: t.name, kind: 'template' });
+          }
+        }
+        if (refs.length > 0) {
+          referencedAssets.push({ assetId: row.id, assetName: row.name, referencedBy: refs });
+        }
+      }
+
+      if (referencedAssets.length > 0) {
+        const preview = referencedAssets
+          .slice(0, 3)
+          .map((r) => `「${r.assetName}」`)
+          .join('、');
+        const more = referencedAssets.length > 3 ? ` 等 ${referencedAssets.length} 个素材` : '';
+        throw new HttpError(
+          409,
+          'CONFLICT',
+          `${preview}${more}仍被设计稿或模板引用，清空会导致画面图片失效；请先移除引用，或确认强制清空`,
+          { referencedAssets },
+        );
+      }
     }
-    const info = db.prepare('DELETE FROM assets').run() as { changes?: number };
-    ok(res, { deleted: Number(info.changes ?? 0) });
+
+    const deleted = runInTransaction(() => {
+      let count = 0;
+      const del = db.prepare('DELETE FROM assets WHERE id = ?');
+      for (const row of rows) {
+        const info = del.run(row.id) as { changes?: number };
+        count += Number(info.changes ?? 0);
+      }
+      return count;
+    });
+
+    for (const row of rows) {
+      const filePath = safeUploadPath(row.filename);
+      if (filePath && fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+    }
+    ok(res, { deleted });
   }),
 );
 
@@ -395,9 +469,9 @@ assetsRouter.delete(
         );
       }
     }
-    const filePath = path.join(UPLOAD_DIR, row.filename);
-    if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
     db.prepare('DELETE FROM assets WHERE id = ?').run(row.id);
+    const filePath = safeUploadPath(row.filename);
+    if (filePath && fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
     res.status(204).end();
   }),
 );

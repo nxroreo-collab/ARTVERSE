@@ -44,7 +44,12 @@ if (seeded.seededTemplates || seeded.seededAssets) {
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', getNetworkRuntimeSettings().trustProxy);
+try {
+  app.set('trust proxy', getNetworkRuntimeSettings().trustProxy);
+} catch (err) {
+  console.warn('[config] trust proxy 配置无效，已降级为 false:', err);
+  app.set('trust proxy', false);
+}
 app.use(securityHeadersMiddleware);
 app.use(createCorsMiddleware(() => getNetworkRuntimeSettings().corsOrigins));
 app.use(express.json({ limit: '20mb' }));

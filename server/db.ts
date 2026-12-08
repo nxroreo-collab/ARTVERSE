@@ -278,10 +278,20 @@ export function reopenDatabase(): void {
     closeDatabase();
   }
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  raw = new DatabaseSync(DB_FILE);
+  const conn = new DatabaseSync(DB_FILE);
+  try {
+    initDatabase(conn);
+  } catch (e) {
+    try {
+      conn.close();
+    } catch {
+      /* 忽略关闭异常 */
+    }
+    throw e;
+  }
+  raw = conn;
   dbClosed = false;
   txDepth = 0;
-  initDatabase(raw);
 }
 
 /**
@@ -315,11 +325,9 @@ export function runInTransaction<T>(fn: () => T): T {
   txDepth += 1;
   try {
     const result = fn();
-    txDepth -= 1;
     if (isOuter) raw.exec('COMMIT');
     return result;
   } catch (err) {
-    txDepth -= 1;
     if (isOuter) {
       try {
         raw.exec('ROLLBACK');
@@ -328,6 +336,8 @@ export function runInTransaction<T>(fn: () => T): T {
       }
     }
     throw err;
+  } finally {
+    txDepth = Math.max(0, txDepth - 1);
   }
 }
 

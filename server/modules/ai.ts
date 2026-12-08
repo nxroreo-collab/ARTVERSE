@@ -13,11 +13,18 @@ import { asRecord, badRequest, handler, ok, optionalString, requireString } from
 import {
   buildExternalLlmRequest,
   extractTextFromLlmJson,
+  resolveAndCheckHost,
   validateExternalEndpointUrl,
   type ExternalLlmImage,
   type ExternalLlmRequest,
 } from '../lib/ai-request.ts';
-export { buildExternalLlmRequest, validateExternalEndpointUrl, type ExternalLlmImage, type ExternalLlmRequest };
+export {
+  buildExternalLlmRequest,
+  resolveAndCheckHost,
+  validateExternalEndpointUrl,
+  type ExternalLlmImage,
+  type ExternalLlmRequest,
+};
 import {
   applyAiInstructionToDoc,
   compileDesignSpecToDocument,
@@ -70,6 +77,42 @@ function toDto(row: AiSettingRow): AiConfigDto {
   };
 }
 
+const MAX_LLM_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+async function readResponseJsonWithLimit(res: Response, maxBytes: number): Promise<unknown> {
+  const contentLength = res.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel();
+      throw new Error('外部模型响应体超过 2MB 上限');
+    }
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('外部模型响应体超过 2MB 上限');
+    }
+    return JSON.parse(text);
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error('外部模型响应体超过 2MB 上限');
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+}
+
 async function callExternalLlmJson(
   cfg: Pick<AiSettingRow, 'provider' | 'endpoint' | 'model' | 'api_key'>,
   systemPrompt: string,
@@ -90,16 +133,28 @@ async function callExternalLlmJson(
   }
 
   const { req } = built;
+  const parsedUrl = new URL(req.url);
+  const dnsCheck = await resolveAndCheckHost(parsedUrl.hostname, cfg.provider);
+  if (!dnsCheck.ok) {
+    return {
+      parsed: null,
+      source: 'offline-fallback',
+      fallbackReason: dnsCheck.reason,
+      latencyMs: Date.now() - started,
+      model: req.model,
+    };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(req.url, {
       method: 'POST',
+      redirect: 'error',
       signal: controller.signal,
       headers: req.headers,
       body: JSON.stringify(req.body),
     });
-    clearTimeout(timer);
     if (!res.ok) {
       return {
         parsed: null,
@@ -109,7 +164,7 @@ async function callExternalLlmJson(
         model: req.model,
       };
     }
-    const payload = await res.json();
+    const payload = await readResponseJsonWithLimit(res, MAX_LLM_RESPONSE_BYTES);
     const text = extractTextFromLlmJson(req.format, payload);
     const match = text.match(/\{[\s\S]*\}/);
     if (!match) {
@@ -124,7 +179,6 @@ async function callExternalLlmJson(
     const parsed = JSON.parse(match[0]) as Record<string, unknown>;
     return { parsed, source: cfg.provider, latencyMs: Date.now() - started, model: req.model };
   } catch (err) {
-    clearTimeout(timer);
     const msg = err instanceof Error ? err.message : String(err);
     return {
       parsed: null,
@@ -133,6 +187,8 @@ async function callExternalLlmJson(
       latencyMs: Date.now() - started,
       model: req.model,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -259,17 +315,56 @@ aiRouter.put(
   }),
 );
 
+function defaultOriginForProvider(provider: string): string {
+  if (provider === 'openai') return 'https://api.openai.com';
+  if (provider === 'gemini') return 'https://generativelanguage.googleapis.com';
+  if (provider === 'ollama') return 'http://127.0.0.1:11434';
+  return '';
+}
+
+function extractUrlOrigin(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed.replace('{model}', 'model')).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 aiRouter.post(
   '/test',
   handler(async (req, res) => {
     const cur = getAiRow();
     const body = req.body && typeof req.body === 'object' ? asRecord(req.body) : {};
+    const nextProvider = optionalString(body, 'provider', 32) ?? cur.provider;
+    const nextEndpoint = body.endpoint !== undefined ? (optionalString(body, 'endpoint', 500) ?? '') : cur.endpoint;
+    const nextModel = body.model !== undefined ? (optionalString(body, 'model', 120) ?? '') : cur.model;
+    const bodyApiKey = body.apiKey !== undefined ? (optionalString(body, 'apiKey', 500) ?? '').trim() : '';
+
+    if (nextProvider !== 'offline' && !bodyApiKey && Boolean(cur.api_key)) {
+      const providerChanged = body.provider !== undefined && nextProvider !== cur.provider;
+      let endpointOriginChanged = false;
+      if (body.endpoint !== undefined && nextEndpoint.trim()) {
+        const nextOrigin = extractUrlOrigin(nextEndpoint);
+        if (!nextOrigin) {
+          throw badRequest('外部模型接口地址格式不合法');
+        }
+        const baseRaw = cur.endpoint.trim() || defaultOriginForProvider(cur.provider);
+        const baseOrigin = baseRaw ? extractUrlOrigin(baseRaw) : null;
+        endpointOriginChanged = nextOrigin !== baseOrigin;
+      }
+      if (providerChanged || endpointOriginChanged) {
+        throw badRequest('变更服务商或接口域名时请提供新的 API Key，禁止复用已保存密钥');
+      }
+    }
+
     const cfg: AiSettingRow = {
       ...cur,
-      provider: optionalString(body, 'provider', 32) ?? cur.provider,
-      endpoint: body.endpoint !== undefined ? (optionalString(body, 'endpoint', 500) ?? '') : cur.endpoint,
-      model: body.model !== undefined ? (optionalString(body, 'model', 120) ?? '') : cur.model,
-      api_key: body.apiKey !== undefined && String(body.apiKey).trim() ? String(body.apiKey).trim() : cur.api_key,
+      provider: nextProvider,
+      endpoint: nextEndpoint,
+      model: nextModel,
+      api_key: bodyApiKey || cur.api_key,
     };
 
     if (cfg.provider === 'offline') {

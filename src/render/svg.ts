@@ -24,6 +24,54 @@ export function escapeXml(s: string): string {
 
 const num = (v: number): string => (Math.round(v * 1000) / 1000).toString();
 
+const safeFontWeight = (v: unknown): string => {
+  const n = Number(v);
+  return num(Number.isFinite(n) && n > 0 ? n : 400);
+};
+
+const sanitizeIdPrefix = (s: string): string => s.replace(/[^a-zA-Z0-9_-]/g, '');
+
+const ALLOWED_BLEND_MODES = new Set([
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+]);
+
+const ALLOWED_CAPS = new Set(['butt', 'round', 'square']);
+const ALLOWED_JOINS = new Set(['miter', 'round', 'bevel']);
+
+/** 校验图片 href，仅允许安全的相对路径、http(s)/blob URL 或常见位图/SVG base64 Data URL */
+export function safeImageHref(src: string): string {
+  const trimmed = src.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'blob:') {
+      return trimmed;
+    }
+  } catch {
+    // 非法 URL（含 javascript:、vbscript:、data:text/* 等）
+  }
+  return '';
+}
+
 /* ------------------------------------------------------------------ 文本测量与换行 */
 
 let measureCtx: CanvasRenderingContext2D | null | undefined;
@@ -48,57 +96,107 @@ export function textWidth(text: string, fontSize: number, fontWeight: number, fo
 
 const NO_LINE_START = /^[，。、；：！？》）】」』”’.,;:!?)\]]$/;
 
+export interface WrappedLine {
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** 按宽度断行并保留每行在原文中的起止索引 */
+export function wrapLinesWithRanges(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  fontWeight: number,
+  fontFamily: string,
+): WrappedLine[] {
+  const out: WrappedLine[] = [];
+  let paraStart = 0;
+  while (paraStart <= text.length) {
+    const nl = text.indexOf('\n', paraStart);
+    const paraEnd = nl === -1 ? text.length : nl;
+    const paragraph = text.slice(paraStart, paraEnd);
+
+    if (maxWidth <= 0) {
+      out.push({ text: paragraph, start: paraStart, end: paraEnd });
+    } else {
+      let line = '';
+      let lineStart = paraStart;
+      let lineW = 0;
+      let cursor = paraStart;
+
+      const flush = () => {
+        out.push({ text: line, start: lineStart, end: cursor });
+        line = '';
+        lineStart = cursor;
+        lineW = 0;
+      };
+
+      for (const ch of paragraph) {
+        const chLen = ch.length;
+        const w = textWidth(ch, fontSize, fontWeight, fontFamily);
+        if (lineW + w > maxWidth && line !== '') {
+          // 中文避头标点禁则：标点不单独落在下一行行首
+          if (NO_LINE_START.test(ch)) {
+            if (lineW + w <= maxWidth + fontSize * 0.65) {
+              line += ch;
+              cursor += chLen;
+              flush();
+              continue;
+            }
+            const chars = Array.from(line);
+            if (chars.length >= 2) {
+              const carried = chars.pop()!;
+              const cutEnd = cursor - carried.length;
+              out.push({ text: chars.join(''), start: lineStart, end: cutEnd });
+              line = carried + ch;
+              lineStart = cutEnd;
+              cursor += chLen;
+              lineW = textWidth(line, fontSize, fontWeight, fontFamily);
+              continue;
+            }
+          }
+          // 拉丁词优先在空格处断
+          const lastSpace = line.lastIndexOf(' ');
+          if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch)) {
+            const cutEnd = lineStart + lastSpace;
+            out.push({ text: line.slice(0, lastSpace), start: lineStart, end: cutEnd });
+            line = line.slice(lastSpace + 1);
+            lineStart = cutEnd + 1;
+            lineW = textWidth(line, fontSize, fontWeight, fontFamily);
+          } else {
+            flush();
+          }
+        }
+        line += ch;
+        cursor += chLen;
+        lineW += w;
+      }
+      out.push({ text: line, start: lineStart, end: cursor });
+    }
+
+    if (nl === -1) break;
+    paraStart = nl + 1;
+  }
+  return out.length ? out : [{ text: '', start: 0, end: 0 }];
+}
+
 /** 按宽度断行：CJK 逐字断 + 中文行首避头标点禁则，拉丁按空格优先，超长单词硬断 */
 export function wrapLines(text: string, maxWidth: number, fontSize: number, fontWeight: number, fontFamily: string): string[] {
-  const hard = text.split('\n');
-  const out: string[] = [];
-  for (const paragraph of hard) {
-    if (maxWidth <= 0) {
-      out.push(paragraph);
-      continue;
-    }
-    let line = '';
-    let lineW = 0;
-    const flush = () => {
-      out.push(line);
-      line = '';
-      lineW = 0;
-    };
-    for (const ch of paragraph) {
-      const w = textWidth(ch, fontSize, fontWeight, fontFamily);
-      if (lineW + w > maxWidth && line !== '') {
-        // 中文避头标点禁则：标点不单独落在下一行行首
-        if (NO_LINE_START.test(ch)) {
-          if (lineW + w <= maxWidth + fontSize * 0.65) {
-            line += ch;
-            flush();
-            continue;
-          }
-          const chars = Array.from(line);
-          if (chars.length >= 2) {
-            const carried = chars.pop()!;
-            out.push(chars.join(''));
-            line = carried + ch;
-            lineW = textWidth(line, fontSize, fontWeight, fontFamily);
-            continue;
-          }
-        }
-        // 拉丁词优先在空格处断
-        const lastSpace = line.lastIndexOf(' ');
-        if (lastSpace > 0 && /[A-Za-z0-9]/.test(ch)) {
-          out.push(line.slice(0, lastSpace));
-          line = line.slice(lastSpace + 1);
-          lineW = textWidth(line, fontSize, fontWeight, fontFamily);
-        } else {
-          flush();
-        }
-      }
-      line += ch;
-      lineW += w;
-    }
-    out.push(line);
+  return wrapLinesWithRanges(text, maxWidth, fontSize, fontWeight, fontFamily).map((l) => l.text);
+}
+
+function splitLinesWithRanges(text: string): WrappedLine[] {
+  const out: WrappedLine[] = [];
+  let start = 0;
+  while (start <= text.length) {
+    const nl = text.indexOf('\n', start);
+    const end = nl === -1 ? text.length : nl;
+    out.push({ text: text.slice(start, end), start, end });
+    if (nl === -1) break;
+    start = nl + 1;
   }
-  return out.length ? out : [''];
+  return out;
 }
 
 /* ------------------------------------------------------------------ 画笔 → defs */
@@ -116,7 +214,7 @@ interface RenderCtx {
 
 function nextId(ctx: RenderCtx, prefix: string): string {
   ctx.seq += 1;
-  return `${ctx.prefix}${prefix}${ctx.seq}`;
+  return `${ctx.prefix}${sanitizeIdPrefix(prefix)}${ctx.seq}`;
 }
 
 function resolveToken(ctx: RenderCtx, token: string): string {
@@ -156,9 +254,10 @@ function paintValue(paint: Paint | undefined, ctx: RenderCtx, bbox: { width: num
     const scale = paint.kind === 'pattern' ? paint.scale || 1 : 1;
     const w = Math.max(1, bbox.width * scale);
     const h = Math.max(1, bbox.height * scale);
+    const safeSrc = escapeXml(safeImageHref(paint.src));
     const tile = repeat
-      ? `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${escapeXml(paint.src)}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`
-      : `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${escapeXml(paint.src)}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`;
+      ? `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${safeSrc}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`
+      : `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${safeSrc}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`;
     ctx.defs.push(tile);
     return `url(#${id})`;
   }
@@ -269,7 +368,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
   // 沿路径
   if (node.pathId) {
     const href = `#${node.pathId}`;
-    return `${bgMarkup}<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
+    return `${bgMarkup}<text fill="${escapeXml(node.color)}" font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${safeFontWeight(node.fontWeight)}"${letterSpacing}${node.italic ? ' font-style="italic"' : ''}><textPath href="${escapeXml(href)}" startOffset="${num(node.pathOffset ?? 0)}%">${escapeXml(node.text)}</textPath></text>`;
   }
 
   // 原生竖排文字（自上而下、从右向左分列，精确逐字定位，100% 兼容 SVG/PNG/PDF 导出）
@@ -310,7 +409,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
       : node.stroke
         ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
         : '';
-    return `${bgMarkup}<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}" text-anchor="middle" xml:space="preserve">${vSpans.join('')}</text>`;
+    return `${bgMarkup}<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${safeFontWeight(node.fontWeight)}" text-anchor="middle" xml:space="preserve">${vSpans.join('')}</text>`;
   }
 
   const wrap = node.wrap !== false;
@@ -318,7 +417,9 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
   const listPrefixW = listStyle === 'none' ? 0 : node.fontSize * 1.45;
   const firstIndent = Math.max(0, node.textIndent ?? 0);
   const effectiveWrapW = Math.max(node.fontSize, innerW - listPrefixW);
-  const lines = wrap ? wrapLines(node.text, effectiveWrapW, node.fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
+  const lines = wrap
+    ? wrapLinesWithRanges(node.text, effectiveWrapW, node.fontSize, node.fontWeight, node.fontFamily)
+    : splitLinesWithRanges(node.text);
   const lineH = node.fontSize * node.lineHeight;
   const para = node.paragraphSpacing ?? 0;
 
@@ -334,11 +435,11 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
 
   const tspans: string[] = [];
   const highlights: string[] = [];
-  let offset = 0;
   let lastParaIndex = -1;
-  lines.forEach((line, i) => {
-    const segs = segmentsForLine(node, offset, offset + line.length);
-    const paraIndex = node.text.slice(0, offset).split('\n').length - 1;
+  lines.forEach((lineItem, i) => {
+    const { text: line, start, end } = lineItem;
+    const segs = segmentsForLine(node, start, end);
+    const paraIndex = node.text.slice(0, start).split('\n').length - 1;
     const isParaStart = paraIndex !== lastParaIndex;
     lastParaIndex = paraIndex;
 
@@ -355,7 +456,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
     if (isParaStart && listStyle !== 'none') {
       const marker = listStyle === 'bullet' ? '•' : `${paraIndex + 1}.`;
       const mx = node.align === 'right' ? innerX + innerW - listPrefixW : innerX;
-      tspans.push(`<tspan x="${num(mx)}" y="${num(y)}" fill="${escapeXml(node.color)}" font-weight="${node.fontWeight}">${escapeXml(marker)}</tspan>`);
+      tspans.push(`<tspan x="${num(mx)}" y="${num(y)}" fill="${escapeXml(node.color)}" font-weight="${safeFontWeight(node.fontWeight)}">${escapeXml(marker)}</tspan>`);
     }
 
     // 计算整行渲染宽，用于渲染高亮底块（左/中/右对齐精确对位）
@@ -372,7 +473,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
           : lineStartX;
 
     // 两端对齐（非段落末行且行宽未满时展开 textLength）
-    const isEndOfPara = offset + line.length >= node.text.length || node.text[offset + line.length] === '\n';
+    const isEndOfPara = end >= node.text.length || node.text[end] === '\n';
     const justifyAttr =
       node.align === 'justify' && !isEndOfPara && line.trim().length > 1 && totalLineW > effectiveWrapW * 0.45 && totalLineW < effectiveWrapW
         ? ` textLength="${num(effectiveWrapW - indentX)}" lengthAdjust="spacing"`
@@ -396,7 +497,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
               si === 0 && justifyAttr ? justifyAttr.trim() : '',
               s.fontFamily !== node.fontFamily ? `font-family="${escapeXml(s.fontFamily)}"` : '',
               fs !== node.fontSize ? `font-size="${num(fs)}"` : '',
-              s.fontWeight !== node.fontWeight ? `font-weight="${s.fontWeight}"` : '',
+              s.fontWeight !== node.fontWeight ? `font-weight="${safeFontWeight(s.fontWeight)}"` : '',
               s.color !== node.color ? `fill="${escapeXml(s.color)}"` : '',
               s.italic ? 'font-style="italic"' : '',
               textDecorationAttr(s.underline, s.strikethrough),
@@ -408,8 +509,6 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
           .join('')
       : `<tspan x="${num(lineStartX)}" y="${num(y)}"> </tspan>`;
     tspans.push(inner);
-    offset += line.length;
-    if (node.text[offset] === '\n') offset += 1;
   });
 
   const fill = node.outlineOnly ? 'none' : escapeXml(node.color);
@@ -418,7 +517,7 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
     : node.stroke
       ? ` stroke="${escapeXml(node.stroke.color)}" stroke-width="${num(node.stroke.width)}" stroke-linejoin="round" paint-order="stroke fill"`
       : '';
-  const textMarkup = `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${node.fontWeight}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
+  const textMarkup = `<text fill="${fill}"${strokeAttr} font-size="${num(node.fontSize)}" font-family="${escapeXml(node.fontFamily)}" font-weight="${safeFontWeight(node.fontWeight)}"${letterSpacing} text-anchor="${anchor}" xml:space="preserve">${tspans.join('')}</text>`;
   return `${bgMarkup}${highlights.join('')}${textMarkup}`;
 }
 
@@ -427,20 +526,25 @@ function renderText(node: TextNode, _ctx: RenderCtx): string {
  * 用于「文字溢出文本框」检测与「按内容调整高度」。
  */
 export function measureTextBlock(node: TextNode): { lines: number; height: number; overflow: number } {
+  const pad = Math.max(0, node.padding ?? 0);
   if (node.direction === 'vertical') {
     const stepY = node.fontSize * node.lineHeight + (node.letterSpacing ?? 0);
     const paras = node.text.split('\n');
     const maxLen = Math.max(1, ...paras.map((p) => Array.from(p).length));
-    const height = Math.ceil(maxLen * stepY);
+    const height = Math.ceil(maxLen * stepY + pad * 2);
     return { lines: paras.length, height, overflow: height - node.height };
   }
+  const innerW = Math.max(1, node.width - pad * 2);
+  const listStyle = node.listStyle ?? 'none';
+  const listPrefixW = listStyle === 'none' ? 0 : node.fontSize * 1.45;
+  const effectiveWrapW = Math.max(node.fontSize, innerW - listPrefixW);
   const wrap = node.wrap !== false;
   const lines = wrap
-    ? wrapLines(node.text, node.width, node.fontSize, node.fontWeight, node.fontFamily)
+    ? wrapLines(node.text, effectiveWrapW, node.fontSize, node.fontWeight, node.fontFamily)
     : node.text.split('\n');
   const lineH = node.fontSize * node.lineHeight;
   const paraBreaks = Math.max(0, node.text.split('\n').length - 1);
-  const height = Math.ceil(lines.length * lineH + paraBreaks * (node.paragraphSpacing ?? 0));
+  const height = Math.ceil(lines.length * lineH + paraBreaks * (node.paragraphSpacing ?? 0) + pad * 2);
   return { lines: lines.length, height, overflow: height - node.height };
 }
 
@@ -460,7 +564,9 @@ function nodeTransform(node: SceneNode): string {
 function nodeCommonAttrs(node: SceneNode, ctx: RenderCtx, includeRotation = true): string {
   const parts: string[] = [];
   if (node.opacity !== undefined && node.opacity !== 1) parts.push(`opacity="${num(node.opacity)}"`);
-  if (node.blendMode && node.blendMode !== 'normal') parts.push(`style="mix-blend-mode:${node.blendMode}"`);
+  if (node.blendMode && node.blendMode !== 'normal' && ALLOWED_BLEND_MODES.has(node.blendMode)) {
+    parts.push(`style="mix-blend-mode:${escapeXml(node.blendMode)}"`);
+  }
   const fx = effectsMarkup(node, ctx);
   if (fx) parts.push(`filter="${fx}"`);
   if (includeRotation) parts.push(nodeTransform(node));
@@ -474,8 +580,8 @@ function strokeAttrs(node: { stroke?: { color: string; width: number; dash?: num
     `stroke="${escapeXml(s.color)}"`,
     `stroke-width="${num(s.width)}"`,
     s.dash && s.dash.length ? `stroke-dasharray="${s.dash.map(num).join(' ')}"` : '',
-    s.cap ? `stroke-linecap="${s.cap}"` : '',
-    s.join ? `stroke-linejoin="${s.join}"` : '',
+    s.cap && ALLOWED_CAPS.has(s.cap) ? `stroke-linecap="${s.cap}"` : '',
+    s.join && ALLOWED_JOINS.has(s.join) ? `stroke-linejoin="${s.join}"` : '',
     'fill-rule="evenodd"',
   ]
     .filter(Boolean)
@@ -576,7 +682,7 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
             .filter(Boolean)
             .join(' ')}"`
         : '';
-      return `<g ${nodeCommonAttrs(node, ctx)}><image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${escapeXml(node.src)}" preserveAspectRatio="none"${filterStyle}/></g>`;
+      return `<g ${nodeCommonAttrs(node, ctx)}><image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${escapeXml(safeImageHref(node.src))}" preserveAspectRatio="none"${filterStyle}/></g>`;
     }
     case 'table': {
       const colWidths = node.colWidths;
@@ -691,13 +797,14 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       const par = node.fit === 'cover' ? 'xMidYMid slice' : node.fit === 'contain' ? 'xMidYMid meet' : 'none';
 
       let imageMarkup: string;
+      const safeHref = escapeXml(safeImageHref(node.src));
       if (crop) {
         // 裁剪：把整图按裁剪比例放大并偏移
         const w = node.width / Math.max(0.01, crop.width);
         const h = node.height / Math.max(0.01, crop.height);
-        imageMarkup = `<image x="${num(node.x - crop.x * w)}" y="${num(node.y - crop.y * h)}" width="${num(w)}" height="${num(h)}" href="${escapeXml(node.src)}" preserveAspectRatio="${par}"${filterStyle}/>`;
+        imageMarkup = `<image x="${num(node.x - crop.x * w)}" y="${num(node.y - crop.y * h)}" width="${num(w)}" height="${num(h)}" href="${safeHref}" preserveAspectRatio="${par}"${filterStyle}/>`;
       } else {
-        imageMarkup = `<image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${escapeXml(node.src)}" preserveAspectRatio="${par}"${filterStyle}/>`;
+        imageMarkup = `<image x="${num(node.x)}" y="${num(node.y)}" width="${num(node.width)}" height="${num(node.height)}" href="${safeHref}" preserveAspectRatio="${par}"${filterStyle}/>`;
       }
 
       const needsClip = crop || (node.cornerRadius ?? 0) > 0;
@@ -744,7 +851,7 @@ export function pageToSvgInner(
   idPrefix = '',
   hiddenNodeId?: string | null,
 ): { inner: string; defs: string[] } {
-  const ctx: RenderCtx = { doc, defs: [], seq: 0, mode, prefix: idPrefix, hiddenNodeId };
+  const ctx: RenderCtx = { doc, defs: [], seq: 0, mode, prefix: sanitizeIdPrefix(idPrefix), hiddenNodeId };
   const bg = page.background;
   const bgMarkup =
     bg.kind === 'none'
