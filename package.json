@@ -27,6 +27,7 @@
     "test:api": "node --test tests/api/",
     "test:e2e": "node --test --test-concurrency=1 tests/e2e/",
     "test:visual": "node --test --test-concurrency=1 tests/e2e/visual.test.mjs",
+    "i18n:audit": "node scripts/i18n-audit.mjs",
     "test:baseline": "node tests/e2e/update-baselines.mjs",
     "brand:build": "node brand/build.mjs && node brand/board.mjs",
     "brand:png": "python brand/tools/export.py",

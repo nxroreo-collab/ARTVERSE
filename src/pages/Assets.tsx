@@ -4,23 +4,26 @@ import type { Asset } from '../shared/api-types.ts';
 import { ApiError, clearAllAssets, deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
 import { UploadDialog } from '../components/UploadDialog.tsx';
 import { CustomSelect, EmptyState, Field, formatBytes, formatDate, Icon, Loading, Modal, SearchBox, Seg, useAsync, useDebounced, useDialog, useToast } from '../components/ui.tsx';
+import { t } from '../lib/i18n.ts';
 
 type Scope = 'all' | 'favorite' | 'recent';
+
+/** 「全部分类」在本地状态里的哨兵值（不参与展示，也不发给接口） */
+const ALL_CATEGORIES = '__all__';
 
 /** /assets/similar 在 Asset 之外多带一个相似度 score（0~1），共享类型里没有，这里本地声明 */
 type SimilarAsset = Asset & { score?: number };
 
 /** 授权徽章的语义色：自有=蓝、平台=金、CC0=绿、商用已购=紫、仅内部=红（深浅色自适应） */
-const LICENSE_COLORS: Record<string, string> = {
-  自有: '#3b82f6',
-  平台: '#f59e0b',
-  CC0: '#10b981',
-  商用已购: '#a855f7',
-  仅内部: '#ef4444',
-};
+const LICENSE_ACCENTS = ['#3b82f6', '#f59e0b', '#10b981', '#a855f7', '#ef4444'];
+
+function licenseAccent(license: string): string {
+  const index = (ASSET_LICENSES as readonly string[]).indexOf(license);
+  return index >= 0 ? LICENSE_ACCENTS[index] : '#64748b';
+}
 
 function LicenseBadge({ license }: { license: string }) {
-  const accent = LICENSE_COLORS[license] ?? '#64748b';
+  const accent = licenseAccent(license);
   return (
     <span
       style={{
@@ -36,18 +39,19 @@ function LicenseBadge({ license }: { license: string }) {
         border: `1px solid color-mix(in srgb, ${accent} 28%, transparent)`,
       }}
     >
-      {license || '未标注'}
+      {license || t('assets.licenseUnlabeled')}
     </span>
   );
 }
 
 function FavoriteButton({ favorite, onToggle }: { favorite: boolean; onToggle: () => void }) {
+  const label = favorite ? t('assets.unfavorite') : t('assets.favorite');
   return (
     <button
       type="button"
       onClick={onToggle}
-      title={favorite ? '取消收藏' : '收藏'}
-      aria-label={favorite ? '取消收藏' : '收藏'}
+      title={label}
+      aria-label={label}
       style={{
         position: 'absolute',
         top: 8,
@@ -84,7 +88,7 @@ function FavoriteButton({ favorite, onToggle }: { favorite: boolean; onToggle: (
 export function Assets() {
   const toast = useToast();
   const dialog = useDialog();
-  const [category, setCategory] = useState('全部');
+  const [category, setCategory] = useState(ALL_CATEGORIES);
   const [scope, setScope] = useState<Scope>('all');
   const [query, setQuery] = useState('');
   const q = useDebounced(query);
@@ -99,7 +103,7 @@ export function Assets() {
   const { data, loading, error, reload } = useAsync(
     () =>
       listAssets({
-        category: category === '全部' ? undefined : category,
+        category: category === ALL_CATEGORIES ? undefined : category,
         q,
         favorite: scope === 'favorite' ? true : undefined,
         recent: scope === 'recent' ? true : undefined,
@@ -108,14 +112,14 @@ export function Assets() {
   );
 
   const segOptions = useMemo(
-    () => [{ value: '全部', label: '全部' }, ...(categories ?? []).map((c) => ({ value: c.name, label: `${c.name} ${c.count || ''}`.trim() }))],
+    () => [{ value: ALL_CATEGORIES, label: t('filter.all') }, ...(categories ?? []).map((c) => ({ value: c.name, label: `${c.name} ${c.count || ''}`.trim() }))],
     [categories],
   );
 
   const scopeOptions: { value: Scope; label: string }[] = [
-    { value: 'all', label: '全部' },
-    { value: 'favorite', label: '收藏' },
-    { value: 'recent', label: '最近使用' },
+    { value: 'all', label: t('filter.all') },
+    { value: 'favorite', label: t('assets.scope.favorite') },
+    { value: 'recent', label: t('assets.scope.recent') },
   ];
 
   function refresh() {
@@ -124,28 +128,28 @@ export function Assets() {
   }
 
   async function handleDelete(asset: Asset) {
-    if (!(await dialog.confirm({ title: '删除素材', message: `删除素材「${asset.name}」？`, confirmText: '确认删除', danger: true }))) return;
+    if (!(await dialog.confirm({ title: t('assets.delete.title'), message: t('assets.delete.message').replace('{name}', asset.name), confirmText: t('common.confirmDelete'), danger: true }))) return;
     try {
       await deleteAsset(asset.id);
-      toast('已删除', 'ok');
+      toast(t('common.deleted'), 'ok');
       refresh();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : '删除失败';
+      const msg = e instanceof Error ? e.message : t('common.deleteFailed');
       if (msg.includes('引用')) {
         const forceOk = await dialog.confirm({
-          title: '素材仍被引用',
-          message: `${msg}\n\n确定仍要强制删除吗？`,
-          confirmText: '强制删除',
+          title: t('assets.referenced.title'),
+          message: t('assets.referenced.body').replace('{msg}', msg),
+          confirmText: t('assets.forceDelete'),
           danger: true,
         });
         if (!forceOk) return;
         try {
           await deleteAsset(asset.id, { force: true });
-          toast('已强制删除素材', 'ok');
+          toast(t('assets.forceDeleted'), 'ok');
           refresh();
           return;
         } catch (err) {
-          toast(err instanceof Error ? err.message : '强制删除失败', 'error');
+          toast(err instanceof Error ? err.message : t('assets.forceDeleteFailed'), 'error');
           return;
         }
       }
@@ -157,9 +161,9 @@ export function Assets() {
     try {
       await setAssetFavorite(asset.id, !asset.favorite);
       reload();
-      toast(asset.favorite ? '已取消收藏' : '已加入收藏', 'ok');
+      toast(asset.favorite ? t('assets.unfavorited') : t('assets.favorited'), 'ok');
     } catch (e) {
-      toast(e instanceof Error ? e.message : '操作失败', 'error');
+      toast(e instanceof Error ? e.message : t('common.actionFailed'), 'error');
     }
   }
 
@@ -176,7 +180,7 @@ export function Assets() {
     } catch (e) {
       if (reqId !== similarReqIdRef.current) return;
       setSimilarSource(null);
-      toast(e instanceof Error ? e.message : '以图搜图失败', 'error');
+      toast(e instanceof Error ? e.message : t('assets.similarFailed'), 'error');
     } finally {
       if (reqId === similarReqIdRef.current) setSimilarLoading(false);
     }
@@ -190,24 +194,22 @@ export function Assets() {
   }
 
   const emptyTitle =
-    scope === 'favorite' ? '还没有收藏的素材' : scope === 'recent' ? '还没有使用记录' : query || category !== '全部' ? '没有匹配的素材' : '素材库还是空的';
+    scope === 'favorite' ? t('assets.emptyFavorite.title') : scope === 'recent' ? t('assets.emptyRecent.title') : query || category !== ALL_CATEGORIES ? t('assets.emptyFiltered.title') : t('assets.empty.title');
   const emptyDesc =
     scope === 'favorite'
-      ? '点卡片右上角的星标就能收藏，方便在大量素材里快速找回。'
+      ? t('assets.emptyFavorite.desc')
       : scope === 'recent'
-        ? '素材被插入画布后会自动记录使用时间，最近用过的会排在前面。'
-        : query || category !== '全部'
-          ? '换个分类或关键词试试。'
-          : '上传第一张图片，之后就能在编辑器里随时复用。';
+        ? t('assets.emptyRecent.desc')
+        : query || category !== ALL_CATEGORIES
+          ? t('assets.emptyFiltered.desc')
+          : t('assets.empty.desc');
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
-          <h1 className="page-title">素材库</h1>
-          <p className="page-desc">
-            上传的图片、背景、装饰与纹理集中在这里。支持按分类和关键词检索、收藏星标、最近使用排序，也能用颜色签名「以图搜图」，在编辑器右侧「素材」面板里可以直接点选插入画布。
-          </p>
+          <h1 className="page-title">{t('nav.assets')}</h1>
+          <p className="page-desc">{t('assets.desc')}</p>
         </div>
         <div className="page-head-actions" style={{ display: 'flex', gap: 8 }}>
           {data && data.length > 0 && (
@@ -216,34 +218,34 @@ export function Assets() {
               onClick={async () => {
                 if (
                   !(await dialog.confirm({
-                    title: '清空素材库',
-                    message: '确定清空当前所有已上传的素材文件吗？此操作不可恢复。',
-                    confirmText: '确认清空',
+                    title: t('assets.clearAll'),
+                    message: t('assets.clearAllConfirm.body'),
+                    confirmText: t('assets.clearAllConfirm.ok'),
                     danger: true,
                   }))
                 )
                   return;
                 try {
                   const res = await clearAllAssets();
-                  toast(`已清空 ${res.deleted} 条素材`, 'ok');
+                  toast(t('assets.cleared').replace('{count}', String(res.deleted)), 'ok');
                   refresh();
                 } catch (e) {
-                  const msg = e instanceof Error ? e.message : '清空失败';
+                  const msg = e instanceof Error ? e.message : t('assets.clearFailed');
                   if (e instanceof ApiError && e.status === 409) {
                     const forceOk = await dialog.confirm({
-                      title: '部分素材仍被引用',
-                      message: `${msg}\n\n确定仍要强制清空所有素材吗？`,
-                      confirmText: '强制清空',
+                      title: t('assets.partialReferenced.title'),
+                      message: t('assets.partialReferenced.body').replace('{msg}', msg),
+                      confirmText: t('assets.forceClear'),
                       danger: true,
                     });
                     if (!forceOk) return;
                     try {
                       const res = await clearAllAssets({ force: true });
-                      toast(`已强制清空 ${res.deleted} 条素材`, 'ok');
+                      toast(t('assets.forceCleared').replace('{count}', String(res.deleted)), 'ok');
                       refresh();
                       return;
                     } catch (err) {
-                      toast(err instanceof Error ? err.message : '强制清空失败', 'error');
+                      toast(err instanceof Error ? err.message : t('assets.forceClearFailed'), 'error');
                       return;
                     }
                   }
@@ -251,11 +253,11 @@ export function Assets() {
                 }
               }}
             >
-              <Icon name="trash" size={15} /> 清空素材库
+              <Icon name="trash" size={15} /> {t('assets.clearAll')}
             </button>
           )}
           <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
-            <Icon name="upload" size={15} /> 上传素材
+            <Icon name="upload" size={15} /> {t('assets.upload')}
           </button>
         </div>
       </div>
@@ -264,11 +266,11 @@ export function Assets() {
         <Seg value={scope} options={scopeOptions} onChange={setScope} />
         <Seg value={category} options={segOptions} onChange={setCategory} />
         <div className="spacer" />
-        <SearchBox value={query} onChange={setQuery} placeholder="搜名称或标签…" />
+        <SearchBox value={query} onChange={setQuery} placeholder={t('assets.searchPlaceholder')} />
       </div>
 
       {loading && <Loading />}
-      {error && <EmptyState icon="x" title="素材加载失败" desc={error} />}
+      {error && <EmptyState icon="x" title={t('assets.loadFailed')} desc={error} />}
       {!loading && !error && data && data.length === 0 && (
         <EmptyState
           icon="image"
@@ -276,7 +278,7 @@ export function Assets() {
           desc={emptyDesc}
           action={
             <button className="btn btn-primary btn-sm" onClick={() => setUploadOpen(true)}>
-              上传素材
+              {t('assets.upload')}
             </button>
           }
         />
@@ -303,22 +305,22 @@ export function Assets() {
                 </div>
                 {a.usedAt && (
                   <div className="tile-meta" style={{ fontSize: 11 }}>
-                    <span>最近使用 {formatDate(a.usedAt)}</span>
+                    <span>{t('assets.recentUsed')} {formatDate(a.usedAt)}</span>
                   </div>
                 )}
                 {a.tags.length > 0 && (
                   <div className="tile-meta" style={{ gap: 4 }}>
-                    {a.tags.slice(0, 4).map((t) => (
-                      <span key={t} style={{ fontSize: 11, color: 'var(--muted-2)' }}>#{t}</span>
+                    {a.tags.slice(0, 4).map((tag) => (
+                      <span key={tag} style={{ fontSize: 11, color: 'var(--muted-2)' }}>#{tag}</span>
                     ))}
                   </div>
                 )}
               </div>
               <div className="tile-actions">
                 <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => setEditing(a)}>
-                  编辑信息
+                  {t('common.editInfo')}
                 </button>
-                <button className="btn btn-sm" title="以图搜图" aria-label="以图搜图" onClick={() => void openSimilar(a)}>
+                <button className="btn btn-sm" title={t('assets.findSimilar')} aria-label={t('assets.findSimilar')} onClick={() => void openSimilar(a)}>
                   <Icon name="search" size={13} />
                 </button>
                 <button className="btn btn-sm btn-danger" onClick={() => void handleDelete(a)}>
@@ -334,7 +336,7 @@ export function Assets() {
         <UploadDialog
           onClose={() => setUploadOpen(false)}
           onUploaded={() => {
-            toast('素材已上传', 'ok');
+            toast(t('assets.uploaded'), 'ok');
             refresh();
           }}
         />
@@ -345,7 +347,7 @@ export function Assets() {
           asset={editing}
           onClose={() => setEditing(null)}
           onSaved={() => {
-            toast('已更新', 'ok');
+            toast(t('common.updated'), 'ok');
             setEditing(null);
             refresh();
           }}
@@ -354,27 +356,27 @@ export function Assets() {
 
       {similarSource && (
         <Modal
-          title={`以图搜图 · ${similarSource.name}`}
+          title={`${t('assets.findSimilar')} · ${similarSource.name}`}
           wide
           onClose={closeSimilar}
           footer={
             <button className="btn" onClick={closeSimilar}>
-              关闭
+              {t('common.close')}
             </button>
           }
         >
-          {similarLoading && <Loading text="正在比对颜色签名…" />}
+          {similarLoading && <Loading text={t('assets.comparingColors')} />}
           {!similarLoading && similarItems && similarItems.length === 0 && (
             <EmptyState
               icon="search"
-              title="没有找到相近素材"
-              desc="其它素材需要在上传时成功计算颜色签名（前端 Canvas 取色），才会参与比对。"
+              title={t('assets.similarEmpty.title')}
+              desc={t('assets.similarEmpty.desc')}
             />
           )}
           {!similarLoading && similarItems && similarItems.length > 0 && (
             <>
               <div className="hint" style={{ marginBottom: 12 }}>
-                按「3 段主色 RGB 距离 + 宽高比」综合相似度排序，共 {similarItems.length} 个；点卡片可继续以这张图搜相似。
+                {t('assets.similarHint').replace('{count}', String(similarItems.length))}
               </div>
               <div className="grid grid-auto">
                 {similarItems.map((item) => {
@@ -385,7 +387,7 @@ export function Assets() {
                       key={item.id}
                       className="tile"
                       style={{ cursor: 'pointer' }}
-                      title="以这张图继续搜相似"
+                      title={t('assets.similarCardTitle')}
                       onClick={() => void openSimilar(item)}
                     >
                       <div className="thumb asset-thumb-surface" style={{ aspectRatio: '1 / 1' }}>
@@ -396,7 +398,7 @@ export function Assets() {
                           {item.name}
                         </div>
                         <div className="tile-meta">
-                          <span style={{ fontWeight: 700, color }}>相似度 {pct}%</span>
+                          <span style={{ fontWeight: 700, color }}>{t('assets.similarity')} {pct}%</span>
                           <LicenseBadge license={item.license} />
                         </div>
                       </div>
@@ -416,13 +418,13 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
   const [name, setName] = useState(asset.name);
   const [category, setCategory] = useState(asset.category);
   const [tags, setTags] = useState(asset.tags.join(', '));
-  const [license, setLicense] = useState(asset.license || '自有');
+  const [license, setLicense] = useState(asset.license || ASSET_LICENSES[0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
     if (!name.trim()) {
-      setError('名称不能为空');
+      setError(t('assets.nameRequired'));
       return;
     }
     setBusy(true);
@@ -430,12 +432,12 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
       await updateAsset(asset.id, {
         name: name.trim(),
         category,
-        tags: tags.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean),
+        tags: tags.split(/[,，\s]+/).map((part) => part.trim()).filter(Boolean),
         license,
       });
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '保存失败');
+      setError(e instanceof Error ? e.message : t('common.saveFailed'));
     } finally {
       setBusy(false);
     }
@@ -443,15 +445,15 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
 
   return (
     <Modal
-      title="编辑素材信息"
+      title={t('assets.edit.title')}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose} disabled={busy}>
-            取消
+            {t('common.cancel')}
           </button>
           <button className="btn btn-primary" onClick={submit} disabled={busy}>
-            {busy ? '保存中…' : '保存'}
+            {busy ? t('common.saving') : t('common.save')}
           </button>
         </>
       }
@@ -467,28 +469,28 @@ function EditAssetDialog({ asset, onClose, onSaved }: { asset: Asset; onClose: (
             {formatBytes(asset.size)}
           </div>
         </div>
-        <Field label="名称">
+        <Field label={t('assets.field.name')}>
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <div className="form-grid cols-2">
-          <Field label="分类">
+          <Field label={t('assets.field.category')}>
             <CustomSelect
-              ariaLabel="分类"
+              ariaLabel={t('assets.field.category')}
               value={category}
               options={[...new Set([...ASSET_CATEGORIES, category])].map((c) => ({ value: c, label: c }))}
               onChange={(v) => setCategory(v)}
             />
           </Field>
-          <Field label="授权">
+          <Field label={t('assets.field.license')}>
             <CustomSelect
-              ariaLabel="授权"
+              ariaLabel={t('assets.field.license')}
               value={license}
               options={ASSET_LICENSES.map((l) => ({ value: l, label: l }))}
               onChange={(v) => setLicense(v)}
             />
           </Field>
         </div>
-        <Field label="标签" hint="逗号或空格分隔">
+        <Field label={t('assets.field.tags')} hint={t('assets.field.tagsHint')}>
           <input className="input" value={tags} onChange={(e) => setTags(e.target.value)} />
         </Field>
         {error && <div style={{ color: 'var(--danger)', fontSize: 12.5 }}>{error}</div>}
