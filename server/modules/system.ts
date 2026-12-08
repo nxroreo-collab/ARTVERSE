@@ -28,6 +28,7 @@ import {
   setAuthMode,
   setAuthPasscode,
   setSessionCookie,
+  verifyPasscodeHashAsync,
   type AuthMode,
 } from '../lib/auth.ts';
 import {
@@ -41,7 +42,7 @@ import {
   type TrustProxyValue,
 } from '../lib/config.ts';
 import { WORKSPACE_ENV } from '../lib/env-bootstrap.ts';
-import { asRecord, badRequest, handler, ok, optionalString } from '../lib/http.ts';
+import { HttpError, asRecord, badRequest, handler, ok, optionalString } from '../lib/http.ts';
 import { getLanAddresses, isLanBindHost, resolveShareBaseUrl } from '../lib/network.ts';
 
 const KEY_PUBLIC_BASE_URL = 'network.public_base_url';
@@ -224,13 +225,24 @@ export function createSystemRouter(opts: { app: Express; listenHost: string; por
 
   router.put(
     '/auth',
-    handler((req, res) => {
+    handler(async (req, res) => {
       const body = asRecord(req.body);
       const modeRaw = optionalString(body, 'mode', 20);
       const passcode = optionalString(body, 'passcode', 128);
+      const currentPasscode = optionalString(body, 'currentPasscode', 128);
       const revokeOthers = body.revokeOthers !== false;
 
-      if (passcode !== undefined && passcode !== '') {
+      const currentMode = getAuthMode();
+      const isChangingPasscode = passcode !== undefined && passcode !== '';
+      const isDisablingPasscode = modeRaw === 'off';
+      if (currentMode === 'passcode' && (isChangingPasscode || isDisablingPasscode)) {
+        const storedHash = getSystemSetting('auth.passcode_hash');
+        if (!currentPasscode || !storedHash || !(await verifyPasscodeHashAsync(currentPasscode, storedHash))) {
+          throw new HttpError(403, 'FORBIDDEN', '修改或关闭口令保护需先验证当前口令');
+        }
+      }
+
+      if (isChangingPasscode) {
         setAuthPasscode(passcode);
       }
 

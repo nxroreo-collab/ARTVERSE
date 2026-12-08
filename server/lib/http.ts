@@ -37,9 +37,12 @@ export function errorMiddleware(err: unknown, _req: Request, res: Response, _nex
     res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: '上传内容超出大小限制' } });
     return;
   }
+  if (err instanceof SyntaxError && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+    res.status(400).json({ error: { code: 'VALIDATION_FAILED', message: '请求体 JSON 格式不合法' } });
+    return;
+  }
   console.error('[api] 未处理异常:', err);
-  const message = err instanceof Error ? err.message : '未知错误';
-  res.status(500).json({ error: { code: 'INTERNAL_ERROR', message } });
+  res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: '服务器内部错误，请查看服务端日志' } });
 }
 
 /* ------------------------------------------------------------------ 参数解析 */

@@ -253,6 +253,8 @@ function initDatabase(conn: DatabaseSync): void {
   ensureColumn(conn, 'assets', 'used_at', 'used_at TEXT');
   ensureColumn(conn, 'assets', 'license', "license TEXT NOT NULL DEFAULT '自有'");
   ensureColumn(conn, 'assets', 'signature', 'signature TEXT');
+  ensureColumn(conn, 'assets', 'scope', "scope TEXT NOT NULL DEFAULT 'library'");
+  conn.exec('CREATE INDEX IF NOT EXISTS idx_assets_scope ON assets(scope, category, created_at DESC)');
 }
 
 let raw: DatabaseSync = new DatabaseSync(DB_FILE);
@@ -261,6 +263,7 @@ initDatabase(raw);
 
 /** 安全关闭当前 SQLite 连接（供备份恢复/重置在原子替换文件前释放 Windows 文件句柄） */
 export function closeDatabase(): void {
+  systemSettingsCache.clear();
   if (dbClosed) return;
   try {
     raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -274,6 +277,7 @@ export function closeDatabase(): void {
 
 /** 重新打开 SQLite 连接并执行幂等迁移（恢复旧版本备份后自动补齐新表/新列） */
 export function reopenDatabase(): void {
+  systemSettingsCache.clear();
   if (!dbClosed) {
     closeDatabase();
   }
@@ -316,16 +320,26 @@ export const db = {
 
 /**
  * 同步事务包裹器：确保 designs + design_versions 等多表写入原子落库。
- * 支持嵌套调用（外层已开事务时直接复用，避免 SQLite nested transaction 报错）。
+ * 支持嵌套调用：外层使用 BEGIN IMMEDIATE / COMMIT / ROLLBACK，内层使用 SAVEPOINT 支持部分回滚。
  */
 let txDepth = 0;
 export function runInTransaction<T>(fn: () => T): T {
-  const isOuter = txDepth === 0;
-  if (isOuter) raw.exec('BEGIN IMMEDIATE');
-  txDepth += 1;
+  const depth = txDepth;
+  const isOuter = depth === 0;
+  const savepoint = `sp_${depth}`;
+  if (isOuter) {
+    raw.exec('BEGIN IMMEDIATE');
+  } else {
+    raw.exec(`SAVEPOINT ${savepoint}`);
+  }
+  txDepth = depth + 1;
   try {
     const result = fn();
-    if (isOuter) raw.exec('COMMIT');
+    if (isOuter) {
+      raw.exec('COMMIT');
+    } else {
+      raw.exec(`RELEASE SAVEPOINT ${savepoint}`);
+    }
     return result;
   } catch (err) {
     if (isOuter) {
@@ -334,10 +348,16 @@ export function runInTransaction<T>(fn: () => T): T {
       } catch {
         /* 忽略回滚失败 */
       }
+    } else {
+      try {
+        raw.exec(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`);
+      } catch {
+        /* 忽略嵌套回滚失败 */
+      }
     }
     throw err;
   } finally {
-    txDepth = Math.max(0, txDepth - 1);
+    txDepth = depth;
   }
 }
 
@@ -433,12 +453,23 @@ export function parseTags(raw2: string): string[] {
 }
 
 export function like(q: string): string {
-  return `%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+  return `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
 }
 
+const systemSettingsCache = new Map<string, string | null>();
+
 export function getSystemSetting(key: string): string | null {
+  if (systemSettingsCache.has(key)) {
+    return systemSettingsCache.get(key) ?? null;
+  }
   const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as { value: string } | undefined;
-  return row ? row.value : null;
+  const val = row ? row.value : null;
+  systemSettingsCache.set(key, val);
+  return val;
+}
+
+export function getSystemSettingCached(key: string): string | null {
+  return getSystemSetting(key);
 }
 
 export function setSystemSetting(key: string, value: string): void {
@@ -448,8 +479,10 @@ export function setSystemSetting(key: string, value: string): void {
      VALUES (?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   ).run(key, value, now);
+  systemSettingsCache.set(key, value);
 }
 
 export function deleteSystemSetting(key: string): void {
   db.prepare('DELETE FROM system_settings WHERE key = ?').run(key);
+  systemSettingsCache.set(key, null);
 }

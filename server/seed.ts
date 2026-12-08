@@ -6,7 +6,7 @@
 import { outdoorSignTemplate, signTemplateId } from './outdoor-sign.ts';
 import { createEmptyDocument } from '../src/shared/design-schema.ts';
 import type { DesignDocument, EllipseNode, LineNode, RectNode, SceneNode, TextNode } from '../src/shared/design-schema.ts';
-import { db, nowIso } from './db.ts';
+import { db, nowIso, runInTransaction } from './db.ts';
 
 const FONT = '"Microsoft YaHei", "PingFang SC", "Source Han Sans SC", sans-serif';
 
@@ -199,18 +199,22 @@ export function seedIfEmpty(): { seededTemplates: number; seededAssets: number }
   let seededTemplates = 0;
   const seededAssets = 0;
 
-  const tplCount = db.prepare('SELECT COUNT(*) AS c FROM templates').get() as { c: number };
-  const fresh = Number(tplCount.c) === 0;
-  if (fresh || !db.prepare('SELECT 1 FROM templates WHERE id = ?').get(signTemplateId)) {
-    const insert = db.prepare(
-      `INSERT INTO templates (id, name, category, tags, width, height, unit, document, thumbnail, built_in, usage_count, created_at, updated_at, source_design_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, ?, ?, NULL)`,
-    );
-    for (const t of [...(fresh ? templateSeeds() : []), outdoorSignTemplate()]) {
-      insert.run(t.id, t.name, t.category, JSON.stringify(t.tags), t.w, t.h, t.unit, JSON.stringify(t.doc), now, now);
-      seededTemplates++;
+  runInTransaction(() => {
+    const tplCount = db.prepare('SELECT COUNT(*) AS c FROM templates').get() as { c: number };
+    const fresh = Number(tplCount.c) === 0;
+    if (fresh || !db.prepare('SELECT 1 FROM templates WHERE id = ?').get(signTemplateId)) {
+      const insert = db.prepare(
+        `INSERT OR IGNORE INTO templates (id, name, category, tags, width, height, unit, document, thumbnail, built_in, usage_count, created_at, updated_at, source_design_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, 0, ?, ?, NULL)`,
+      );
+      for (const t of [...(fresh ? templateSeeds() : []), outdoorSignTemplate()]) {
+        const info = insert.run(t.id, t.name, t.category, JSON.stringify(t.tags), t.w, t.h, t.unit, JSON.stringify(t.doc), now, now) as {
+          changes?: number;
+        };
+        if (Number(info.changes ?? 0) > 0) seededTemplates++;
+      }
     }
-  }
+  });
 
   return { seededTemplates, seededAssets };
 }

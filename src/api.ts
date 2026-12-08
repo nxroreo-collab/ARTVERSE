@@ -445,7 +445,12 @@ export const updateSystemNetwork = (input: {
     body: JSON.stringify(input),
   });
 
-export const updateAuthSettings = (input: { mode?: 'off' | 'passcode'; passcode?: string; revokeOthers?: boolean }) =>
+export const updateAuthSettings = (input: {
+  mode?: 'off' | 'passcode';
+  passcode?: string;
+  currentPasscode?: string;
+  revokeOthers?: boolean;
+}) =>
   request<{ mode: 'off' | 'passcode'; hasPasscode: boolean; activeSessions: number }>('/system/auth', {
     method: 'PUT',
     body: JSON.stringify(input),

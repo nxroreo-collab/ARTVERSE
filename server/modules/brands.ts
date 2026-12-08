@@ -62,9 +62,58 @@ function toBrand(row: BrandRow): BrandKit {
   };
 }
 
+const BRAND_ROLES = new Set(['primary', 'secondary', 'accent', 'bg', 'ink']);
+
+function validateBrandColors(raw: unknown): BrandColor[] {
+  if (!Array.isArray(raw)) throw badRequest('colors 必须是数组');
+  if (raw.length > 32) throw badRequest('colors 最多 32 项');
+  return raw.map((item, idx) => {
+    if (!item || typeof item !== 'object') throw badRequest(`colors[${idx}] 必须是对象`);
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const hex = typeof obj.hex === 'string' ? obj.hex.trim() : '';
+    const role = typeof obj.role === 'string' ? obj.role.trim() : '';
+    if (!name || name.length > 60) throw badRequest(`colors[${idx}].name 不能为空且不超过 60 字符`);
+    if (!/^#[0-9a-fA-F]{3,8}$/.test(hex)) throw badRequest(`colors[${idx}].hex 必须是合法的十六进制色值`);
+    if (!BRAND_ROLES.has(role)) throw badRequest(`colors[${idx}].role 必须为 primary / secondary / accent / bg / ink`);
+    return { name, hex, role: role as BrandColor['role'] };
+  });
+}
+
+function validateBrandFonts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw badRequest('fonts 必须是数组');
+  if (raw.length > 20) throw badRequest('fonts 最多 20 项');
+  return raw.map((item, idx) => {
+    if (typeof item !== 'string' || !item.trim() || item.trim().length > 120) {
+      throw badRequest(`fonts[${idx}] 必须是非空字符串且不超过 120 字符`);
+    }
+    return item.trim();
+  });
+}
+
+function validateLogoSrc(raw: unknown): string | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'string') throw badRequest('logoSrc 必须是字符串或 null');
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 300_000) throw badRequest('logoSrc 长度不能超过 300KB');
+  if (!trimmed.startsWith('/') && !trimmed.startsWith('data:image/')) {
+    throw badRequest('logoSrc 仅允许 / 开头路径或 data:image/ DataURL');
+  }
+  return trimmed;
+}
+
+function validateSafeMargin(raw: unknown, fallback: number): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 500) {
+    throw badRequest('safeMargin 必须是 [0, 500] 范围内的有限数字');
+  }
+  return raw;
+}
+
 function seedDefaultBrands(): void {
-  const row = db.prepare('SELECT COUNT(*) AS cnt FROM brands').get() as { cnt: number };
-  if (row.cnt > 0) return;
+  const row = db.prepare('SELECT 1 FROM brands LIMIT 1').get();
+  if (row) return;
   const now = nowIso();
   const defaults: Omit<BrandKit, 'createdAt' | 'updatedAt'>[] = [
     {
@@ -135,9 +184,10 @@ brandsRouter.post(
   handler((req, res) => {
     const body = asRecord(req.body);
     const name = requireString(body, 'name', 120);
-    const colors = Array.isArray(body.colors) ? body.colors : [];
-    const fonts = Array.isArray(body.fonts) ? body.fonts.map(String).filter(Boolean) : ['"Microsoft YaHei", sans-serif'];
-    const safeMargin = typeof body.safeMargin === 'number' && body.safeMargin >= 0 ? body.safeMargin : 10;
+    const colors = body.colors !== undefined ? validateBrandColors(body.colors) : [];
+    const fonts = body.fonts !== undefined ? validateBrandFonts(body.fonts) : ['"Microsoft YaHei", sans-serif'];
+    const logoSrc = validateLogoSrc(body.logoSrc);
+    const safeMargin = validateSafeMargin(body.safeMargin, 10);
     const id = `brand_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const now = nowIso();
     db.prepare(
@@ -150,7 +200,7 @@ brandsRouter.post(
       JSON.stringify(colors),
       JSON.stringify(fonts),
       optionalString(body, 'logoAssetId', 120) ?? null,
-      optionalString(body, 'logoSrc', 500) ?? null,
+      logoSrc,
       safeMargin,
       now,
       now,
@@ -169,14 +219,11 @@ brandsRouter.patch(
     const body = asRecord(req.body);
     const name = body.name !== undefined ? requireString(body, 'name', 120) : existing.name;
     const description = body.description !== undefined ? (optionalString(body, 'description', 500) ?? '') : existing.description;
-    const colors = Array.isArray(body.colors) ? JSON.stringify(body.colors) : existing.colors;
-    const fonts = Array.isArray(body.fonts) ? JSON.stringify(body.fonts.map(String).filter(Boolean)) : existing.fonts;
+    const colors = body.colors !== undefined ? JSON.stringify(validateBrandColors(body.colors)) : existing.colors;
+    const fonts = body.fonts !== undefined ? JSON.stringify(validateBrandFonts(body.fonts)) : existing.fonts;
     const logoAssetId = body.logoAssetId !== undefined ? (optionalString(body, 'logoAssetId', 120) ?? null) : existing.logo_asset_id;
-    const logoSrc = body.logoSrc !== undefined ? (optionalString(body, 'logoSrc', 500) ?? null) : existing.logo_src;
-    const safeMargin =
-      typeof body.safeMargin === 'number' && Number.isFinite(body.safeMargin) && body.safeMargin >= 0
-        ? body.safeMargin
-        : existing.safe_margin;
+    const logoSrc = body.logoSrc !== undefined ? validateLogoSrc(body.logoSrc) : existing.logo_src;
+    const safeMargin = validateSafeMargin(body.safeMargin, existing.safe_margin);
     const now = nowIso();
     db.prepare(
       `UPDATE brands SET name=?, description=?, colors=?, fonts=?, logo_asset_id=?, logo_src=?, safe_margin=?, updated_at=? WHERE id=?`,

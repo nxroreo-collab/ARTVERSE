@@ -57,6 +57,7 @@ export interface RateLimiterOptions {
   max: number;
   message?: string;
   keyFn?: (req: Request) => string;
+  maxBuckets?: number;
 }
 
 /** 轻量内存滑窗限流（单进程适用；不依赖 Redis） */
@@ -64,8 +65,17 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
   const buckets = new Map<string, number[]>();
   const windowMs = Math.max(1000, options.windowMs);
   const max = Math.max(1, options.max);
+  const maxBuckets = Math.max(100, options.maxBuckets ?? 10_000);
   const message = options.message ?? '请求过于频繁，请稍后再试';
   let lastPrune = Date.now();
+
+  const pruneExpired = (cutoff: number) => {
+    for (const [k, list] of buckets.entries()) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) buckets.delete(k);
+      else buckets.set(k, fresh);
+    }
+  };
 
   return (req, res, next) => {
     const now = Date.now();
@@ -74,14 +84,20 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     // 定期清理过期桶，避免长运行内存增长
     if (now - lastPrune > windowMs * 2 && buckets.size > 200) {
       lastPrune = now;
-      for (const [k, list] of buckets.entries()) {
-        const fresh = list.filter((ts) => ts > cutoff);
-        if (fresh.length === 0) buckets.delete(k);
-        else buckets.set(k, fresh);
-      }
+      pruneExpired(cutoff);
     }
 
     const key = options.keyFn ? options.keyFn(req) : (req.ip || req.socket.remoteAddress || 'unknown');
+    if (!buckets.has(key) && buckets.size >= maxBuckets) {
+      lastPrune = now;
+      pruneExpired(cutoff);
+      while (buckets.size >= maxBuckets) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        buckets.delete(oldestKey);
+      }
+    }
+
     const hits = (buckets.get(key) ?? []).filter((ts) => ts > cutoff);
     if (hits.length >= max) {
       const oldest = hits[0] ?? now;
@@ -91,6 +107,8 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
       return;
     }
     hits.push(now);
+    // 重新插入以维持插入序（最近活跃的在后）
+    buckets.delete(key);
     buckets.set(key, hits);
     next();
   };

@@ -8,13 +8,13 @@ import './lib/env-bootstrap.ts';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, UPLOAD_DIR } from './db.ts';
+import { DATA_DIR, UPLOAD_DIR, closeDatabase } from './db.ts';
 import { seedIfEmpty } from './seed.ts';
-import { errorMiddleware } from './lib/http.ts';
+import { HttpError, errorMiddleware } from './lib/http.ts';
 import { parsePositiveInt } from './lib/config.ts';
 import { getLanAddresses, isLanBindHost } from './lib/network.ts';
 import { createCorsMiddleware, createRateLimiter, securityHeadersMiddleware } from './lib/security.ts';
-import { authMiddleware, authRouter, bootstrapAuthFromEnv, getAuthMode } from './lib/auth.ts';
+import { authMiddleware, authRouter, bootstrapAuthFromEnv, getAuthMode, getAuthenticatedSession } from './lib/auth.ts';
 import { createSystemRouter, getNetworkRuntimeSettings } from './modules/system.ts';
 import { designsRouter } from './modules/designs.ts';
 import { projectsRouter } from './modules/projects.ts';
@@ -87,17 +87,48 @@ app.use('/api', collabRouter);
 app.use('/api', backupRouter);
 app.use('/api', fontsRouter);
 
-// 上传文件：禁止内容嗅探，SVG 单独收紧 CSP，避免被当作脚本执行
+// 上传文件：开启口令保护时需校验会话；禁止内容嗅探，沙盒 CSP，非图片/字体强制附件下载
+const INLINE_UPLOAD_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.svg',
+  '.avif',
+  '.bmp',
+  '.ttf',
+  '.otf',
+  '.woff',
+  '.woff2',
+]);
+
+app.use('/uploads', (req, _res, next) => {
+  if (req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+  if (getAuthMode() === 'passcode' && !getAuthenticatedSession(req)) {
+    next(new HttpError(401, 'UNAUTHORIZED', '当前工作区已开启访问口令保护，请先验证登录'));
+    return;
+  }
+  next();
+});
+
 app.use(
   '/uploads',
   express.static(UPLOAD_DIR, {
     fallthrough: true,
     maxAge: '7d',
     setHeaders(res, filePath) {
+      const ext = path.extname(filePath).toLowerCase();
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:");
-      if (filePath.toLowerCase().endsWith('.svg')) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+      if (ext === '.svg') {
         res.setHeader('Content-Type', 'image/svg+xml');
+      }
+      if (!INLINE_UPLOAD_EXTS.has(ext)) {
+        res.setHeader('Content-Disposition', 'attachment');
       }
     },
   }),
@@ -164,6 +195,13 @@ const server = app.listen(PORT, HOST, () => {
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    server.close(() => process.exit(0));
+    server.close(() => {
+      try {
+        closeDatabase();
+      } catch {
+        /* 忽略关闭异常 */
+      }
+      process.exit(0);
+    });
   });
 }

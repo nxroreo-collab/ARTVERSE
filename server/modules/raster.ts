@@ -13,6 +13,19 @@ const SAFE_ID = /^[a-zA-Z0-9_-]{3,80}$/;
 
 export const rasterRouter = Router();
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function isValidRasterMagic(buf: Buffer, ext: 'png' | 'webp'): boolean {
+  if (ext === 'png') {
+    return buf.length >= 8 && buf.subarray(0, 8).equals(PNG_MAGIC);
+  }
+  return (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  );
+}
+
 rasterRouter.put(
   '/:id',
   handler((req, res) => {
@@ -26,10 +39,34 @@ rasterRouter.put(
     const ext = match[1] === 'webp' ? 'webp' : 'png';
     const buf = Buffer.from(match[2], 'base64');
     if (buf.length > 15 * 1024 * 1024) throw badRequest('单个像素图层不能超过 15MB');
+    if (!isValidRasterMagic(buf, ext)) {
+      throw badRequest(`文件内容与声明的 ${ext.toUpperCase()} 格式不匹配`);
+    }
 
     const filename = `${id}.${ext}`;
     const full = path.join(RASTER_DIR, filename);
-    fs.writeFileSync(full, buf);
+    const tmpFull = `${full}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFull, buf);
+    try {
+      fs.renameSync(tmpFull, full);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpFull)) fs.unlinkSync(tmpFull);
+      } catch {
+        // 忽略临时文件清理失败
+      }
+      throw err;
+    }
+
+    // 清理另一扩展名的旧文件，防止 GET 时优先命中过期图层
+    const otherExt = ext === 'png' ? 'webp' : 'png';
+    const otherFull = path.join(RASTER_DIR, `${id}.${otherExt}`);
+    try {
+      if (fs.existsSync(otherFull)) fs.unlinkSync(otherFull);
+    } catch {
+      // 忽略旧文件清理失败
+    }
+
     ok(res, { id, src: `/api/raster/${encodeURIComponent(id)}?v=${Date.now()}`, bytes: buf.length });
   }),
 );

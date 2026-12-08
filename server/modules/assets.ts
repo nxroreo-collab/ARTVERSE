@@ -6,8 +6,8 @@ import path from 'node:path';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../../src/shared/api-types.ts';
 import { ensureDocumentDefaults, walkNodes, type DesignDocument } from '../../src/shared/design-schema.ts';
 import type { AssetRow } from '../db.ts';
-import { UPLOAD_DIR, db, like, nowIso, runInTransaction } from '../db.ts';
-import { badRequest, handler, HttpError, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord } from '../lib/http.ts';
+import { UPLOAD_DIR, db, like, nowIso, parseTags, runInTransaction } from '../db.ts';
+import { badRequest, handler, HttpError, notFound, ok, optionalString, optionalTags, qCategory, qString, asRecord, requireString } from '../lib/http.ts';
 import { assetUrl, toAsset } from '../lib/mappers.ts';
 import { sanitizeSvg } from '../lib/svg-sanitize.ts';
 export { sanitizeSvg };
@@ -102,6 +102,11 @@ function signatureDistance(a: ColorSignature, b: ColorSignature): number {
   return 0.8 * color + 0.2 * ratioDiff;
 }
 
+function hasAssetsScopeColumn(): boolean {
+  const cols = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[];
+  return cols.some((c) => c.name === 'scope');
+}
+
 /* ------------------------------------------------------------------ 路由 */
 
 assetsRouter.get(
@@ -112,9 +117,18 @@ assetsRouter.get(
     const favoriteOnly = qFlag(req.query.favorite);
     const recentOnly = qFlag(req.query.recent);
     const license = decodeParam(req.query.license);
+    const scopeParam = qString(req.query.scope);
 
     const clauses: string[] = [];
     const params: unknown[] = [];
+    if (hasAssetsScopeColumn()) {
+      if (!scopeParam) {
+        clauses.push("scope = 'library'");
+      } else if (scopeParam !== 'all') {
+        clauses.push('scope = ?');
+        params.push(scopeParam);
+      }
+    }
     if (category) {
       clauses.push('category = ?');
       params.push(category);
@@ -156,7 +170,8 @@ assetsRouter.get(
 assetsRouter.get(
   '/categories',
   handler(async (_req, res) => {
-    const rows = db.prepare('SELECT category, COUNT(*) AS c FROM assets GROUP BY category').all() as {
+    const scopeFilter = hasAssetsScopeColumn() ? " WHERE scope = 'library'" : '';
+    const rows = db.prepare(`SELECT category, COUNT(*) AS c FROM assets${scopeFilter} GROUP BY category`).all() as {
       category: string;
       c: number;
     }[];
@@ -218,10 +233,11 @@ assetsRouter.post(
     const ext = MIME_EXT[mime];
     if (!ext) throw badRequest(`不支持的格式：${mime || '(未知)'}。请上传 PNG / JPG / WEBP / GIF / SVG`);
 
-    const rawName = typeof req.query.name === 'string' ? req.query.name : `素材-${Date.now()}`;
-    const name = decodeURIComponent(rawName).replace(/[\\/:*?"<>|]/g, '').slice(0, 120) || '未命名素材';
+    const rawName = decodeParam(req.query.name) ?? `素材-${Date.now()}`;
+    const name = rawName.replace(/[\\/:*?"<>|]/g, '').slice(0, 120) || '未命名素材';
     const category = qCategory(req.query.category) ?? '图片';
-    const tags = typeof req.query.tags === 'string' ? optionalTags({ tags: decodeURIComponent(req.query.tags) }) ?? [] : [];
+    const tagsRaw = decodeParam(req.query.tags);
+    const tags = tagsRaw ? optionalTags({ tags: tagsRaw }) ?? [] : [];
 
     const license = decodeParam(req.query.license) ?? DEFAULT_LICENSE;
     if (!isLicense(license)) {
@@ -246,29 +262,28 @@ assetsRouter.post(
     const createdAt = nowIso();
     const rawLibrary = qString(req.query.library)?.toLowerCase();
     const saveToLibrary = rawLibrary !== '0' && rawLibrary !== 'false' && rawLibrary !== 'no';
+    const scope = saveToLibrary ? 'library' : 'canvas';
 
-    if (!saveToLibrary) {
-      res.status(201);
-      ok(res, {
-        id,
-        name,
-        category,
-        tags,
-        mimeType: mime,
-        size: payload.length,
-        url: assetUrl(filename),
-        createdAt,
-        favorite: false,
-        usedAt: null,
-        license,
-      });
-      return;
+    try {
+      if (hasAssetsScopeColumn()) {
+        db.prepare(
+          `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature, scope)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+        ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, createdAt, license, signature, scope);
+      } else {
+        db.prepare(
+          `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+        ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, createdAt, license, signature);
+      }
+    } catch (err) {
+      try {
+        if (fs.existsSync(target)) fs.unlinkSync(target);
+      } catch {
+        // 忽略回滚删盘失败
+      }
+      throw err;
     }
-
-    db.prepare(
-      `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, favorite, used_at, license, signature)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
-    ).run(id, name, category, JSON.stringify(tags), mime, payload.length, filename, createdAt, license, signature);
 
     res.status(201);
     ok(res, toAsset(getAssetRow(id)));
@@ -294,10 +309,12 @@ assetsRouter.patch(
       license = body.license;
     }
 
+    const nextName = body.name !== undefined ? requireString(body, 'name', 120) : row.name;
+
     db.prepare('UPDATE assets SET name = ?, category = ?, tags = ?, favorite = ?, license = ? WHERE id = ?').run(
-      optionalString(body, 'name', 120) ?? row.name,
+      nextName,
       optionalString(body, 'category', 40) ?? row.category,
-      JSON.stringify(optionalTags(body) ?? JSON.parse(row.tags)),
+      JSON.stringify(optionalTags(body) ?? parseTags(row.tags)),
       favorite ? 1 : 0,
       license,
       row.id,
@@ -342,13 +359,19 @@ function documentReferencesAsset(rawDoc: string, assetId: string, filename: stri
 
 function findAssetReferences(assetId: string, filename: string): { id: string; name: string; kind: 'design' | 'template' }[] {
   const refs: { id: string; name: string; kind: 'design' | 'template' }[] = [];
-  const designs = db.prepare('SELECT id, name, document FROM designs').all() as { id: string; name: string; document: string }[];
+  const idPattern = like(assetId);
+  const pathPattern = like(`/uploads/${filename}`);
+  const designs = db
+    .prepare("SELECT id, name, document FROM designs WHERE document LIKE ? ESCAPE '\\' OR document LIKE ? ESCAPE '\\'")
+    .all(idPattern, pathPattern) as { id: string; name: string; document: string }[];
   for (const d of designs) {
     if (documentReferencesAsset(d.document, assetId, filename)) {
       refs.push({ id: d.id, name: d.name, kind: 'design' });
     }
   }
-  const templates = db.prepare('SELECT id, name, document FROM templates WHERE built_in = 0').all() as {
+  const templates = db
+    .prepare("SELECT id, name, document FROM templates WHERE built_in = 0 AND (document LIKE ? ESCAPE '\\' OR document LIKE ? ESCAPE '\\')")
+    .all(idPattern, pathPattern) as {
     id: string;
     name: string;
     document: string;

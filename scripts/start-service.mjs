@@ -32,9 +32,14 @@ function readWorkspaceEnv() {
   return out;
 }
 
+function parsePort(raw, fallback = 8787) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
 const fileEnv = readWorkspaceEnv();
 const BIND_HOST = process.env.HOST || fileEnv.HOST || '0.0.0.0';
-const PORT = Number(process.env.PORT || fileEnv.PORT || 8787);
+const PORT = parsePort(process.env.PORT ?? fileEnv.PORT, 8787);
 const CHECK_HOST = '127.0.0.1';
 
 function isPortOpen(host, port, timeoutMs = 500) {

@@ -13,6 +13,18 @@
  * 用这个脚本或 `curl.exe`，不要用 PowerShell 拼 JSON body。
  */
 import fs from 'node:fs';
+import path from 'node:path';
+
+const EXT_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.zip': 'application/zip',
+  '.dxf': 'application/dxf',
+};
 
 const args = process.argv.slice(2);
 const [method, pathArg] = args;
@@ -41,18 +53,20 @@ const headers = {};
 const jsonFile = flag('json');
 const inlineData = flag('data');
 const filePath = flag('file');
+const explicitContentType = flag('content-type');
 
 if (jsonFile) {
   body = fs.readFileSync(jsonFile);
-  headers['Content-Type'] = 'application/json; charset=utf-8';
+  headers['Content-Type'] = explicitContentType || 'application/json; charset=utf-8';
 } else if (inlineData !== undefined) {
   // 关键：显式 UTF-8 编码，绝不依赖 shell 的默认编码
   const parsed = JSON.parse(inlineData);
   body = Buffer.from(JSON.stringify(parsed), 'utf8');
-  headers['Content-Type'] = 'application/json; charset=utf-8';
+  headers['Content-Type'] = explicitContentType || 'application/json; charset=utf-8';
 } else if (filePath) {
   body = fs.readFileSync(filePath);
-  headers['Content-Type'] = 'application/octet-stream';
+  const ext = path.extname(filePath).toLowerCase();
+  headers['Content-Type'] = explicitContentType || EXT_MIME[ext] || 'application/octet-stream';
 }
 
 const response = await fetch(url, { method: method.toUpperCase(), headers, body });

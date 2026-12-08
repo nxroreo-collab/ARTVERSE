@@ -49,20 +49,80 @@ function sha256(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
+function scryptAsync(password: string, salt: string, keylen: number, options?: crypto.ScryptOptions): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const cb = (err: Error | null, derivedKey: Buffer) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    };
+    if (options) {
+      crypto.scrypt(password, salt, keylen, options, cb);
+    } else {
+      crypto.scrypt(password, salt, keylen, cb);
+    }
+  });
+}
+
+function parseScryptHash(stored: string): { salt: string; expectedHex: string; options?: crypto.ScryptOptions } | null {
+  const parts = stored.split('$');
+  if (parts[0] !== 'scrypt') return null;
+  if (parts.length === 3) {
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return null;
+    return { salt, expectedHex };
+  }
+  if (parts.length === 6) {
+    const [, nStr, rStr, pStr, salt, expectedHex] = parts;
+    const N = Number(nStr);
+    const r = Number(rStr);
+    const p = Number(pStr);
+    if (!Number.isInteger(N) || N < 1024 || N > 131072 || !Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 16) {
+      return null;
+    }
+    if (!salt || !expectedHex) return null;
+    return { salt, expectedHex, options: { N, r, p, maxmem: 64 * 1024 * 1024 } };
+  }
+  return null;
+}
+
 export function hashPasscode(passcode: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(passcode, salt, 64).toString('hex');
-  return `scrypt$${salt}$${derived}`;
+  const derived = crypto.scryptSync(passcode, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P }).toString('hex');
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived}`;
+}
+
+export async function hashPasscodeAsync(passcode: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(passcode, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })).toString('hex');
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived}`;
 }
 
 export function verifyPasscodeHash(passcode: string, stored: string): boolean {
-  const parts = stored.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
+  const parsed = parseScryptHash(stored);
+  if (!parsed) return false;
   try {
-    const actual = crypto.scryptSync(passcode, salt, 64);
-    const expected = Buffer.from(expectedHex, 'hex');
+    const actual = parsed.options
+      ? crypto.scryptSync(passcode, parsed.salt, SCRYPT_KEYLEN, parsed.options)
+      : crypto.scryptSync(passcode, parsed.salt, SCRYPT_KEYLEN);
+    const expected = Buffer.from(parsed.expectedHex, 'hex');
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyPasscodeHashAsync(passcode: string, stored: string): Promise<boolean> {
+  const parsed = parseScryptHash(stored);
+  if (!parsed) return false;
+  try {
+    const actual = await scryptAsync(passcode, parsed.salt, SCRYPT_KEYLEN, parsed.options);
+    const expected = Buffer.from(parsed.expectedHex, 'hex');
     if (actual.length !== expected.length) return false;
     return crypto.timingSafeEqual(actual, expected);
   } catch {
@@ -208,6 +268,8 @@ export function clearSessionCookie(res: Response, req: Request): void {
 }
 
 export function getAuthenticatedSession(req: Request): AuthSessionRow | null {
+  const cached = req.res?.locals?.authSession as AuthSessionRow | undefined;
+  if (cached) return cached;
   const token = extractSessionToken(req);
   if (!token) return null;
   const row = db.prepare('SELECT * FROM auth_sessions WHERE token_hash = ?').get(sha256(token)) as AuthSessionRow | undefined;
@@ -258,10 +320,11 @@ export function revokeAllSessions(keepSessionId?: string | null): number {
 /* ------------------------------------------------------------------ 鉴权中间件 */
 
 function isPublicApiPath(apiPath: string): boolean {
-  if (apiPath === '/health') return true;
-  if (apiPath === '/auth' || apiPath.startsWith('/auth/')) return true;
-  if (apiPath.startsWith('/shared/')) return true;
-  if (apiPath === '/v1' || apiPath.startsWith('/v1/')) return true;
+  const p = apiPath.toLowerCase();
+  if (p === '/health') return true;
+  if (p === '/auth' || p.startsWith('/auth/')) return true;
+  if (p.startsWith('/shared/')) return true;
+  if (p === '/v1' || p.startsWith('/v1/')) return true;
   return false;
 }
 
@@ -325,7 +388,7 @@ authRouter.get(
 authRouter.post(
   '/login',
   loginLimiter,
-  handler((req, res) => {
+  handler(async (req, res) => {
     const mode = getAuthMode();
     const body = asRecord(req.body);
     const passcode = requireString(body, 'passcode', 128);
@@ -337,7 +400,7 @@ authRouter.post(
     }
 
     const stored = getSystemSetting(SETTING_PASSCODE_HASH);
-    if (!stored || !verifyPasscodeHash(passcode, stored)) {
+    if (!stored || !(await verifyPasscodeHashAsync(passcode, stored))) {
       throw new HttpError(401, 'UNAUTHORIZED', '访问口令不正确');
     }
 

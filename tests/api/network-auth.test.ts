@@ -162,11 +162,18 @@ test('工作区访问口令保护：鉴权拦截、白名单放行、Cookie 登�
   const afterLogout = await fetch(`${server.base}/api/workbench`, { headers: { Cookie: userCookie } });
   assert.equal(afterLogout.status, 401);
 
-  // 7) 管理员关闭口令保护后恢复免密访问
-  const disableRes = await fetch(`${server.base}/api/system/auth`, {
+  // 7) 管理员关闭口令保护：未传 currentPasscode 返回 403，传入正确 currentPasscode 后恢复免密访问
+  const missingCurrentRes = await fetch(`${server.base}/api/system/auth`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
     body: JSON.stringify({ mode: 'off' }),
+  });
+  assert.equal(missingCurrentRes.status, 403);
+
+  const disableRes = await fetch(`${server.base}/api/system/auth`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ mode: 'off', currentPasscode: 'artverse-2026' }),
   });
   assert.equal(disableRes.status, 200);
   const openAgain = await api(server.base, 'GET', '/workbench');
@@ -232,7 +239,7 @@ test('口令保护下免登录分享页可正常加载像素图层，未引用�
     await fetch(`${server.base}/api/system/auth`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ mode: 'off' }),
+      body: JSON.stringify({ mode: 'off', currentPasscode: 'share-test-2026' }),
     });
   }
 });

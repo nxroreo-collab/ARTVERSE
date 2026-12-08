@@ -5,7 +5,7 @@ import { createEmptyDocument, validateDocument } from '../../src/shared/design-s
 import type { DesignDocument, Unit } from '../../src/shared/design-schema.ts';
 import type { DesignRow, TemplateRow, VersionRow } from '../db.ts';
 import { db, nowIso, runInTransaction } from '../db.ts';
-import { handler, HttpError, notFound, ok, optionalString, qInt, qString, asRecord, requireString } from '../lib/http.ts';
+import { badRequest, handler, HttpError, notFound, ok, optionalString, qInt, qString, asRecord, requireString } from '../lib/http.ts';
 import { toDesign, toDesignSummary, toVersion } from '../lib/mappers.ts';
 import { encodeVersionDocument, selectVersionsToPrune, type VersionRetentionRow } from '../lib/version-codec.ts';
 import { logActivity } from './collab.ts';
@@ -82,6 +82,19 @@ export function documentFromTemplate(templateId: string, title: string, projectI
   return { doc, template: tpl };
 }
 
+/** 校验并解析乐观锁版本号（必须为正整数，或数字字符串） */
+function parseBaseVersion(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (!Number.isInteger(n) || n < 1) {
+    throw badRequest('版本号必须为正整数');
+  }
+  return n;
+}
+
+/** 按 designId + versionNo 记录最近一次 autosave 的 client_seq，防止乱序旧包覆盖新内容 */
+const autosaveSeqMap = new Map<string, { versionNo: number; seq: number }>();
+
 /* ------------------------------------------------------------------ 路由 */
 
 const DESIGN_SUMMARY_COLS =
@@ -128,8 +141,24 @@ designsRouter.post(
       doc = documentFromTemplate(templateId, name, projectId).doc;
     } else {
       const unit: Unit = body.unit === 'px' || body.unit === 'cm' || body.unit === 'm' ? body.unit : 'mm';
-      const width = Number(body.width) > 0 ? Number(body.width) : unit === 'px' ? 1440 : 210;
-      const height = Number(body.height) > 0 ? Number(body.height) : unit === 'px' ? 900 : 297;
+      const defaultW = unit === 'px' ? 1440 : 210;
+      const defaultH = unit === 'px' ? 900 : 297;
+      let width = defaultW;
+      let height = defaultH;
+      if (body.width !== undefined) {
+        const w = Number(body.width);
+        if (!Number.isFinite(w) || w <= 0 || w > 100_000) {
+          throw badRequest('画布宽度必须是 (0, 100000] 范围内的有限数字');
+        }
+        width = w;
+      }
+      if (body.height !== undefined) {
+        const h = Number(body.height);
+        if (!Number.isFinite(h) || h <= 0 || h > 100_000) {
+          throw badRequest('画布高度必须是 (0, 100000] 范围内的有限数字');
+        }
+        height = h;
+      }
       doc = createEmptyDocument({ width, height, unit, title: name, projectId, showArtboard: body.kind !== 'free' });
       if (body.kind === 'boards') {
         const base = doc.pages[0];
@@ -168,32 +197,48 @@ designsRouter.post(
   '/:id/autosave',
   handler(async (req, res) => {
     const body = asRecord(req.body);
-    const row = getDesignRow(req.params.id);
     const result = validateDocument(body.document);
     if (!result.ok) throw new HttpError(400, 'SCHEMA_INVALID', '设计文档结构不合法', result.errors);
     const doc = result.document;
+    const base = parseBaseVersion(body.base_version_id ?? body.baseVersionNo);
 
-    // 乐观并发：客户端带上它读到的版本号，若服务端已前进则让客户端重新加载
-    const baseRaw = body.base_version_id;
-    if (baseRaw !== undefined && baseRaw !== null) {
-      const base = Number(baseRaw);
-      if (Number.isFinite(base) && base !== row.version_no) {
-        throw new HttpError(409, 'CONFLICT', '设计稿已被更新，请刷新后再保存', { serverVersionNo: row.version_no });
-      }
-    }
+    const clientSeqRaw = body.client_seq;
+    const clientSeq =
+      typeof clientSeqRaw === 'number' && Number.isInteger(clientSeqRaw) && clientSeqRaw >= 0 ? clientSeqRaw : null;
 
     const now = nowIso();
     const nodeCount = countNodes(doc);
-    db.prepare('UPDATE designs SET document = ?, node_count = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?').run(
-      JSON.stringify(doc),
-      nodeCount,
-      doc.canvas.width,
-      doc.canvas.height,
-      doc.canvas.unit,
-      now,
-      row.id,
-    );
-    ok(res, { savedAt: now, versionNo: row.version_no, nodeCount, clientSeq: body.client_seq ?? null });
+    const serialized = JSON.stringify(doc);
+
+    const savedVersionNo = runInTransaction(() => {
+      const row = getDesignRow(req.params.id);
+      if (base !== undefined && base !== row.version_no) {
+        throw new HttpError(409, 'CONFLICT', '设计稿已被更新，请刷新后再保存', { serverVersionNo: row.version_no });
+      }
+      if (clientSeq !== null) {
+        const prev = autosaveSeqMap.get(row.id);
+        if (prev && prev.versionNo === row.version_no && clientSeq < prev.seq) {
+          throw new HttpError(409, 'CONFLICT', '检测到过期的自动保存序号，已跳过覆盖', {
+            serverVersionNo: row.version_no,
+            lastClientSeq: prev.seq,
+          });
+        }
+      }
+      const info = db
+        .prepare('UPDATE designs SET document = ?, node_count = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ? AND version_no = ?')
+        .run(serialized, nodeCount, doc.canvas.width, doc.canvas.height, doc.canvas.unit, now, row.id, row.version_no) as {
+        changes?: number;
+      };
+      if (Number(info.changes ?? 0) !== 1) {
+        throw new HttpError(409, 'CONFLICT', '设计稿已被更新，请刷新后再保存', { serverVersionNo: row.version_no });
+      }
+      if (clientSeq !== null) {
+        autosaveSeqMap.set(row.id, { versionNo: row.version_no, seq: clientSeq });
+      }
+      return row.version_no;
+    });
+
+    ok(res, { savedAt: now, versionNo: savedVersionNo, nodeCount, clientSeq: body.client_seq ?? null });
   }),
 );
 
@@ -201,14 +246,41 @@ designsRouter.patch(
   '/:id',
   handler(async (req, res) => {
     const body = asRecord(req.body);
-    const row = getDesignRow(req.params.id);
     const now = nowIso();
+    const baseVersion = parseBaseVersion(body.baseVersionNo ?? body.base_version_no);
 
-    // 可选乐观并发校验：客户端携带上次读取的 baseVersionNo 时，若服务端版本已被其他局域网设备推进则 409
-    const baseVersionRaw = body.baseVersionNo ?? body.base_version_no;
-    if (baseVersionRaw !== undefined && baseVersionRaw !== null) {
-      const baseVersion = Number(baseVersionRaw);
-      if (Number.isFinite(baseVersion) && baseVersion !== row.version_no) {
+    let validatedDoc: DesignDocument | undefined;
+    if (body.document !== undefined) {
+      const result = validateDocument(body.document);
+      if (!result.ok) {
+        throw new HttpError(400, 'SCHEMA_INVALID', '设计文档结构不合法', result.errors);
+      }
+      validatedDoc = result.document;
+    }
+
+    if (body.thumbnail !== undefined && body.thumbnail !== null) {
+      if (typeof body.thumbnail !== 'string') {
+        throw badRequest('缩略图必须是字符串或 null');
+      }
+      if (body.thumbnail.length > 300_000) {
+        throw badRequest('缩略图长度不能超过 300KB');
+      }
+      if (
+        body.thumbnail !== '' &&
+        !body.thumbnail.startsWith('data:image/') &&
+        !body.thumbnail.startsWith('/uploads/')
+      ) {
+        throw badRequest('缩略图仅支持 data:image/ 或 /uploads/ 前缀');
+      }
+    }
+
+    const nextNameInput = body.name !== undefined ? requireString(body, 'name', 120) : undefined;
+    const versionMessage = optionalString(body, 'message', 200) ?? '保存';
+    const saveVersion = body.saveVersion === true;
+
+    const versionNo = runInTransaction(() => {
+      const row = getDesignRow(req.params.id);
+      if (baseVersion !== undefined && baseVersion !== row.version_no) {
         throw new HttpError(
           409,
           'CONFLICT',
@@ -216,47 +288,43 @@ designsRouter.patch(
           { serverVersionNo: row.version_no, updatedAt: row.updated_at },
         );
       }
-    }
 
-    let document = row.document;
-    let nodeCount = row.node_count;
-    let versionNo = row.version_no;
-    let width = row.width;
-    let height = row.height;
-    let unit = row.unit;
+      let document = row.document;
+      let nodeCount = row.node_count;
+      let width = row.width;
+      let height = row.height;
+      let unit = row.unit;
 
-    if (body.document !== undefined) {
-      const result = validateDocument(body.document);
-      if (!result.ok) {
-        throw new HttpError(400, 'SCHEMA_INVALID', '设计文档结构不合法', result.errors);
+      if (validatedDoc) {
+        document = JSON.stringify(validatedDoc);
+        nodeCount = countNodes(validatedDoc);
+        width = validatedDoc.canvas.width;
+        height = validatedDoc.canvas.height;
+        unit = validatedDoc.canvas.unit;
       }
-      const doc = result.document;
-      document = JSON.stringify(doc);
-      nodeCount = countNodes(doc);
-      width = doc.canvas.width;
-      height = doc.canvas.height;
-      unit = doc.canvas.unit;
-      if (body.saveVersion === true) versionNo = row.version_no + 1;
-    }
-    // 版本号递增必须放在 document 分支外：否则「只要求另存一个版本」会写出重复版本号
-    if (body.saveVersion === true) versionNo = row.version_no + 1;
 
-    const name = optionalString(body, 'name', 120) ?? row.name;
-    const thumbnail = body.thumbnail === null ? null : typeof body.thumbnail === 'string' ? body.thumbnail : row.thumbnail;
+      const nextVersionNo = saveVersion ? row.version_no + 1 : row.version_no;
+      const name = nextNameInput ?? row.name;
+      const thumbnail = body.thumbnail === null ? null : typeof body.thumbnail === 'string' ? body.thumbnail : row.thumbnail;
 
-    const versionMessage = optionalString(body, 'message', 200) ?? '保存';
-    runInTransaction(() => {
-      db.prepare(
-        `UPDATE designs SET name = ?, document = ?, thumbnail = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ?`,
-      ).run(name, document, thumbnail, nodeCount, versionNo, width, height, unit, now, row.id);
+      const info = db
+        .prepare(
+          `UPDATE designs SET name = ?, document = ?, thumbnail = ?, node_count = ?, version_no = ?, width = ?, height = ?, unit = ?, updated_at = ? WHERE id = ? AND version_no = ?`,
+        )
+        .run(name, document, thumbnail, nodeCount, nextVersionNo, width, height, unit, now, row.id, row.version_no) as {
+        changes?: number;
+      };
+      if (Number(info.changes ?? 0) !== 1) {
+        throw new HttpError(409, 'CONFLICT', '设计稿已被其他设备更新，请刷新获取最新稿件后再保存');
+      }
 
-      if (body.saveVersion === true) {
+      if (saveVersion) {
         db.prepare(
           `INSERT INTO design_versions (id, design_id, version_no, document, message, node_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           `dv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
           row.id,
-          versionNo,
+          nextVersionNo,
           encodeVersionDocument(document),
           versionMessage,
           nodeCount,
@@ -264,17 +332,18 @@ designsRouter.patch(
         );
         pruneExcessVersions(row.id);
       }
+      return nextVersionNo;
     });
 
-    if (body.saveVersion === true) {
+    if (saveVersion) {
       try {
-        logActivity(row.id, 'version.created', `v${versionNo} · ${versionMessage}`);
+        logActivity(req.params.id, 'version.created', `v${versionNo} · ${versionMessage}`);
       } catch {
         /* 日志失败不影响保存 */
       }
     }
 
-    ok(res, toDesign(getDesignRow(row.id)));
+    ok(res, toDesign(getDesignRow(req.params.id)));
   }),
 );
 
@@ -291,8 +360,19 @@ designsRouter.get(
   '/:id/versions',
   handler(async (req, res) => {
     getDesignRow(req.params.id);
-    const rows = db.prepare('SELECT * FROM design_versions WHERE design_id = ? ORDER BY version_no DESC').all(req.params.id) as VersionRow[];
-    ok(res, rows.map(toVersion));
+    const limit = Math.min(Math.max(1, qInt(req.query.limit, 50)), 100);
+    const page = Math.max(1, qInt(req.query.page, 1));
+    const offset = (page - 1) * limit;
+    const totalRow = db
+      .prepare('SELECT COUNT(*) AS c FROM design_versions WHERE design_id = ?')
+      .get(req.params.id) as { c: number };
+    const total = Number(totalRow.c);
+    const rows = db
+      .prepare(
+        'SELECT id, design_id, version_no, message, node_count, created_at FROM design_versions WHERE design_id = ? ORDER BY version_no DESC LIMIT ? OFFSET ?',
+      )
+      .all(req.params.id, limit, offset) as VersionRow[];
+    ok(res, rows.map(toVersion), { total, page, limit, hasMore: offset + rows.length < total });
   }),
 );
 

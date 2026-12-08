@@ -18,11 +18,16 @@ const DIST_INDEX = path.join(ROOT, 'dist', 'index.html');
 const VITE_BIN = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
 const SERVER_ENTRY = path.join(ROOT, 'server', 'index.ts');
 
+function parsePort(raw, fallback = 8787) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
 function readEnvPort() {
-  if (process.env.PORT) return Number(process.env.PORT);
+  if (process.env.PORT) return parsePort(process.env.PORT, 8787);
   if (!fs.existsSync(ENV_FILE)) return 8787;
-  const match = fs.readFileSync(ENV_FILE, 'utf8').match(/^\s*PORT\s*=\s*(\d+)\s*$/m);
-  return match ? Number(match[1]) : 8787;
+  const match = fs.readFileSync(ENV_FILE, 'utf8').match(/^\s*PORT\s*=\s*(\S+)\s*$/m);
+  return match ? parsePort(match[1], 8787) : 8787;
 }
 
 function isPortListening(port, host = '127.0.0.1') {

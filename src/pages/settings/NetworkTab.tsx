@@ -60,6 +60,7 @@ export function NetworkTab({ onNeedRestart }: { onNeedRestart?: (msg: string) =>
 
   // 访问口令草稿
   const [authMode, setAuthMode] = useState<'off' | 'passcode'>('off');
+  const [currentPasscodeDraft, setCurrentPasscodeDraft] = useState('');
   const [passcodeDraft, setPasscodeDraft] = useState('');
   const [savingAuth, setSavingAuth] = useState(false);
   const [revoking, setRevoking] = useState(false);
@@ -126,6 +127,11 @@ export function NetworkTab({ onNeedRestart }: { onNeedRestart?: (msg: string) =>
   };
 
   const handleSaveAuth = async () => {
+    const needCurrentPasscode = info?.auth.mode === 'passcode' && (authMode === 'off' || passcodeDraft.trim() !== '');
+    if (needCurrentPasscode && !currentPasscodeDraft.trim()) {
+      toast('修改或关闭口令保护需先输入当前口令', 'error');
+      return;
+    }
     if (authMode === 'passcode' && !info?.auth.hasPasscode && passcodeDraft.trim().length < 6) {
       toast('首次开启访问口令保护时，请输入至少 6 位口令', 'error');
       return;
@@ -139,9 +145,11 @@ export function NetworkTab({ onNeedRestart }: { onNeedRestart?: (msg: string) =>
       await updateAuthSettings({
         mode: authMode,
         ...(passcodeDraft.trim() ? { passcode: passcodeDraft.trim() } : {}),
+        ...(currentPasscodeDraft.trim() ? { currentPasscode: currentPasscodeDraft.trim() } : {}),
         revokeOthers: true,
       });
       setPasscodeDraft('');
+      setCurrentPasscodeDraft('');
       toast(authMode === 'passcode' ? '工作区访问口令保护已生效' : '已关闭工作区口令保护', 'ok');
       await load();
     } catch (e) {
@@ -406,6 +414,19 @@ export function NetworkTab({ onNeedRestart }: { onNeedRestart?: (msg: string) =>
             onChange={setAuthMode}
           />
         </Row>
+
+        {info?.auth.mode === 'passcode' && (
+          <Row label="当前口令验证" hint="修改访问口令或关闭口令保护时，必须先验证当前正在使用的口令。">
+            <input
+              className="input"
+              type="password"
+              placeholder="输入当前口令"
+              value={currentPasscodeDraft}
+              onChange={(e) => setCurrentPasscodeDraft(e.target.value)}
+              style={{ maxWidth: 360 }}
+            />
+          </Row>
+        )}
 
         <Row
           label={info?.auth.hasPasscode ? '重置访问口令（可选）' : '设置访问口令'}

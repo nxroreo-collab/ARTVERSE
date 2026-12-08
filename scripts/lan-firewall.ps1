@@ -45,8 +45,8 @@ if (-not (Test-IsAdmin)) {
     $argList = @('-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Action', $Action, '-Port', $Port)
     if ($IncludeDevPort) { $argList += '-IncludeDevPort' }
     Write-Host "正在请求管理员权限以配置 Windows 防火墙..." -ForegroundColor Cyan
-    Start-Process powershell.exe -Verb RunAs -ArgumentList $argList -Wait
-    exit 0
+    $proc = Start-Process powershell.exe -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    exit $proc.ExitCode
   }
   Write-Host "修改 Windows 防火墙需要管理员权限。请使用以下任一方式运行：" -ForegroundColor Yellow
   Write-Host "  1) 在管理员 PowerShell 中执行："

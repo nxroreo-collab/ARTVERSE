@@ -14,6 +14,25 @@ import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
 
 const execFileAsync = promisify(execFile);
 const MAX_DWG_BYTES = 50 * 1024 * 1024;
+const MAX_DXF_OUTPUT_BYTES = 80 * 1024 * 1024;
+const MAX_CONCURRENT_DWG = 2;
+let activeDwgJobs = 0;
+
+/** 启动时清理上次异常退出遗留的临时目录 */
+function cleanupStaleDwgTempDirs(): void {
+  try {
+    if (!fs.existsSync(TMP_DIR)) return;
+    for (const entry of fs.readdirSync(TMP_DIR, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.startsWith('artverse-dwg-')) {
+        fs.rmSync(path.join(TMP_DIR, entry.name), { recursive: true, force: true });
+      }
+    }
+  } catch {
+    /* 忽略启动清理错误 */
+  }
+}
+
+cleanupStaleDwgTempDirs();
 
 function findOdaConverter(): string | null {
   const envPath = process.env.ODA_CONVERTER_PATH?.trim();
@@ -51,7 +70,7 @@ cadRouter.get(
     ok(res, {
       dxfNative: true,
       dwgConverterAvailable: Boolean(converterPath),
-      ...(converterPath ? { converterPath } : {}),
+      supportedFormats: ['dxf', 'dwg'],
     });
   }),
 );
@@ -78,36 +97,57 @@ cadRouter.post(
       );
     }
 
-    fs.mkdirSync(TMP_DIR, { recursive: true });
-    const tmpRoot = fs.mkdtempSync(path.join(TMP_DIR, 'artverse-dwg-'));
-    const inDir = path.join(tmpRoot, 'in');
-    const outDir = path.join(tmpRoot, 'out');
-    fs.mkdirSync(inDir, { recursive: true });
-    fs.mkdirSync(outDir, { recursive: true });
+    if (activeDwgJobs >= MAX_CONCURRENT_DWG) {
+      throw new HttpError(429, 'TOO_MANY_REQUESTS', '当前 DWG 转换任务较多，请稍后再试');
+    }
 
+    activeDwgJobs += 1;
+    let tmpRoot = '';
     try {
+      await fs.promises.mkdir(TMP_DIR, { recursive: true });
+      tmpRoot = await fs.promises.mkdtemp(path.join(TMP_DIR, 'artverse-dwg-'));
+      const inDir = path.join(tmpRoot, 'in');
+      const outDir = path.join(tmpRoot, 'out');
+      await fs.promises.mkdir(inDir, { recursive: true });
+      await fs.promises.mkdir(outDir, { recursive: true });
+
       const dwgFile = path.join(inDir, 'drawing.dwg');
-      fs.writeFileSync(dwgFile, buf);
-      // ODAFileConverter CLI: <InputDir> <OutputDir> <OutputVersion> <OutputType> <Recurse> <Audit> [Filter]
-      await execFileAsync(converter, [inDir, outDir, 'ACAD2018', 'DXF', '0', '1', '*.dwg'], {
-        timeout: 45_000,
-        windowsHide: true,
-      });
+      await fs.promises.writeFile(dwgFile, buf);
+      try {
+        // ODAFileConverter CLI: <InputDir> <OutputDir> <OutputVersion> <OutputType> <Recurse> <Audit> [Filter]
+        await execFileAsync(converter, [inDir, outDir, 'ACAD2018', 'DXF', '0', '1', '*.dwg'], {
+          timeout: 45_000,
+          windowsHide: true,
+        });
+      } catch (err) {
+        console.error('[cad] DWG 转换子进程失败:', err);
+        throw new HttpError(500, 'INTERNAL_ERROR', 'DWG 转换失败，请确认文件未损坏或改用 DXF 格式导入');
+      }
+
       const outFile = path.join(outDir, 'drawing.dxf');
-      if (!fs.existsSync(outFile)) {
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.stat(outFile);
+      } catch {
         throw new HttpError(500, 'INTERNAL_ERROR', 'DWG 转换完成但未生成 DXF 输出文件');
       }
-      const dxfBytes = fs.readFileSync(outFile);
+      if (stat.size > MAX_DXF_OUTPUT_BYTES) {
+        throw new HttpError(413, 'PAYLOAD_TOO_LARGE', '转换生成的 DXF 文件超过 80MB 上限，请拆分图纸后重试');
+      }
+      const dxfBytes = await fs.promises.readFile(outFile);
       ok(res, {
         dxf: dxfBytes.toString('utf8'),
         dwgVersion: head,
         bytes: dxfBytes.length,
       });
     } finally {
-      try {
-        fs.rmSync(tmpRoot, { recursive: true, force: true });
-      } catch {
-        /* 忽略临时目录清理错误 */
+      activeDwgJobs = Math.max(0, activeDwgJobs - 1);
+      if (tmpRoot) {
+        try {
+          await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+        } catch {
+          /* 忽略临时目录清理错误 */
+        }
       }
     }
   }),

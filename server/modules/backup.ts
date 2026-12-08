@@ -18,10 +18,10 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, reopenDatabase } from '../db.ts';
-import { seedIconsIfMissing, seedIfEmpty } from '../seed.ts';
+import { BACKUP_DIR, DATA_DIR, DB_FILE, RASTER_DIR, TMP_DIR, UPLOAD_DIR, closeDatabase, db, reopenDatabase, setSystemSetting } from '../db.ts';
+import { seedIfEmpty } from '../seed.ts';
 import { badRequest, handler, HttpError, ok } from '../lib/http.ts';
-import { readZip as parseZipRaw, type ReadZipEntry, type ReadZipOptions } from '../lib/zip.ts';
+import { createZip, readZip as parseZipRaw, type ReadZipEntry, type ReadZipOptions, type ZipEntryInput } from '../lib/zip.ts';
 import { sanitizeSvg } from '../lib/svg-sanitize.ts';
 
 const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
@@ -67,104 +67,6 @@ function existsFile(p: string): boolean {
   }
 }
 
-/* ------------------------------------------------------------------ zip 写入（STORE） */
-
-export interface ZipEntry {
-  name: string;
-  data: Buffer;
-  mtime?: Date;
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function dosDateTime(d: Date): { time: number; date: number } {
-  const time = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((Math.floor(d.getSeconds() / 2)) & 31);
-  const date = (((d.getFullYear() - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
-  return { time, date };
-}
-
-/**
- * 写出最小的合法 zip：local file header + data + central directory + EOCD。
- * 只用 STORE，UTF-8 文件名（bit 11）。中文文件名/目录名可被系统资源管理器正确解开。
- */
-export function writeZip(entries: ZipEntry[]): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
-    const data = entry.data;
-    const { time, date } = dosDateTime(entry.mtime ?? new Date());
-    const crc = crc32(data);
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0); // local file header signature
-    local.writeUInt16LE(20, 4); // version needed to extract (2.0)
-    local.writeUInt16LE(0x0800, 6); // general purpose bit 11: UTF-8 name
-    local.writeUInt16LE(0, 8); // compression: STORE
-    local.writeUInt16LE(time, 10);
-    local.writeUInt16LE(date, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18); // compressed size
-    local.writeUInt32LE(data.length, 22); // uncompressed size
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28); // extra length
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0); // central directory signature
-    central.writeUInt16LE(20, 4); // version made by (MS-DOS, 2.0)
-    central.writeUInt16LE(20, 6); // version needed
-    central.writeUInt16LE(0x0800, 8); // flags: UTF-8
-    central.writeUInt16LE(0, 10); // method STORE
-    central.writeUInt16LE(time, 12);
-    central.writeUInt16LE(date, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30); // extra
-    central.writeUInt16LE(0, 32); // comment
-    central.writeUInt16LE(0, 34); // disk number start
-    central.writeUInt16LE(0, 36); // internal attrs
-    central.writeUInt32LE(0, 38); // external attrs
-    central.writeUInt32LE(offset, 42); // local header offset
-
-    localParts.push(local, nameBuf, data);
-    centralParts.push(central, Buffer.from(nameBuf));
-    offset += local.length + nameBuf.length + data.length;
-  }
-
-  const centralBuf = Buffer.concat(centralParts);
-  const localBuf = Buffer.concat(localParts);
-
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0); // end of central directory signature
-  eocd.writeUInt16LE(0, 4); // disk number
-  eocd.writeUInt16LE(0, 6); // disk with central directory
-  eocd.writeUInt16LE(entries.length, 8); // entries on this disk
-  eocd.writeUInt16LE(entries.length, 10); // total entries
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(localBuf.length, 16); // central directory offset
-  eocd.writeUInt16LE(0, 20); // comment length
-
-  return Buffer.concat([localBuf, centralBuf, eocd]);
-}
-
 /* ------------------------------------------------------------------ zip 读取 */
 
 export type { ReadZipEntry };
@@ -182,8 +84,8 @@ export function readZip(buf: Buffer, opts?: ReadZipOptions): ReadZipEntry[] {
 
 /* ------------------------------------------------------------------ 数据目录扫描 / 备份 */
 
-function collectDirEntries(rootDir: string, prefix: string): ZipEntry[] {
-  const out: ZipEntry[] = [];
+function collectDirEntries(rootDir: string, prefix: string): ZipEntryInput[] {
+  const out: ZipEntryInput[] = [];
   const walk = (dir: string, relPrefix: string) => {
     let items: fs.Dirent[];
     try {
@@ -198,7 +100,7 @@ function collectDirEntries(rootDir: string, prefix: string): ZipEntry[] {
       else if (item.isFile()) {
         try {
           const stat = fs.statSync(abs);
-          out.push({ name: rel, data: fs.readFileSync(abs), mtime: stat.mtime });
+          out.push({ name: rel, data: fs.readFileSync(abs), date: stat.mtime });
         } catch (e) {
           console.warn(`[backup] 跳过无法读取的文件 ${rel}:`, e instanceof Error ? e.message : e);
         }
@@ -209,7 +111,7 @@ function collectDirEntries(rootDir: string, prefix: string): ZipEntry[] {
   return out;
 }
 
-function collectUploadEntries(): ZipEntry[] {
+function collectUploadEntries(): ZipEntryInput[] {
   return [...collectDirEntries(UPLOAD_DIR, 'uploads'), ...collectDirEntries(RASTER_DIR, 'raster')];
 }
 
@@ -251,10 +153,20 @@ function createLocalBackup(): string {
 
 /* ------------------------------------------------------------------ 恢复用路径校验 */
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
 function resolveSafeTarget(baseDir: string, rel: string): string {
+  if (/[\x00-\x1f]/.test(rel)) {
+    throw badRequest(`备份包中包含非法控制字符路径：${rel}`);
+  }
   const normalized = rel.replace(/\\/g, '/');
   const parts = normalized.split('/').filter((p) => p !== '' && p !== '.');
-  if (parts.length === 0 || parts.some((p) => p === '..') || /^[a-zA-Z]:/.test(normalized) || normalized.startsWith('/')) {
+  if (
+    parts.length === 0 ||
+    parts.some((p) => p === '..' || WINDOWS_RESERVED_NAME_RE.test(p)) ||
+    /^[a-zA-Z]:/.test(normalized) ||
+    normalized.startsWith('/')
+  ) {
     throw badRequest(`备份包中包含非法文件路径：${rel}`);
   }
   const root = path.resolve(baseDir);
@@ -347,7 +259,7 @@ function replaceDatabase(data: Buffer): { method: string } {
  * - 通过 SQLite VACUUM INTO 在临时目录落盘独立单文件快照（不锁活库、无需附带 -wal）
  * - 清除临时快照里的 ai_settings.api_key 与 auth_sessions，防止备份包泄露外部大模型密钥与在线会话
  */
-function buildSanitizedDbSnapshot(): { data: Buffer; mtime: Date; sanitized: boolean } | null {
+function buildSanitizedDbSnapshot(allowUnsanitized = false): { data: Buffer; date: Date; sanitized: boolean } | null {
   if (!existsFile(DB_FILE)) return null;
   fs.mkdirSync(TMP_DIR, { recursive: true });
   const tmpFile = path.join(TMP_DIR, `backup-snap-${timestamp()}-${Math.random().toString(36).slice(2, 8)}.db`);
@@ -364,14 +276,22 @@ function buildSanitizedDbSnapshot(): { data: Buffer; mtime: Date; sanitized: boo
       snap.exec(`
         UPDATE ai_settings SET api_key = '' WHERE api_key <> '';
         DELETE FROM auth_sessions;
+        DELETE FROM system_settings WHERE key IN ('auth.passcode_hash', 'auth.mode');
       `);
     } finally {
       snap.close();
     }
-    return { data: fs.readFileSync(tmpFile), mtime: new Date(), sanitized: true };
+    return { data: fs.readFileSync(tmpFile), date: new Date(), sanitized: true };
   } catch (e) {
-    console.warn('[backup] 生成脱敏快照失败，回退为直接打包（请妥善保管备份包）:', e instanceof Error ? e.message : e);
-    return { data: fs.readFileSync(DB_FILE), mtime: fs.statSync(DB_FILE).mtime, sanitized: false };
+    if (!allowUnsanitized) {
+      throw new HttpError(
+        500,
+        'INTERNAL_ERROR',
+        `生成脱敏数据库快照失败，为防止敏感凭据泄露已中止导出：${e instanceof Error ? e.message : '未知错误'}`,
+      );
+    }
+    console.warn('[backup] 生成脱敏快照失败，按 allowUnsanitized=1 回退为直接打包（请妥善保管备份包）:', e instanceof Error ? e.message : e);
+    return { data: fs.readFileSync(DB_FILE), date: fs.statSync(DB_FILE).mtime, sanitized: false };
   } finally {
     for (const suffix of ['', '-wal', '-shm'] as const) {
       try {
@@ -385,25 +305,26 @@ function buildSanitizedDbSnapshot(): { data: Buffer; mtime: Date; sanitized: boo
 
 backupRouter.get(
   '/backup',
-  handler(async (_req, res) => {
+  handler(async (req, res) => {
     checkpoint();
+    const allowUnsanitized = req.query.allowUnsanitized === '1';
 
-    const entries: ZipEntry[] = [];
-    const snapshot = buildSanitizedDbSnapshot();
+    const entries: ZipEntryInput[] = [];
+    const snapshot = buildSanitizedDbSnapshot(allowUnsanitized);
     if (snapshot) {
-      entries.push({ name: 'artverse.db', data: snapshot.data, mtime: snapshot.mtime });
+      entries.push({ name: 'artverse.db', data: snapshot.data, date: snapshot.date });
     }
     // 仅当脱敏单文件快照降级回直接读原库且 WAL 非空时，才附带 -wal
     if (snapshot && !snapshot.sanitized) {
       const walPath = `${DB_FILE}-wal`;
       if (existsFile(walPath)) {
         const stat = fs.statSync(walPath);
-        if (stat.size > 0) entries.push({ name: 'artverse.db-wal', data: fs.readFileSync(walPath), mtime: stat.mtime });
+        if (stat.size > 0) entries.push({ name: 'artverse.db-wal', data: fs.readFileSync(walPath), date: stat.mtime });
       }
     }
     entries.push(...collectUploadEntries());
 
-    const zip = writeZip(entries);
+    const zip = createZip(entries);
     const filename = `artverse-backup-${timestamp()}.zip`;
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -663,6 +584,10 @@ backupRouter.post(
   '/reset',
   handler(async (_req, res) => {
     checkpoint();
+    const preservedSettings = db
+      .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'auth.%' OR key LIKE 'network.%'")
+      .all() as { key: string; value: string }[];
+
     const preBackupDir = createLocalBackup();
     const warnings: string[] = [];
 
@@ -682,7 +607,9 @@ backupRouter.post(
       dbDeleted = true;
       reopenDatabase();
       seedIfEmpty();
-      seedIconsIfMissing();
+      for (const row of preservedSettings) {
+        setSystemSetting(row.key, row.value);
+      }
       reinitialized = true;
     } catch {
       try {
@@ -690,7 +617,9 @@ backupRouter.post(
         clearAllTables();
         checkpoint();
         seedIfEmpty();
-        seedIconsIfMissing();
+        for (const row of preservedSettings) {
+          setSystemSetting(row.key, row.value);
+        }
         reinitialized = true;
         warnings.push('数据库文件被外部进程占用，已改为清空所有表并重新初始化内置素材');
       } catch (e) {

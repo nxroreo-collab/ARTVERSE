@@ -1,10 +1,23 @@
+# 注意：本文件为云端 / 远期 v1 开放平台 API 蓝图规范（含 JWT / Webhook / 计费等规划接口）。
+# 本地桌面 / 局域网服务当前实际约定：
+# - 默认端口：8787（http://127.0.0.1:8787/api）
+# - OpenAPI Key 前缀：avk_（通过 X-API-Key 或 Authorization: Bearer avk_... 鉴权）
+# - 本地已实现路由：/api/health, /api/workbench, /api/designs, /api/projects, /api/templates,
+#   /api/assets, /api/brands, /api/fonts, /api/raster, /api/cad, /api/ai, /api/collab,
+#   /api/system, /api/backup, /api/restore, /api/reset, /api/v1/*
 openapi: 3.1.0
 info:
-  title: 绘界 ARTVERSE API
+  title: 绘界 ARTVERSE API（云端 / 远期 v1 蓝图）
   version: 1.0.0
   description: |
-    AI 驱动的一体化专业广告设计与生产管理平台 · 开放 API。
+    AI 驱动的一体化专业广告设计与生产管理平台 · 开放 API 蓝图。
     基线版本 BASELINE-2026.12.01-v1。
+
+    > **本地运行说明**：本地单机/局域网服务当前默认监听 `http://127.0.0.1:8787`，开放 API Key 前缀为 `avk_`，
+    > 实际已实现本地路由包括 `/api/health`、`/api/workbench`、`/api/designs`、`/api/projects`、`/api/templates`、
+    > `/api/assets`、`/api/brands`、`/api/fonts`、`/api/raster`、`/api/cad`、`/api/ai`、`/api/collab`、
+    > `/api/system`、`/api/backup`、`/api/restore`、`/api/reset` 与 `/api/v1/*`。
+    > 下方规范包含远期云端多租户与异步任务规划接口，请以本地服务端源码为准。
 
     ## 约定
     - 所有时间为 RFC3339 UTC（`2026-12-20T10:00:00Z`）

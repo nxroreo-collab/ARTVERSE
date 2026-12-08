@@ -298,7 +298,10 @@ aiRouter.put(
   handler((req, res) => {
     const cur = getAiRow();
     const body = asRecord(req.body);
-    const provider = optionalString(body, 'provider', 32) ?? cur.provider;
+    const provider = body.provider !== undefined ? (optionalString(body, 'provider', 32) ?? '') : cur.provider;
+    if (!['offline', 'openai', 'gemini', 'ollama'].includes(provider)) {
+      throw badRequest('provider 必须为 offline / openai / gemini / ollama');
+    }
     const endpoint = body.endpoint !== undefined ? (optionalString(body, 'endpoint', 500) ?? '') : cur.endpoint;
     const model = body.model !== undefined ? (optionalString(body, 'model', 120) ?? '') : cur.model;
     const apiKey = body.apiKey !== undefined ? (optionalString(body, 'apiKey', 500) ?? '') : cur.api_key;
@@ -525,74 +528,117 @@ aiRouter.post(
 
     let referenceAssetId: string | undefined;
     let referenceUrl: string | undefined;
+    let referenceFilePath: string | undefined;
     if (includeOverlay) {
       const ext = mimeType === 'image/webp' ? 'webp' : mimeType === 'image/jpeg' ? 'jpg' : 'png';
       const id = `ast_ref_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const filename = `${id}.${ext}`;
-      fs.writeFileSync(path.join(UPLOAD_DIR, filename), buf);
+      referenceFilePath = path.join(UPLOAD_DIR, filename);
+      fs.writeFileSync(referenceFilePath, buf);
+      try {
+        const cols = db.prepare('PRAGMA table_info(assets)').all() as { name: string }[];
+        const hasScope = cols.some((c) => c.name === 'scope');
+        const now = nowIso();
+        if (hasScope) {
+          db.prepare(
+            `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at, scope)
+             VALUES (?, ?, '参考图', '["ai-reference"]', ?, ?, ?, ?, 'reference')`,
+          ).run(id, `AI参考图_${id}`, mimeType, buf.length, filename, now);
+        } else {
+          db.prepare(
+            `INSERT INTO assets (id, name, category, tags, mime_type, size, filename, created_at)
+             VALUES (?, ?, '参考图', '["ai-reference"]', ?, ?, ?, ?)`,
+          ).run(id, `AI参考图_${id}`, mimeType, buf.length, filename, now);
+        }
+      } catch (err) {
+        try {
+          if (fs.existsSync(referenceFilePath)) fs.unlinkSync(referenceFilePath);
+        } catch {
+          // 忽略回滚删盘错误
+        }
+        throw err;
+      }
       referenceAssetId = id;
       referenceUrl = `/uploads/${filename}`;
     }
 
-    const fallbackBase = buildDefaultReplicaFallback(prompt, targetWidth ?? 1080, targetHeight ?? 1440, unit);
-    const offlinePlan =
-      body.offlinePlan && typeof body.offlinePlan === 'object'
-        ? sanitizeReplicaPlan(body.offlinePlan, fallbackBase)
-        : fallbackBase;
+    try {
+      const fallbackBase = buildDefaultReplicaFallback(prompt, targetWidth ?? 1080, targetHeight ?? 1440, unit);
+      const offlinePlan =
+        body.offlinePlan && typeof body.offlinePlan === 'object'
+          ? sanitizeReplicaPlan(body.offlinePlan, fallbackBase)
+          : fallbackBase;
 
-    const cfg = getAiRow();
-    let finalPlan = offlinePlan;
-    let source = 'offline-vision';
-    let fallbackReason: string | undefined;
+      const cfg = getAiRow();
+      let finalPlan = offlinePlan;
+      let source = 'offline-vision';
+      let fallbackReason: string | undefined;
 
-    if (cfg.provider !== 'offline') {
-      const systemPrompt =
-        '你是专业平面广告视觉拆解专家。请仔细观察用户上传的参考图，将其拆解为 100% 可编辑的矢量分层 JSON（严格 JSON 无 markdown）：' +
-        '{"title":"稿件名","aspectRatio":1.5,"suggestedWidth":1080,"suggestedHeight":720,"unit":"px","background":"#ffffff",' +
-        '"palette":{"primary":"#...","secondary":"#...","accent":"#...","bg":"#...","ink":"#..."},' +
-        '"elements":[{"kind":"rect|ellipse|line|text|imageSlot","name":"图层名","x":0.05,"y":0.05,"w":0.9,"h":0.15,' +
-        '"fill":"#...","gradient":{"angle":135,"from":"#...","to":"#..."},"stroke":{"color":"#...","widthPx":2},"cornerRadiusPx":8,' +
-        '"text":"完整识别出的文字","fontSizeRatio":0.06,"fontWeight":700,"align":"center","color":"#...","textStroke":{"color":"#ffffff","widthPx":3}}],' +
-        '"notes":["版式分析说明"]}。要求：所有坐标 x/y/w/h 必须归一化在 0~1 之间，从背景色块到前景文字按绘制顺序排列，尽量忠实还原多栏结构、配色与文字内容。';
-      const userPrompt = prompt
-        ? `请复刻这张参考图的版式、配色与全部文字层次，并满足用户附加要求：${prompt}`
-        : '请忠实复刻这张参考图的版式、配色、分栏卡片与全部文字内容，输出结构化矢量分层 JSON。';
+      if (cfg.provider !== 'offline') {
+        const systemPrompt =
+          '你是专业平面广告视觉拆解专家。请仔细观察用户上传的参考图，将其拆解为 100% 可编辑的矢量分层 JSON（严格 JSON 无 markdown）：' +
+          '{"title":"稿件名","aspectRatio":1.5,"suggestedWidth":1080,"suggestedHeight":720,"unit":"px","background":"#ffffff",' +
+          '"palette":{"primary":"#...","secondary":"#...","accent":"#...","bg":"#...","ink":"#..."},' +
+          '"elements":[{"kind":"rect|ellipse|line|text|imageSlot","name":"图层名","x":0.05,"y":0.05,"w":0.9,"h":0.15,' +
+          '"fill":"#...","gradient":{"angle":135,"from":"#...","to":"#..."},"stroke":{"color":"#...","widthPx":2},"cornerRadiusPx":8,' +
+          '"text":"完整识别出的文字","fontSizeRatio":0.06,"fontWeight":700,"align":"center","color":"#...","textStroke":{"color":"#ffffff","widthPx":3}}],' +
+          '"notes":["版式分析说明"]}。要求：所有坐标 x/y/w/h 必须归一化在 0~1 之间，从背景色块到前景文字按绘制顺序排列，尽量忠实还原多栏结构、配色与文字内容。';
+        const userPrompt = prompt
+          ? `请复刻这张参考图的版式、配色与全部文字层次，并满足用户附加要求：${prompt}`
+          : '请忠实复刻这张参考图的版式、配色、分栏卡片与全部文字内容，输出结构化矢量分层 JSON。';
 
-      const llm = await callExternalLlmJson(cfg, systemPrompt, userPrompt, 28_000, {
-        mimeType,
-        base64,
-        dataUrl: `data:${mimeType};base64,${base64}`,
-      });
-      if (llm.parsed) {
-        finalPlan = sanitizeReplicaPlan(llm.parsed, offlinePlan);
-        source = `${llm.source}-vision`;
-      } else {
-        source = 'offline-vision-fallback';
-        fallbackReason = llm.fallbackReason;
+        const llm = await callExternalLlmJson(cfg, systemPrompt, userPrompt, 28_000, {
+          mimeType,
+          base64,
+          dataUrl: `data:${mimeType};base64,${base64}`,
+        });
+        if (llm.parsed) {
+          finalPlan = sanitizeReplicaPlan(llm.parsed, offlinePlan);
+          source = `${llm.source}-vision`;
+        } else {
+          source = 'offline-vision-fallback';
+          fallbackReason = llm.fallbackReason;
+        }
       }
+
+      const compiled = compileReplicaPlanToDocument(finalPlan, {
+        width: targetWidth,
+        height: targetHeight,
+        unit,
+        autoFitText: true,
+        ...(includeOverlay && referenceAssetId && referenceUrl
+          ? { referenceImage: { src: referenceUrl, assetId: referenceAssetId, mimeType, opacity: 0.3 } }
+          : {}),
+      });
+
+      const checked = validateDocument(compiled);
+      if (!checked.ok) {
+        throw badRequest('复刻生成的文档未通过 Schema 校验：' + checked.errors.slice(0, 3).join('；'));
+      }
+
+      ok(res, {
+        plan: finalPlan,
+        document: checked.document,
+        source,
+        ...(fallbackReason ? { fallbackReason } : {}),
+        ...(referenceAssetId ? { referenceAssetId, referenceUrl } : {}),
+      });
+    } catch (err) {
+      if (referenceAssetId) {
+        try {
+          db.prepare('DELETE FROM assets WHERE id = ?').run(referenceAssetId);
+        } catch {
+          // 忽略回滚删库错误
+        }
+      }
+      if (referenceFilePath) {
+        try {
+          if (fs.existsSync(referenceFilePath)) fs.unlinkSync(referenceFilePath);
+        } catch {
+          // 忽略回滚删盘错误
+        }
+      }
+      throw err;
     }
-
-    const compiled = compileReplicaPlanToDocument(finalPlan, {
-      width: targetWidth,
-      height: targetHeight,
-      unit,
-      autoFitText: true,
-      ...(includeOverlay && referenceAssetId && referenceUrl
-        ? { referenceImage: { src: referenceUrl, assetId: referenceAssetId, mimeType, opacity: 0.3 } }
-        : {}),
-    });
-
-    const checked = validateDocument(compiled);
-    if (!checked.ok) {
-      throw badRequest('复刻生成的文档未通过 Schema 校验：' + checked.errors.slice(0, 3).join('；'));
-    }
-
-    ok(res, {
-      plan: finalPlan,
-      document: checked.document,
-      source,
-      ...(fallbackReason ? { fallbackReason } : {}),
-      ...(referenceAssetId ? { referenceAssetId, referenceUrl } : {}),
-    });
   }),
 );

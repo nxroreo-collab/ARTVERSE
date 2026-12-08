@@ -26,7 +26,8 @@ export const fontsRouter = Router();
 const MAX_TEXT_LENGTH = 2000;
 const MAX_FONTS = 500;
 const MAX_FILE_NAME_LENGTH = 128;
-const CACHE_LIMIT = 400;
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 const ALLOWED_EXT = /\.(ttf|ttc|otf)$/i;
 
 /* ------------------------------------------------------------------ 参数校验 */
@@ -72,27 +73,49 @@ function optionalNumber(body: Record<string, unknown>, key: string, min: number,
 
 /* ------------------------------------------------------------------ 内存缓存 */
 
-const outlineCache = new Map<string, OutlineResult>();
+const outlineCache = new Map<string, { value: OutlineResult; bytes: number }>();
+let outlineCacheBytes = 0;
 
 function cacheKey(file: string, faceIndex: number, text: string, letterSpacing: number, lineHeight: number, kerning: boolean): string {
   return `${file}#${faceIndex}\u0000${kerning ? 1 : 0}\u0000${letterSpacing}\u0000${lineHeight}\u0000${text}`;
 }
 
+function estimateResultBytes(key: string, value: OutlineResult): number {
+  return Buffer.byteLength(key, 'utf8') + Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
 function readCache(key: string): OutlineResult | undefined {
-  return outlineCache.get(key);
+  const entry = outlineCache.get(key);
+  if (!entry) return undefined;
+  // LRU：命中后移至队尾
+  outlineCache.delete(key);
+  outlineCache.set(key, entry);
+  return entry.value;
 }
 
 function writeCache(key: string, value: OutlineResult): void {
-  if (outlineCache.size >= CACHE_LIMIT) {
-    const oldest = outlineCache.keys().next().value;
-    if (typeof oldest === 'string') outlineCache.delete(oldest);
+  const bytes = estimateResultBytes(key, value);
+  if (bytes > MAX_ENTRY_BYTES) return;
+  const existing = outlineCache.get(key);
+  if (existing) {
+    outlineCacheBytes -= existing.bytes;
+    outlineCache.delete(key);
   }
-  outlineCache.set(key, value);
+  while (outlineCacheBytes + bytes > MAX_CACHE_BYTES && outlineCache.size > 0) {
+    const oldestKey = outlineCache.keys().next().value;
+    if (typeof oldestKey !== 'string') break;
+    const oldest = outlineCache.get(oldestKey);
+    outlineCache.delete(oldestKey);
+    if (oldest) outlineCacheBytes -= oldest.bytes;
+  }
+  outlineCache.set(key, { value, bytes });
+  outlineCacheBytes += bytes;
 }
 
 /** 测试/排障用：清空缓存 */
 export function clearOutlineCache(): void {
   outlineCache.clear();
+  outlineCacheBytes = 0;
 }
 
 /* ------------------------------------------------------------------ 路由 */

@@ -10,7 +10,7 @@ import { TEMPLATE_CATEGORIES } from '../../src/shared/api-types.ts';
 import type { DesignDocument } from '../../src/shared/design-schema.ts';
 import { validateDocument } from '../../src/shared/design-schema.ts';
 import type { DesignRow, TemplateRow } from '../db.ts';
-import { db, like, nowIso, parseTags } from '../db.ts';
+import { db, like, nowIso, parseTags, runInTransaction } from '../db.ts';
 import {
   asRecord,
   badRequest,
@@ -25,7 +25,7 @@ import {
   requireString,
 } from '../lib/http.ts';
 import { toDesign, toTemplateDetail } from '../lib/mappers.ts';
-import { documentFromTemplate, insertDesign } from './designs.ts';
+import { insertDesign } from './designs.ts';
 
 export const templatesRouter = Router();
 
@@ -121,10 +121,14 @@ templatesRouter.post(
       if (!exists) throw notFound('项目');
     }
 
-    const { doc } = documentFromTemplate(tpl.id, name, projectId);
+    const doc = JSON.parse(tpl.document) as DesignDocument;
+    doc.metadata = { ...doc.metadata, title: name, projectId };
     const id = `d_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-    const row = insertDesign({ id, name, projectId, templateId: tpl.id, document: doc });
-    db.prepare('UPDATE templates SET usage_count = usage_count + 1 WHERE id = ?').run(tpl.id);
+    const row = runInTransaction(() => {
+      const created = insertDesign({ id, name, projectId, templateId: tpl.id, document: doc });
+      db.prepare('UPDATE templates SET usage_count = usage_count + 1 WHERE id = ?').run(tpl.id);
+      return created;
+    });
     res.status(201);
     ok(res, toDesign(row));
   }),

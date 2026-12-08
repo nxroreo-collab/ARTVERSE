@@ -5,17 +5,14 @@
  * 本地 Node 服务可以读本机字体文件，解析 glyf 轮廓并转成 SVG path。
  *
  * 支持范围：
- * - sfnt 单字体（0x00010000 / 'true'）与 TTC 集合（'ttcf'，取第 index 个字体，默认 0）
- * - 表：head / maxp / cmap(format 4 + format 12) / loca / glyf / hmtx / hhea / name
- * - 简单字形（endPtsOfContours + flags + x/y 增量）
- * - 复合字形（ARG_1_AND_2_ARE_WORDS / ARGS_ARE_XY_VALUES / SCALE / X_AND_Y_SCALE / TWO_BY_TWO，递归上限 8）
+ * - sfnt 单字体（0x00010000 / 'true' / 'OTTO'）与 TTC 集合（'ttcf'，支持枚举并读取指定 index 字面）
+ * - 表：head / maxp / cmap(format 4 + format 12) / loca / glyf / CFF  / hmtx / hhea / name / kern / GPOS
+ * - 简单字形（endPtsOfContours + flags + x/y 增量）、复合字形（递归上限 8）与 CFF/OTF 轮廓
  * - 二次贝塞尔曲线按公式转三次：C1 = P0 + 2/3(Q-P0)，C2 = P2 + 2/3(Q-P2)
  * - Y 轴翻转：字体坐标 y 向上，SVG y 向下，输出 y = -y
- * - 字距：只用 hmtx 的 advance 累加，**不读 GPOS/kern 表，因此没有 kerning**
+ * - 字距：支持读取 kern 与 GPOS PairPos（Format 1/2）表计算字距调整
  *
  * 已知限制（如实说明，不掩饰）：
- * - 只支持 glyf 轮廓；CFF/OTTO 字体（.otf 里常见）会报错
- * - TTC 只取指定的那个字体（listSystemFonts 固定取第 0 个），同一 .ttc 里的其它字重/字面不会被列出
  * - 复合字形的「点匹配」参数（ARGS_ARE_XY_VALUES 未置位）不支持，按无偏移处理（Windows 中文字体基本不走这条）
  * - 不读 hdmx/vmtx 等可选表；不做 hinting、不做子像素定位
  * - em 单位输出，保留 4 位小数（1 em = 1 单位长度；乘 fontSize 即文档单位）
@@ -404,8 +401,27 @@ function parseNameTable(buf: Buffer): string | null {
 
 /* ------------------------------------------------------------------ 完整解析 */
 
+const rawFileCache = new Map<string, Buffer>();
+const RAW_FILE_CACHE_LIMIT = 4;
+
+function readFontBufferShared(fullPath: string): Buffer {
+  const hit = rawFileCache.get(fullPath);
+  if (hit) {
+    rawFileCache.delete(fullPath);
+    rawFileCache.set(fullPath, hit);
+    return hit;
+  }
+  const buf = fs.readFileSync(fullPath);
+  if (rawFileCache.size >= RAW_FILE_CACHE_LIMIT) {
+    const oldest = rawFileCache.keys().next().value;
+    if (typeof oldest === 'string') rawFileCache.delete(oldest);
+  }
+  rawFileCache.set(fullPath, buf);
+  return buf;
+}
+
 function parseFont(fullPath: string, ttcIndex = 0): ParsedFont {
-  const buffer = fs.readFileSync(fullPath);
+  const buffer = readFontBufferShared(fullPath);
   const base = sfntOffset(buffer, ttcIndex);
   const tables = readTables(buffer, base);
   const head = requireTable(tables, 'head');
@@ -822,7 +838,8 @@ export function listSystemFonts(): FontInfo[] {
       }
     }
   } catch {
-    // 字体目录不可读（权限不足）→ 返回空列表
+    // 字体目录不可读（权限不足）→ 返回空列表且不缓存，避免后续权限恢复或测试切换目录时被卡死
+    return [];
   }
   listCache = out;
   return out;
@@ -832,6 +849,7 @@ export function listSystemFonts(): FontInfo[] {
 export function clearFontCaches(): void {
   listCache = null;
   fontCache.clear();
+  rawFileCache.clear();
 }
 
 function readSingleSfntFace(

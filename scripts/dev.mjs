@@ -50,9 +50,14 @@ function firstLanIp() {
   return list[0]?.address ?? null;
 }
 
+function parsePort(raw, fallback = 8787) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
 const fileEnv = readWorkspaceEnv();
 const host = lanFlag ? '0.0.0.0' : process.env.HOST || fileEnv.HOST || '127.0.0.1';
-const apiPort = Number(process.env.PORT || fileEnv.PORT || 8787);
+const apiPort = parsePort(process.env.PORT ?? fileEnv.PORT, 8787);
 const lanMode = host === '0.0.0.0' || host === '::';
 
 const children = [];

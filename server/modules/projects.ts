@@ -4,8 +4,11 @@ import type { ProjectStatus } from '../../src/shared/api-types.ts';
 import { PROJECT_STATUSES } from '../../src/shared/api-types.ts';
 import type { DesignRow, ProjectRow } from '../db.ts';
 import { db, like, nowIso } from '../db.ts';
-import { badRequest, handler, notFound, ok, optionalString, qCategory, qString, asRecord, requireString } from '../lib/http.ts';
-import { toDesign, toProject } from '../lib/mappers.ts';
+import { badRequest, handler, notFound, ok, optionalString, qCategory, qInt, qString, asRecord, requireString } from '../lib/http.ts';
+import { toDesign, toDesignSummary, toProject } from '../lib/mappers.ts';
+
+const DESIGN_SUMMARY_COLS =
+  'id, project_id, name, template_id, width, height, unit, thumbnail, node_count, version_no, created_at, updated_at';
 
 export const projectsRouter = Router();
 
@@ -89,8 +92,9 @@ projectsRouter.patch(
     const row = getProjectRow(req.params.id);
     const body = asRecord(req.body);
     const status = body.status === undefined ? row.status : parseStatus(body.status, row.status as ProjectStatus);
+    const nextName = body.name !== undefined ? requireString(body, 'name', 120) : row.name;
     db.prepare(`UPDATE projects SET name = ?, customer = ?, status = ?, description = ?, color = ?, updated_at = ? WHERE id = ?`).run(
-      optionalString(body, 'name', 120) ?? row.name,
+      nextName,
       optionalString(body, 'customer', 120) ?? row.customer,
       status,
       optionalString(body, 'description', 1000) ?? row.description,
@@ -117,9 +121,17 @@ projectsRouter.get(
   '/:id/designs',
   handler(async (req, res) => {
     getProjectRow(req.params.id);
+    const includeDocument = req.query.includeDocument === '1' || req.query.includeDocument === 'true';
+    const limit = Math.min(Math.max(1, qInt(req.query.limit, 50)), 100);
+    const page = Math.max(1, qInt(req.query.page, 1));
+    const offset = (page - 1) * limit;
+    const totalRow = db.prepare('SELECT COUNT(*) AS c FROM designs WHERE project_id = ?').get(req.params.id) as { c: number };
+    const total = Number(totalRow.c);
+    const cols = includeDocument ? '*' : DESIGN_SUMMARY_COLS;
     const rows = db
-      .prepare('SELECT * FROM designs WHERE project_id = ? ORDER BY updated_at DESC')
-      .all(req.params.id) as DesignRow[];
-    ok(res, rows.map(toDesign));
+      .prepare(`SELECT ${cols} FROM designs WHERE project_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?`)
+      .all(req.params.id, limit, offset) as DesignRow[];
+    const items = includeDocument ? rows.map(toDesign) : rows.map(toDesignSummary);
+    ok(res, items, { total, page, limit, hasMore: offset + rows.length < total });
   }),
 );

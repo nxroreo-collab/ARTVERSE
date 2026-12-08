@@ -180,12 +180,18 @@ function parseClassDef(buf: Buffer, offset: number, end: number): Map<number, nu
   } else if (format === 2) {
     const count = u16(buf, offset + 2);
     let p = offset + 4;
+    let written = 0;
+    const MAX_CLASSDEF_ENTRIES = 65536;
     for (let i = 0; i < count && p + 6 <= end; i += 1) {
       const startGid = u16(buf, p);
       const endGid = u16(buf, p + 2);
       const cls = u16(buf, p + 4);
       if (cls !== 0) {
-        for (let g = startGid; g <= endGid; g += 1) map.set(g, cls);
+        for (let g = startGid; g <= endGid; g += 1) {
+          map.set(g, cls);
+          written += 1;
+          if (written >= MAX_CLASSDEF_ENTRIES) return map;
+        }
       }
       p += 6;
     }
@@ -193,12 +199,16 @@ function parseClassDef(buf: Buffer, offset: number, end: number): Map<number, nu
   return map;
 }
 
+const MAX_CLASS_TABLES = 64;
+const MAX_CLASS_TABLE_ELEMENTS = 1_000_000;
+
 function parsePairPosSubtable(
   buf: Buffer,
   subOff: number,
   end: number,
   pairs: Map<number, number>,
   classTables: ClassPairSubtable[],
+  budget: { totalClassElements: number },
 ): void {
   if (subOff + 10 > end) return;
   const posFormat = u16(buf, subOff);
@@ -235,18 +245,27 @@ function parsePairPosSubtable(
   }
 
   if (posFormat === 2 && subOff + 16 <= end) {
+    if (classTables.length >= MAX_CLASS_TABLES) return;
     const classDef1Off = subOff + u16(buf, subOff + 8);
     const classDef2Off = subOff + u16(buf, subOff + 10);
     const class1Count = u16(buf, subOff + 12);
     const class2Count = u16(buf, subOff + 14);
-    if (class1Count === 0 || class2Count === 0 || class1Count * class2Count > 262144) return;
+    const elementCount = class1Count * class2Count;
+    if (
+      class1Count === 0 ||
+      class2Count === 0 ||
+      elementCount > 262144 ||
+      budget.totalClassElements + elementCount > MAX_CLASS_TABLE_ELEMENTS
+    ) {
+      return;
+    }
     const covered = parseCoverage(buf, covOff, end);
     if (covered.length === 0) return;
     const classDef1 = parseClassDef(buf, classDef1Off, end);
     const classDef2 = parseClassDef(buf, classDef2Off, end);
 
     const recordStride = vr1Size + vr2Size;
-    const values = new Int16Array(class1Count * class2Count);
+    const values = new Int16Array(elementCount);
     let hasNonZero = false;
     let p = subOff + 16;
     for (let c1 = 0; c1 < class1Count; c1 += 1) {
@@ -261,6 +280,7 @@ function parsePairPosSubtable(
       }
     }
     if (hasNonZero) {
+      budget.totalClassElements += elementCount;
       classTables.push({
         coverage: new Set(covered),
         classDef1,
@@ -305,6 +325,7 @@ function parseGposKerning(
   if (kernLookups.size === 0) return;
 
   const totalLookups = u16(buf, lookupListOff);
+  const budget = { totalClassElements: 0 };
   for (const lIdx of kernLookups) {
     if (lIdx >= totalLookups) continue;
     const lOffPtr = lookupListOff + 2 + lIdx * 2;
@@ -318,13 +339,13 @@ function parseGposKerning(
       if (sOffPtr + 2 > end) break;
       const subOff = lOff + u16(buf, sOffPtr);
       if (lookupType === 2) {
-        parsePairPosSubtable(buf, subOff, end, pairs, classTables);
+        parsePairPosSubtable(buf, subOff, end, pairs, classTables, budget);
       } else if (lookupType === 9 && subOff + 8 <= end) {
         // ExtensionPos：解包到真实的 LookupType 2
         const extType = u16(buf, subOff + 2);
         const extOffset = u32(buf, subOff + 4);
         if (extType === 2) {
-          parsePairPosSubtable(buf, subOff + extOffset, end, pairs, classTables);
+          parsePairPosSubtable(buf, subOff + extOffset, end, pairs, classTables, budget);
         }
       }
     }

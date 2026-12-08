@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import { db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, requireString } from '../lib/http.ts';
+import { parsePositiveInt } from '../lib/config.ts';
+import { createRateLimiter } from '../lib/security.ts';
 import { encodeVersionDocument } from '../lib/version-codec.ts';
 import { extractTemplateVariables, mergeTemplateWithRows } from '../../src/batch/data-merge.ts';
 import { countNodes, ensureDocumentDefaults, validateDocument, type DesignDocument } from '../../src/shared/design-schema.ts';
@@ -29,7 +31,7 @@ function sha256(s: string): string {
 function parseScopes(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : ['read'];
+    return Array.isArray(parsed) ? [...new Set(parsed.map(String).filter(Boolean))] : ['read'];
   } catch {
     return ['read'];
   }
@@ -67,7 +69,9 @@ openapiManageRouter.post(
   handler((req, res) => {
     const body = asRecord(req.body);
     const name = requireString(body, 'name', 80);
-    const scopes = Array.isArray(body.scopes) ? body.scopes.map(String).filter((s) => s === 'read' || s === 'write') : ['read', 'write'];
+    const scopes = Array.isArray(body.scopes)
+      ? [...new Set(body.scopes.map(String).filter((s) => s === 'read' || s === 'write'))]
+      : ['read', 'write'];
     if (scopes.length === 0) throw badRequest('scopes 至少需要包含 read 或 write');
     const rawKey = `avk_${crypto.randomBytes(20).toString('hex')}`;
     const prefix = `${rawKey.slice(0, 12)}...${rawKey.slice(-4)}`;
@@ -99,14 +103,30 @@ openapiManageRouter.post(
 
 export const v1Router = Router();
 
+const v1Limiter = createRateLimiter({
+  windowMs: 60_000,
+  max: parsePositiveInt(process.env.RATE_LIMIT_V1_RPM, 120, 10, 2000),
+  message: '开放平台 API 请求过于频繁，请稍后再试',
+});
+
+const v1BatchMergeLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: parsePositiveInt(process.env.RATE_LIMIT_V1_BATCH_RPM, 20, 2, 500),
+  message: '批量合并请求过于频繁，请稍后再试',
+});
+
+v1Router.use(v1Limiter);
+
 v1Router.use((req, res, next) => {
   try {
     const auth = req.header('authorization') ?? '';
-    const headerKey = req.header('x-api-key') ?? (auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '');
-    if (!headerKey) throw new HttpError(401, 'VALIDATION_FAILED', '缺少 X-API-Key 或 Bearer Token');
+    const headerKey = (req.header('x-api-key') ?? (auth.toLowerCase().startsWith('bearer ') ? auth.slice(7) : '')).trim();
+    if (!headerKey) throw new HttpError(401, 'UNAUTHORIZED', '缺少 X-API-Key 或 Bearer Token');
     const row = db.prepare('SELECT * FROM api_keys WHERE key_hash = ?').get(sha256(headerKey)) as ApiKeyRow | undefined;
-    if (!row || row.revoked_at) throw new HttpError(401, 'FORBIDDEN', 'API Key 无效或已吊销');
-    db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
+    if (!row || row.revoked_at) throw new HttpError(401, 'UNAUTHORIZED', 'API Key 无效或已吊销');
+    if (!row.last_used_at || Date.now() - new Date(row.last_used_at).getTime() > 60_000) {
+      db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
+    }
     res.locals.apiKeyId = row.id;
     res.locals.apiKeyName = row.name;
     res.locals.apiKeyScopes = parseScopes(row.scopes);
@@ -285,13 +305,16 @@ v1Router.post(
       doc = mergeTemplateWithRows(doc, [row]);
     }
 
-    db.prepare('UPDATE templates SET usage_count = usage_count + 1 WHERE id = ?').run(templateId);
-    const created = insertDesignRecord({
-      name,
-      projectId,
-      templateId,
-      document: doc,
-      message: `开放平台 /api/v1 从模板「${tpl.name}」创建`,
+    const created = runInTransaction(() => {
+      const rec = insertDesignRecord({
+        name,
+        projectId,
+        templateId,
+        document: doc,
+        message: `开放平台 /api/v1 从模板「${tpl.name}」创建`,
+      });
+      db.prepare('UPDATE templates SET usage_count = usage_count + 1 WHERE id = ?').run(templateId);
+      return rec;
     });
     res.status(201);
     ok(res, created);
@@ -300,6 +323,7 @@ v1Router.post(
 
 v1Router.post(
   '/batch/merge',
+  v1BatchMergeLimiter,
   requireScope('write'),
   handler((req, res) => {
     const body = asRecord(req.body);

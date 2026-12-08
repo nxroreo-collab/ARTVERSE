@@ -31,7 +31,7 @@ import type {
   VersionDetail,
 } from '../../src/api-collab.ts';
 import type { DesignRow, VersionRow } from '../db.ts';
-import { RASTER_DIR, db, nowIso, runInTransaction } from '../db.ts';
+import { RASTER_DIR, UPLOAD_DIR, db, nowIso, runInTransaction } from '../db.ts';
 import { asRecord, badRequest, handler, HttpError, notFound, ok, optionalString, qInt, qString, requireString } from '../lib/http.ts';
 import { toDesign, toVersion } from '../lib/mappers.ts';
 import { decodeVersionDocument, encodeVersionDocument } from '../lib/version-codec.ts';
@@ -316,7 +316,7 @@ collabRouter.post(
     const nodeId = optionalString(body, 'nodeId', 64) ?? null;
     const x = readFiniteNumber(body.x, 'x');
     const y = readFiniteNumber(body.y, 'y');
-    const author = optionalString(body, 'author', 60) ?? DEFAULT_AUTHOR;
+    const author = optionalString(body, 'author', 60) || DEFAULT_AUTHOR;
     const role = readRole(body.role, DEFAULT_ROLE);
 
     const id = newId('cm');
@@ -393,7 +393,7 @@ collabRouter.post(
     const design = getDesignRow(req.params.id);
     const body = asRecord(req.body);
     const versionId = optionalString(body, 'versionId', 64) ?? null;
-    const requester = optionalString(body, 'requester', 60) ?? DEFAULT_AUTHOR;
+    const requester = optionalString(body, 'requester', 60) || DEFAULT_AUTHOR;
     const comment = optionalString(body, 'comment', 2000) ?? '';
 
     let resolvedVersionId: string | null = null;
@@ -427,36 +427,47 @@ collabRouter.post(
 collabRouter.post(
   '/reviews/:id/decision',
   handler(async (req, res) => {
-    const review = getReviewRow(req.params.id);
     const body = asRecord(req.body);
     const decision = optionalString(body, 'decision', 20);
     if (decision !== 'approved' && decision !== 'rejected') throw badRequest('decision 只能是 approved 或 rejected');
-    if (review.status !== 'pending') throw new HttpError(409, 'CONFLICT', '该审阅已处理，不能重复决策');
 
-    const reviewer = optionalString(body, 'reviewer', 60) ?? DEFAULT_AUTHOR;
+    const reviewer = optionalString(body, 'reviewer', 60) || DEFAULT_AUTHOR;
     const explicitComment = optionalString(body, 'comment', 2000);
     // 业务规则：驳回必须说明原因
     if (decision === 'rejected' && !explicitComment?.trim()) {
       throw badRequest('驳回必须填写意见');
     }
-    const comment = explicitComment ?? review.comment;
-    const now = nowIso();
-    db.prepare('UPDATE reviews SET status = ?, reviewer = ?, comment = ?, decided_at = ? WHERE id = ?').run(decision, reviewer, comment, now, review.id);
-    logActivity(review.design_id, decision === 'approved' ? 'review.approved' : 'review.rejected', snippet(comment), reviewer);
 
-    // 审阅通过 → 生成一条待确认交付物（确认流程留给后续版本）
-    if (decision === 'approved') {
-      db.prepare('INSERT INTO deliverables (id, design_id, version_no, status, confirmed_by, confirmed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        newId('dl'),
-        review.design_id,
-        Number(review.version_no),
-        'pending',
-        '',
-        null,
-        now,
-      );
-    }
-    ok(res, toReview(getReviewRow(review.id)));
+    const updated = runInTransaction(() => {
+      const review = getReviewRow(req.params.id);
+      if (review.status !== 'pending') throw new HttpError(409, 'CONFLICT', '该审阅已处理，不能重复决策');
+
+      const comment = explicitComment ?? review.comment;
+      const now = nowIso();
+      const result = db
+        .prepare("UPDATE reviews SET status = ?, reviewer = ?, comment = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+        .run(decision, reviewer, comment, now, review.id) as { changes?: number };
+      if (result.changes !== 1) {
+        throw new HttpError(409, 'CONFLICT', '该审阅已处理，不能重复决策');
+      }
+
+      logActivity(review.design_id, decision === 'approved' ? 'review.approved' : 'review.rejected', snippet(comment), reviewer);
+
+      // 审阅通过 → 生成一条待确认交付物（确认流程留给后续版本）
+      if (decision === 'approved') {
+        db.prepare('INSERT INTO deliverables (id, design_id, version_no, status, confirmed_by, confirmed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          newId('dl'),
+          review.design_id,
+          Number(review.version_no),
+          'pending',
+          '',
+          null,
+          now,
+        );
+      }
+      return getReviewRow(review.id);
+    });
+    ok(res, toReview(updated));
   }),
 );
 
@@ -533,6 +544,27 @@ collabRouter.delete(
 
 const RASTER_SRC_RE = /^\/api\/raster\/([a-zA-Z0-9_-]{3,80})(\?.*)?$/;
 const SAFE_RASTER_ID = /^[a-zA-Z0-9_-]{3,80}$/;
+const UPLOAD_SRC_RE = /^\/uploads\/([^/?#]+)(\?.*)?$/;
+const SHARE_INLINE_UPLOAD_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.svg',
+  '.avif',
+  '.bmp',
+  '.ttf',
+  '.otf',
+  '.woff',
+  '.woff2',
+]);
+
+function isSafeUploadFilename(filename: string): boolean {
+  if (!filename || filename === '.' || filename === '..') return false;
+  if (filename.includes('/') || filename.includes('\\') || /[\x00-\x1f]/.test(filename)) return false;
+  return true;
+}
 
 function extractReferencedRasterIds(doc: DesignDocument): Set<string> {
   const ids = new Set<string>();
@@ -549,6 +581,47 @@ function extractReferencedRasterIds(doc: DesignDocument): Set<string> {
   return ids;
 }
 
+function extractReferencedUploadFilenames(doc: DesignDocument): Set<string> {
+  const names = new Set<string>();
+  const collect = (src: unknown) => {
+    if (typeof src !== 'string') return;
+    const m = src.match(UPLOAD_SRC_RE);
+    if (!m) return;
+    try {
+      const decoded = decodeURIComponent(m[1]);
+      if (isSafeUploadFilename(decoded)) names.add(decoded);
+    } catch {
+      if (isSafeUploadFilename(m[1])) names.add(m[1]);
+    }
+  };
+  for (const asset of doc.assets ?? []) {
+    collect(asset.src);
+  }
+  for (const page of doc.pages) {
+    walkNodes(page.nodes, (node) => {
+      if ('src' in node) collect(node.src);
+      if ('fill' in node && node.fill && typeof node.fill === 'object' && 'src' in node.fill) {
+        collect((node.fill as { src?: unknown }).src);
+      }
+    });
+  }
+  return names;
+}
+
+function rewriteUploadSrcForShare(src: string, token: string): string {
+  const m = src.match(UPLOAD_SRC_RE);
+  if (!m) return src;
+  const [, rawFilename, qs = ''] = m;
+  let decoded = rawFilename;
+  try {
+    decoded = decodeURIComponent(rawFilename);
+  } catch {
+    /* 保持原样 */
+  }
+  if (!isSafeUploadFilename(decoded)) return src;
+  return `/api/shared/${encodeURIComponent(token)}/uploads/${encodeURIComponent(decoded)}${qs}`;
+}
+
 function rewriteNodesForShare(nodes: SceneNode[], token: string): SceneNode[] {
   return nodes.map((node): SceneNode => {
     let next: SceneNode = node;
@@ -556,12 +629,26 @@ function rewriteNodesForShare(nodes: SceneNode[], token: string): SceneNode[] {
       next = { ...next, children: rewriteNodesForShare(next.children, token) } as SceneNode;
     }
     if ('src' in next && typeof next.src === 'string') {
-      const m = next.src.match(RASTER_SRC_RE);
-      if (m) {
-        const [, rasterId, qs = ''] = m;
+      const rasterMatch = next.src.match(RASTER_SRC_RE);
+      if (rasterMatch) {
+        const [, rasterId, qs = ''] = rasterMatch;
         next = {
           ...next,
           src: `/api/shared/${encodeURIComponent(token)}/raster/${encodeURIComponent(rasterId)}${qs}`,
+        } as SceneNode;
+      } else if (UPLOAD_SRC_RE.test(next.src)) {
+        next = {
+          ...next,
+          src: rewriteUploadSrcForShare(next.src, token),
+        } as SceneNode;
+      }
+    }
+    if ('fill' in next && next.fill && typeof next.fill === 'object' && 'src' in next.fill) {
+      const fillObj = next.fill as unknown as { src?: unknown };
+      if (typeof fillObj.src === 'string' && UPLOAD_SRC_RE.test(fillObj.src)) {
+        next = {
+          ...next,
+          fill: { ...next.fill, src: rewriteUploadSrcForShare(fillObj.src, token) },
         } as SceneNode;
       }
     }
@@ -569,9 +656,14 @@ function rewriteNodesForShare(nodes: SceneNode[], token: string): SceneNode[] {
   });
 }
 
-function rewriteDocumentRasterUrlsForShare(doc: DesignDocument, token: string): DesignDocument {
+function rewriteDocumentForShare(doc: DesignDocument, token: string): DesignDocument {
   return {
     ...doc,
+    assets: (doc.assets ?? []).map((asset) =>
+      typeof asset.src === 'string' && UPLOAD_SRC_RE.test(asset.src)
+        ? { ...asset, src: rewriteUploadSrcForShare(asset.src, token) }
+        : asset,
+    ),
     pages: doc.pages.map((p) => ({
       ...p,
       nodes: rewriteNodesForShare(p.nodes, token),
@@ -590,7 +682,7 @@ collabRouter.get(
     const data: SharedView = {
       design: {
         ...dto,
-        document: rewriteDocumentRasterUrlsForShare(dto.document, token),
+        document: rewriteDocumentForShare(dto.document, token),
       },
       comments: comments.map(toComment),
       permissions: parsePermissions(link.permissions),
@@ -598,6 +690,45 @@ collabRouter.get(
       linkId: link.id,
     };
     ok(res, data);
+  }),
+);
+
+/** 免登录分享页专用上传文件代理：校验分享 token 且仅放行该设计文档实际引用的 /uploads 文件 */
+collabRouter.get(
+  '/shared/:token/uploads/:filename',
+  handler(async (req, res) => {
+    const link = getShareByToken(req.params.token);
+    const filename = req.params.filename;
+    if (!isSafeUploadFilename(filename)) throw badRequest('非法的文件名');
+
+    const rootDir = path.resolve(UPLOAD_DIR);
+    const full = path.resolve(rootDir, filename);
+    if (!full.startsWith(rootDir + path.sep)) throw badRequest('非法的文件路径');
+
+    const design = getDesignRow(link.design_id);
+    const doc = ensureDocumentDefaults(JSON.parse(design.document) as DesignDocument);
+    const allowed = extractReferencedUploadFilenames(doc);
+    if (!allowed.has(filename)) throw notFound('文件');
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      throw notFound('文件');
+    }
+    if (!stat.isFile()) throw notFound('文件');
+
+    const ext = path.extname(filename).toLowerCase();
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    if (ext === '.svg') {
+      res.setHeader('Content-Type', 'image/svg+xml');
+    }
+    if (!SHARE_INLINE_UPLOAD_EXTS.has(ext)) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+    res.sendFile(full);
   }),
 );
 
@@ -640,7 +771,7 @@ collabRouter.post(
     const pageId = optionalString(body, 'pageId', 64) ?? null;
     const x = readFiniteNumber(body.x, 'x');
     const y = readFiniteNumber(body.y, 'y');
-    const author = optionalString(body, 'author', 60) ?? DEFAULT_GUEST_AUTHOR;
+    const author = optionalString(body, 'author', 60) || DEFAULT_GUEST_AUTHOR;
 
     const id = newId('cm');
     const now = nowIso();
@@ -738,10 +869,15 @@ collabRouter.get(
     const comments = db.prepare('SELECT * FROM comments WHERE design_id = ? ORDER BY created_at DESC').all(design.id) as CommentRow[];
     const activities = db.prepare('SELECT * FROM activity_logs WHERE design_id = ? ORDER BY created_at DESC').all(design.id) as ActivityRow[];
 
+    const versionNoCounts = new Map<number, number>();
+    for (const v of versions) {
+      versionNoCounts.set(v.version_no, (versionNoCounts.get(v.version_no) ?? 0) + 1);
+    }
+
     const files = [
       { name: 'design.json', data: JSON.stringify(toDesign(design), null, 2) },
       ...versions.map((v) => ({
-        name: `versions/v${v.version_no}.json`,
+        name: (versionNoCounts.get(v.version_no) ?? 0) > 1 ? `versions/v${v.version_no}-${v.id}.json` : `versions/v${v.version_no}.json`,
         data: JSON.stringify({ ...toVersion(v), document: parseStoredDocument(v.document, '版本') }, null, 2),
       })),
       { name: 'comments.json', data: JSON.stringify(comments.map(toComment), null, 2) },

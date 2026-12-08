@@ -2,9 +2,22 @@
 import type { Asset, Design, DesignSummary, Project, ProjectStatus, Template, TemplateDetail, DesignVersion } from '../../src/shared/api-types.ts';
 import { PROJECT_STATUSES } from '../../src/shared/api-types.ts';
 import type { DesignDocument, Unit } from '../../src/shared/design-schema.ts';
-import { ensureDocumentDefaults } from '../../src/shared/design-schema.ts';
+import { createEmptyDocument, ensureDocumentDefaults } from '../../src/shared/design-schema.ts';
 import type { AssetRow, DesignRow, ProjectRow, TemplateRow, VersionRow } from '../db.ts';
 import { parseTags } from '../db.ts';
+
+function safeParseDocument(raw: string, fallback: { width: number; height: number; unit: string; title: string }): DesignDocument {
+  try {
+    return ensureDocumentDefaults(JSON.parse(raw) as DesignDocument);
+  } catch {
+    return createEmptyDocument({
+      width: fallback.width > 0 ? fallback.width : 210,
+      height: fallback.height > 0 ? fallback.height : 297,
+      unit: asUnit(fallback.unit),
+      title: fallback.title || '损坏文档兜底',
+    });
+  }
+}
 
 function asStatus(s: string): ProjectStatus {
   return (PROJECT_STATUSES as readonly string[]).includes(s) ? (s as ProjectStatus) : 'planning';
@@ -51,7 +64,7 @@ export function toDesignSummary(r: DesignRow): DesignSummary {
 }
 
 export function toDesign(r: DesignRow): Design {
-  return { ...toDesignSummary(r), document: ensureDocumentDefaults(JSON.parse(r.document) as DesignDocument) };
+  return { ...toDesignSummary(r), document: safeParseDocument(r.document, { width: r.width, height: r.height, unit: r.unit, title: r.name }) };
 }
 
 export function toVersion(r: VersionRow): DesignVersion {
@@ -85,7 +98,7 @@ export function toTemplate(r: TemplateRow): Template {
 }
 
 export function toTemplateDetail(r: TemplateRow): TemplateDetail {
-  return { ...toTemplate(r), document: ensureDocumentDefaults(JSON.parse(r.document) as DesignDocument) };
+  return { ...toTemplate(r), document: safeParseDocument(r.document, { width: r.width, height: r.height, unit: r.unit, title: r.name }) };
 }
 
 export function toAsset(r: AssetRow): Asset {
