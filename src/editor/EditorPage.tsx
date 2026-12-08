@@ -71,7 +71,7 @@ import type { Rect } from '../shared/design-schema.ts';
 import { patchTree, registerImageAsset, uniqueName, withPageNodes } from './ops.ts';
 import { useEditorStore } from './store.ts';
 import { loadPrefs as loadEditorPrefs, savePrefs, TOOL_META } from './types.ts';
-import { getShortcutDisplay, getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut } from '../lib/prefs.ts';
+import { getShortcutDisplay, getShortcuts, loadPrefs as loadAppPrefs, matchesShortcut, subscribeShortcuts } from '../lib/prefs.ts';
 import type { EditorPrefs, ShapeTool, Tool, View, WorkspaceMode } from './types.ts';
 import './editor.css';
 
@@ -134,6 +134,8 @@ function EditorInner({ design }: { design: Design }) {
   const toast = useToast();
   const dialog = useDialog();
   const store = useEditorStore(design.document);
+  const storeRef = useRef(store);
+  storeRef.current = store;
 
   const appPrefs = useMemo(() => loadAppPrefs(), []);
   const [name, setName] = useState(design.name);
@@ -163,7 +165,31 @@ function EditorInner({ design }: { design: Design }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<StageContextMenuEvent | null>(null);
-  const [cursorWorld, setCursorWorld] = useState<{ x: number; y: number } | null>(null);
+  const cursorCoordRef = useRef<HTMLSpanElement | null>(null);
+  const cursorRafRef = useRef<number | null>(null);
+  const latestCursorPtRef = useRef<{ x: number; y: number } | null>(null);
+  const handleCursorWorld = useCallback((pt: { x: number; y: number } | null) => {
+    latestCursorPtRef.current = pt;
+    if (cursorRafRef.current !== null) return;
+    cursorRafRef.current = window.requestAnimationFrame(() => {
+      cursorRafRef.current = null;
+      const el = cursorCoordRef.current;
+      if (!el) return;
+      const cur = latestCursorPtRef.current;
+      el.textContent = cur ? `X ${cur.x.toFixed(1)} · Y ${cur.y.toFixed(1)}` : 'X 0.0 · Y 0.0';
+      el.classList.toggle('is-empty', !cur);
+      if (cur) {
+        el.dataset.cursorCoords = '1';
+      } else {
+        delete el.dataset.cursorCoords;
+      }
+    });
+  }, []);
+  useEffect(() => () => {
+    if (cursorRafRef.current !== null) window.cancelAnimationFrame(cursorRafRef.current);
+  }, []);
+  const [shortcutVersion, setShortcutVersion] = useState(0);
+  useEffect(() => subscribeShortcuts(() => setShortcutVersion((v) => v + 1)), []);
   const [stageInteracting, setStageInteracting] = useState(false);
   const [autoEditTextId, setAutoEditTextId] = useState<string | null>(null);
   const [autoEditTableId, setAutoEditTableId] = useState<string | null>(null);
@@ -340,13 +366,14 @@ function EditorInner({ design }: { design: Design }) {
     const seconds = appPrefs.autosaveSeconds;
     if (!seconds || seconds < 5) return;
     const timer = window.setInterval(() => {
-      if (!store.dirty || autosaveBusy.current) return;
+      const currentStore = storeRef.current;
+      if (!currentStore.dirty || autosaveBusy.current) return;
       autosaveBusy.current = true;
       fetch(`/api/designs/${design.id}/autosave`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ base_version_id: String(versionNo), document: store.doc, client_seq: Date.now() }),
+        body: JSON.stringify({ base_version_id: String(versionNo), document: currentStore.doc, client_seq: Date.now() }),
       })
         .then(async (r) => {
           if (r.ok) {
@@ -362,7 +389,7 @@ function EditorInner({ design }: { design: Design }) {
         });
     }, seconds * 1000);
     return () => window.clearInterval(timer);
-  }, [appPrefs.autosaveSeconds, design.id, versionNo, store, toast]);
+  }, [appPrefs.autosaveSeconds, design.id, versionNo, toast]);
 
   const fitPage = useCallback(() => setManualViewport(false), []);
   const manualView = useCallback((next: View | ((previous: View) => View)) => { setManualViewport(true); setView(next); }, []);
@@ -689,27 +716,32 @@ function EditorInner({ design }: { design: Design }) {
 
       if (hit('ungroup')) {
         e.preventDefault();
-        setSelectedIds(ungroupCommand(store, selectedIds, pageIndex));
+        setSelectedIds(ungroupCommand(storeRef.current, selectedIds, pageIndex));
         return;
       }
       if (hit('group')) {
         e.preventDefault();
-        if (selectedIds.length >= 2) setSelectedIds(groupCommand(store, selectedIds, pageIndex));
+        if (selectedIds.length >= 2) setSelectedIds(groupCommand(storeRef.current, selectedIds, pageIndex));
         return;
       }
       if (hit('clipMask')) {
         e.preventDefault();
-        if (selectedIds.length >= 2) setSelectedIds(clipMaskCommand(store, selectedIds, pageIndex));
+        if (selectedIds.length >= 2) setSelectedIds(clipMaskCommand(storeRef.current, selectedIds, pageIndex));
+        return;
+      }
+      if (mod && !e.altKey && e.shiftKey && key === 'z') {
+        e.preventDefault();
+        storeRef.current.redo();
         return;
       }
       if (hit('undo')) {
         e.preventDefault();
-        e.shiftKey ? store.redo() : store.undo();
+        storeRef.current.undo();
         return;
       }
       if (hit('redo')) {
         e.preventDefault();
-        store.redo();
+        storeRef.current.redo();
         return;
       }
       if (hit('selectAll')) {
@@ -761,12 +793,12 @@ function EditorInner({ design }: { design: Design }) {
       }
       if (hit('flipH') && selectedIds.length > 0) {
         e.preventDefault();
-        flipCommand(store, selectedIds, 'h', pageIndex);
+        flipCommand(storeRef.current, selectedIds, 'h', pageIndex);
         return;
       }
       if (hit('flipV') && selectedIds.length > 0) {
         e.preventDefault();
-        flipCommand(store, selectedIds, 'v', pageIndex);
+        flipCommand(storeRef.current, selectedIds, 'v', pageIndex);
         return;
       }
       if (hit('toggleRulers')) {
@@ -843,37 +875,37 @@ function EditorInner({ design }: { design: Design }) {
       // 层级、样式与对象状态（统一走快捷键注册中心）
       if (hit('bringFront') && selectedIds.length > 0) {
         e.preventDefault();
-        orderCommand(store, selectedIds, 'front', pageIndex);
+        orderCommand(storeRef.current, selectedIds, 'front', pageIndex);
         return;
       }
       if (hit('bringForward') && selectedIds.length > 0) {
         e.preventDefault();
-        orderCommand(store, selectedIds, 'up', pageIndex);
+        orderCommand(storeRef.current, selectedIds, 'up', pageIndex);
         return;
       }
       if (hit('sendBackward') && selectedIds.length > 0) {
         e.preventDefault();
-        orderCommand(store, selectedIds, 'down', pageIndex);
+        orderCommand(storeRef.current, selectedIds, 'down', pageIndex);
         return;
       }
       if (hit('sendBack') && selectedIds.length > 0) {
         e.preventDefault();
-        orderCommand(store, selectedIds, 'back', pageIndex);
+        orderCommand(storeRef.current, selectedIds, 'back', pageIndex);
         return;
       }
       if (hit('booleanUnion')) {
         e.preventDefault();
-        if (selectedIds.length >= 2) setSelectedIds(booleanCommand(store, selectedIds, 'union', pageIndex));
+        if (selectedIds.length >= 2) setSelectedIds(booleanCommand(storeRef.current, selectedIds, 'union', pageIndex));
         return;
       }
       if (hit('copyStyle')) {
         e.preventDefault();
-        if (selectedIds[0] && copyStyleCommand(store, selectedIds[0], pageIndex)) toast('已复制样式');
+        if (selectedIds[0] && copyStyleCommand(storeRef.current, selectedIds[0], pageIndex)) toast('已复制样式');
         return;
       }
       if (hit('pasteStyle')) {
         e.preventDefault();
-        pasteStyleCommand(store, selectedIds, pageIndex);
+        pasteStyleCommand(storeRef.current, selectedIds, pageIndex);
         return;
       }
       if (hit('arrayCopy') && selectedIds.length > 0) {
@@ -885,10 +917,10 @@ function EditorInner({ design }: { design: Design }) {
         e.preventDefault();
         if (selectedIds.length === 1) {
           const target = findNode(nodes, selectedIds[0]);
-          if (target) toggleFlagCommand(store, target.id, { locked: !target.locked }, pageIndex);
+          if (target) toggleFlagCommand(storeRef.current, target.id, { locked: !target.locked }, pageIndex);
         } else {
           const allLocked = selectedIds.every((id) => findNode(nodes, id)?.locked);
-          store.commit(
+          storeRef.current.commit(
             (d) =>
               withPageNodes(
                 d,
@@ -903,9 +935,9 @@ function EditorInner({ design }: { design: Design }) {
       if (hit('toggleHide') && selectedIds.length > 0) {
         e.preventDefault();
         if (selectedIds.length === 1) {
-          toggleFlagCommand(store, selectedIds[0], { visible: false }, pageIndex);
+          toggleFlagCommand(storeRef.current, selectedIds[0], { visible: false }, pageIndex);
         } else {
-          store.commit(
+          storeRef.current.commit(
             (d) =>
               withPageNodes(
                 d,
@@ -952,12 +984,12 @@ function EditorInner({ design }: { design: Design }) {
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        nudgeCommand(store, selectedIds, dx, dy, pageIndex);
+        nudgeCommand(storeRef.current, selectedIds, dx, dy, pageIndex);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [copySelection, cutSelection, deleteSelection, duplicateSelection, fitPage, handleSave, nodes, page, pageIndex, pasteClipboard, prefs, selectedIds, setPrefs, store, toast, triggerCadCommand, viewport]);
+  }, [copySelection, cutSelection, deleteSelection, duplicateSelection, fitPage, handleSave, nodes, page, pageIndex, pasteClipboard, prefs, selectedIds, setPrefs, shortcutVersion, toast, triggerCadCommand, viewport]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -1193,7 +1225,7 @@ function EditorInner({ design }: { design: Design }) {
         e.preventDefault();
         const imported = importSvgToNodes(trimmed, { x: page.x, y: page.y, width: page.width, height: page.height });
         if (imported.nodes.length > 0) {
-          store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, ...imported.nodes], pageIndex), '粘贴 SVG 矢量');
+          storeRef.current.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, ...imported.nodes], pageIndex), '粘贴 SVG 矢量');
           setSelectedIds(imported.nodes.map((n) => n.id));
           toast(`已粘贴 ${imported.nodes.length} 个可编辑矢量图层`, 'ok');
           return;
@@ -1220,81 +1252,115 @@ function EditorInner({ design }: { design: Design }) {
           x: Math.round((page.x + page.width / 2 - draft.width / 2) * 100) / 100,
           y: Math.round((page.y + page.height / 2 - h / 2) * 100) / 100,
         };
-        store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, placed], pageIndex), '粘贴外部文本');
+        storeRef.current.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, placed], pageIndex), '粘贴外部文本');
         setSelectedIds([placed.id]);
         toast('已粘贴为文本框', 'ok');
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [doc.canvas.unit, handleImportLocalFiles, page.height, page.width, page.x, page.y, pageIndex, pasteClipboard, store, toast]);
+  }, [doc.canvas.unit, handleImportLocalFiles, page.height, page.width, page.x, page.y, pageIndex, pasteClipboard, toast]);
 
   /* ---------------- 视图动作 ---------------- */
 
-  const stageActions: StageActions = {
-    createNode: createAt,
-    createPath: (d, b, closed = false) => {
-      const node: SceneNode = {
-        id: `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-        type: 'path',
-        name: '路径',
-        x: b.x,
-        y: b.y,
-        width: b.width,
-        height: b.height,
-        d,
-        fill: { kind: 'none' },
-        stroke: { color: '#0f172a', width: doc.canvas.unit === 'px' ? 3 : 1 },
-        closed,
-      };
-      store.commit((dd) => withPageNodes(dd, [...dd.pages[pageIndex].nodes, node], pageIndex), '绘制路径');
-      setSelectedIds([node.id]);
-    },
-    commitText: (id, text) => patchNodeCommand(store, id, { text } as Partial<SceneNode>, pageIndex),
-    updatePath: (id, d, b) => patchNodeCommand(store, id, { d, width: b.width, height: b.height } as Partial<SceneNode>, pageIndex),
-    addGuide: (axis, pos) =>
-      store.commit(
-        (d) => ({ ...d, guides: [...(d.guides ?? []), { id: `gd_${Date.now().toString(36)}`, axis, position: pos, pageId: page?.id }] }),
-        '添加参考线',
-      ),
-    moveGuideLive: (id, pos) =>
-      store.live((d) => ({ ...d, guides: (d.guides ?? []).map((g) => (g.id === id ? { ...g, position: pos } : g)) })),
-    removeGuide: (id) => store.commit((d) => ({ ...d, guides: (d.guides ?? []).filter((g) => g.id !== id) }), '删除参考线'),
-    sampleColor: (color) => {
-      if (selectedIds.length === 0) return;
-      const single = findNode(nodes, selectedIds[0]);
-      if (!single) return;
-      if ('fill' in single) patchNodeCommand(store, single.id, { fill: { kind: 'solid', color } } as Partial<SceneNode>, pageIndex);
-      else if (single.type === 'text') patchNodeCommand(store, single.id, { color } as Partial<SceneNode>, pageIndex);
-      toast(`已取色 ${color}`, 'ok');
-    },
-    insertAssetAt: (assetId, world) => {
-      const asset = assets.find((a) => a.id === assetId);
-      if (!asset) return;
-      const base = createNode('image', { unit: doc.canvas.unit }) as ImageNode;
-      const node: ImageNode = {
-        ...base,
-        name: asset.name,
-        x: Math.round((world.x - base.width / 2) * 100) / 100,
-        y: Math.round((world.y - base.height / 2) * 100) / 100,
-        assetId: asset.id,
-        src: asset.url,
-        fit: 'cover',
-      };
-      store.commit((dd) => withPageNodes(registerImageAsset(dd, asset), [...dd.pages[pageIndex].nodes, node], pageIndex));
-      setSelectedIds([node.id]);
-      void touchAsset(asset.id).catch(() => {});
-      toast('已插入素材', 'ok');
-    },
-    insertElementAt: (elementId, world) => {
-      const el = findCanvaElement(elementId);
-      if (el) insertCanvaElement(el, world);
-    },
-    importFilesAt: (files, world) => {
-      void handleImportLocalFiles(files, world);
-    },
-    openImageReplace: handleReplaceImageFile,
+  const stageDepsRef = useRef({
+    createAt,
+    doc,
+    page,
+    pageIndex,
+    selectedIds,
+    nodes,
+    assets,
+    insertCanvaElement,
+    handleImportLocalFiles,
+    handleReplaceImageFile,
+    toast,
+  });
+  stageDepsRef.current = {
+    createAt,
+    doc,
+    page,
+    pageIndex,
+    selectedIds,
+    nodes,
+    assets,
+    insertCanvaElement,
+    handleImportLocalFiles,
+    handleReplaceImageFile,
+    toast,
   };
+
+  const stageActions = useMemo<StageActions>(
+    () => ({
+      createNode: (kind, world, rect, extra) => stageDepsRef.current.createAt(kind, world, rect, extra),
+      createPath: (d, b, closed = false) => {
+        const { doc: curDoc, pageIndex: curPageIndex } = stageDepsRef.current;
+        const node: SceneNode = {
+          id: `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          type: 'path',
+          name: '路径',
+          x: b.x,
+          y: b.y,
+          width: b.width,
+          height: b.height,
+          d,
+          fill: { kind: 'none' },
+          stroke: { color: '#0f172a', width: curDoc.canvas.unit === 'px' ? 3 : 1 },
+          closed,
+        };
+        storeRef.current.commit((dd) => withPageNodes(dd, [...dd.pages[curPageIndex].nodes, node], curPageIndex), '绘制路径');
+        setSelectedIds([node.id]);
+      },
+      commitText: (id, text) => patchNodeCommand(storeRef.current, id, { text } as Partial<SceneNode>, stageDepsRef.current.pageIndex),
+      updatePath: (id, d, b) =>
+        patchNodeCommand(storeRef.current, id, { d, width: b.width, height: b.height } as Partial<SceneNode>, stageDepsRef.current.pageIndex),
+      addGuide: (axis, pos) =>
+        storeRef.current.commit(
+          (d) => ({ ...d, guides: [...(d.guides ?? []), { id: `gd_${Date.now().toString(36)}`, axis, position: pos, pageId: stageDepsRef.current.page?.id }] }),
+          '添加参考线',
+        ),
+      moveGuideLive: (id, pos) =>
+        storeRef.current.live((d) => ({ ...d, guides: (d.guides ?? []).map((g) => (g.id === id ? { ...g, position: pos } : g)) })),
+      removeGuide: (id) => storeRef.current.commit((d) => ({ ...d, guides: (d.guides ?? []).filter((g) => g.id !== id) }), '删除参考线'),
+      sampleColor: (color) => {
+        const { selectedIds: curSelectedIds, nodes: curNodes, pageIndex: curPageIndex, toast: curToast } = stageDepsRef.current;
+        if (curSelectedIds.length === 0) return;
+        const single = findNode(curNodes, curSelectedIds[0]);
+        if (!single) return;
+        if ('fill' in single) patchNodeCommand(storeRef.current, single.id, { fill: { kind: 'solid', color } } as Partial<SceneNode>, curPageIndex);
+        else if (single.type === 'text') patchNodeCommand(storeRef.current, single.id, { color } as Partial<SceneNode>, curPageIndex);
+        curToast(`已取色 ${color}`, 'ok');
+      },
+      insertAssetAt: (assetId, world) => {
+        const { assets: curAssets, doc: curDoc, pageIndex: curPageIndex, toast: curToast } = stageDepsRef.current;
+        const asset = curAssets.find((a) => a.id === assetId);
+        if (!asset) return;
+        const base = createNode('image', { unit: curDoc.canvas.unit }) as ImageNode;
+        const node: ImageNode = {
+          ...base,
+          name: asset.name,
+          x: Math.round((world.x - base.width / 2) * 100) / 100,
+          y: Math.round((world.y - base.height / 2) * 100) / 100,
+          assetId: asset.id,
+          src: asset.url,
+          fit: 'cover',
+        };
+        storeRef.current.commit((dd) => withPageNodes(registerImageAsset(dd, asset), [...dd.pages[curPageIndex].nodes, node], curPageIndex));
+        setSelectedIds([node.id]);
+        void touchAsset(asset.id).catch(() => {});
+        curToast('已插入素材', 'ok');
+      },
+      insertElementAt: (elementId, world) => {
+        const el = findCanvaElement(elementId);
+        if (el) stageDepsRef.current.insertCanvaElement(el, world);
+      },
+      importFilesAt: (files, world) => {
+        void stageDepsRef.current.handleImportLocalFiles(files, world);
+      },
+      openImageReplace: (nodeId) => stageDepsRef.current.handleReplaceImageFile(nodeId),
+    }),
+    [],
+  );
 
   const statusClass = store.dirty ? 'dirty' : 'saved';
 
@@ -2164,7 +2230,7 @@ function EditorInner({ design }: { design: Design }) {
                 prefs={prefs}
                 actions={stageActions}
                 onOpenContextMenu={setContextMenu}
-                onCursorWorld={setCursorWorld}
+                onCursorWorld={handleCursorWorld}
                 onInteractingChange={setStageInteracting}
                 autoEditTextId={autoEditTextId}
                 onAutoEditConsumed={() => setAutoEditTextId(null)}
@@ -2252,7 +2318,7 @@ function EditorInner({ design }: { design: Design }) {
         pageIndex={pageIndex}
         unit={doc.canvas.unit}
         scaleRatio={doc.canvas.scaleRatio}
-        cursorWorld={cursorWorld}
+        cursorCoordRef={cursorCoordRef}
         prefs={prefs}
         onAddPage={() => {
           setSelectedIds([]);

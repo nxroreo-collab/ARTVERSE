@@ -5,10 +5,12 @@
  * - 可直接导出整板切割 DXF 或生成多画板 DesignDocument 进入编辑器微调
  */
 import {
+  cloneNodeWithNewIds,
   createEmptyDocument,
   newId,
   translateNode,
   type DesignDocument,
+  type GroupNode,
   type Page,
   type SceneNode,
 } from '../shared/design-schema.ts';
@@ -391,16 +393,18 @@ export function buildNestedDocument(
   if (nesting.sheets.length === 0) return out;
 
   const pageMap = new Map(sourceDoc.pages.map((p) => [p.id, p]));
+  const warnings: string[] = [];
   const pages: Page[] = nesting.sheets.map((sheet, idx) => {
     const px = idx * (sheet.widthMm + 120);
     const py = 0;
     const nodes: SceneNode[] = [];
 
-    // 有效排料区参考框
+    // 有效排料区参考框（显式标记 ARTBOARD 专色，防止被 DXF 导出误判为折痕刀线）
     nodes.push({
       id: newId('sheet'),
       type: 'rect',
       name: '板材有效区',
+      spotColor: 'ARTBOARD',
       x: px + sheet.marginMm,
       y: py + sheet.marginMm,
       width: Math.max(1, sheet.widthMm - sheet.marginMm * 2),
@@ -416,13 +420,46 @@ export function buildNestedDocument(
 
     for (const p of sheet.placements) {
       const srcPage = pageMap.get(p.pageId);
-      // 非旋转且开启内容嵌入时，复制原画板非刀线视觉内容
-      if (opts.includeArtwork && srcPage && !p.rotated) {
-        for (const n of srcPage.nodes) {
-          if (n.name === '刀线' || n.visible === false) continue;
-          const moved = translateNode(structuredClone(n), px + p.x - srcPage.x, py + p.y - srcPage.y);
-          moved.id = newId('art');
-          nodes.push(moved);
+      // 开启内容嵌入时，复制原画板非刀线视觉内容并递归重分配所有节点 ID
+      if (opts.includeArtwork) {
+        if (!srcPage) {
+          warnings.push(`找不到零件 ${p.partKey} 对应的源画板 (${p.pageId})，无法嵌入图稿`);
+        } else if (!p.rotated) {
+          const dx = px + p.x - srcPage.x;
+          const dy = py + p.y - srcPage.y;
+          for (const n of srcPage.nodes) {
+            if (n.name === '刀线' || n.visible === false) continue;
+            const cloned = cloneNodeWithNewIds(structuredClone(n), () => newId('art'));
+            nodes.push(translateNode(cloned, dx, dy));
+          }
+        } else {
+          // 旋转 90° 时：先将节点平移使原画板中心与板材放置框中心对齐，再包裹进绕中心旋转 90° 的 GroupNode
+          const cx = px + p.x + p.width / 2;
+          const cy = py + p.y + p.height / 2;
+          const dx = cx - (srcPage.x + p.origWidth / 2);
+          const dy = cy - (srcPage.y + p.origHeight / 2);
+          const children: SceneNode[] = [];
+          for (const n of srcPage.nodes) {
+            if (n.name === '刀线' || n.visible === false) continue;
+            const cloned = cloneNodeWithNewIds(structuredClone(n), () => newId('art'));
+            children.push(translateNode(cloned, dx, dy));
+          }
+          if (children.length > 0) {
+            const grp: GroupNode = {
+              id: newId('artgrp'),
+              type: 'group',
+              name: `图稿-${p.partKey}${p.copyIndex > 1 ? `#${p.copyIndex}` : ''}`,
+              x: r2(cx - p.origWidth / 2),
+              y: r2(cy - p.origHeight / 2),
+              width: p.origWidth,
+              height: p.origHeight,
+              rotation: 90,
+              children,
+            };
+            nodes.push(grp);
+          } else {
+            warnings.push(`零件 ${p.partKey} 旋转 90° 嵌入图稿时无可嵌入的非刀线节点`);
+          }
         }
       }
 
@@ -482,6 +519,7 @@ export function buildNestedDocument(
       sheetCount: nesting.sheetCount,
       utilization: nesting.utilization,
       totalCutMeters: nesting.totalCutMeters,
+      ...(warnings.length > 0 ? { warnings } : {}),
     },
   };
   return out;

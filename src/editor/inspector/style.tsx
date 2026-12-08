@@ -202,11 +202,20 @@ function TokenPicker({ paint, doc, onChange }: { paint: Extract<Paint, { kind: '
   );
 }
 
-export function StrokeEditor({ stroke, onChange }: { stroke: Stroke | undefined; onChange: (s: Stroke | undefined) => void }) {
+export function StrokeEditor({
+  stroke,
+  onChange,
+  onLive,
+}: {
+  stroke: Stroke | undefined;
+  onChange: (s: Stroke | undefined) => void;
+  onLive?: (s: Stroke | undefined) => void;
+}) {
   const s = stroke ?? { color: '#0f172a', width: 1 };
+  const live = onLive ?? onChange;
   return (
     <Group title="描边">
-      <ColorField label="颜色" value={s.color} onLive={(v) => onChange({ ...s, color: v })} onCommit={(v) => onChange({ ...s, color: v })} />
+      <ColorField label="颜色" value={s.color} onLive={(v) => live({ ...s, color: v })} onCommit={(v) => onChange({ ...s, color: v })} />
       <div style={{ marginTop: 6 }}>
         <Row>
           <NumField label="粗细" value={s.width} step={0.5} min={0} onCommit={(v) => onChange(v <= 0 ? undefined : { ...s, width: v })} />

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Papa from 'papaparse';
 import { CustomSelect, Modal } from '../components/ui.tsx';
 import type { Asset } from '../shared/api-types.ts';
-import type { DesignDocument, SceneNode } from '../shared/design-schema.ts';
+import { translateNode, type DesignDocument, type SceneNode } from '../shared/design-schema.ts';
 import { pageToSvgString } from '../render/svg.ts';
 import { downloadBlob } from '../export/exporter.ts';
 import { buildDxfFromDocument } from '../export/dxf.ts';
@@ -198,11 +198,16 @@ export function ProductionDialog({ doc, pageIndex, selected, assets, cache, onCl
     }
     const nestedDoc = buildNestedDocument(doc, nesting, { registrationMarks: true, includeArtwork: false });
     const maxY = doc.pages.reduce((m, p) => Math.max(m, p.y + p.height), 0);
-    const shiftedPages = nestedDoc.pages.map((p, idx) => ({
-      ...p,
-      id: `nested-sheet-${Date.now().toString(36)}-${idx + 1}`,
-      y: maxY + 260,
-    }));
+    const nextY = maxY + 260;
+    const shiftedPages = nestedDoc.pages.map((p, idx) => {
+      const dy = nextY - (p.y ?? 0);
+      return {
+        ...p,
+        id: `nested-sheet-${Date.now().toString(36)}-${idx + 1}`,
+        y: nextY,
+        nodes: p.nodes.map((n) => translateNode(n, 0, dy)),
+      };
+    });
     apply({ ...doc, pages: [...doc.pages, ...shiftedPages] });
     setStatus(`已向文档追加 ${shiftedPages.length} 张标准板材拼版画板，可在编辑器继续精修或撤销`);
     setError('');

@@ -848,6 +848,7 @@ export function reflowGroup(group: GroupNode): GroupNode {
   const maxCross = Math.max(...kids.map((k) => (isRow ? k.b.height : k.b.width)));
 
   let cursor = 0;
+  let childrenChanged = false;
   const next = kids.map((k) => {
     const mainSize = isRow ? k.b.width : k.b.height;
     const crossSize = isRow ? k.b.height : k.b.width;
@@ -863,33 +864,58 @@ export function reflowGroup(group: GroupNode): GroupNode {
     let n = k.node;
     if (crossScale !== 1) n = scaleNode(n, { x: k.b.x, y: k.b.y }, isRow ? 1 : crossScale, isRow ? crossScale : 1);
     const nb = nodeBounds(n);
-    n = translateNode(n, targetX - nb.x, targetY - nb.y);
+    const dx = targetX - nb.x;
+    const dy = targetY - nb.y;
+    if (dx !== 0 || dy !== 0) n = translateNode(n, dx, dy);
+    if (n !== k.node) childrenChanged = true;
 
     cursor += mainSize + gap;
     return n;
   });
 
   const totalMain = kids.reduce((s, k) => s + (isRow ? k.b.width : k.b.height), 0) + gap * (kids.length - 1);
+  const nextWidth = (isRow ? totalMain : maxCross) + pad * 2;
+  const nextHeight = (isRow ? maxCross : totalMain) + pad * 2;
+  if (!childrenChanged && nextWidth === group.width && nextHeight === group.height) {
+    return group;
+  }
   return {
     ...group,
-    children: next,
-    width: (isRow ? totalMain : maxCross) + pad * 2,
-    height: (isRow ? maxCross : totalMain) + pad * 2,
+    children: childrenChanged ? next : group.children,
+    width: nextWidth,
+    height: nextHeight,
   };
 }
 
 function reflowTree(nodes: SceneNode[]): SceneNode[] {
-  return nodes.map((n) => {
-    if (n.type === 'bool') return { ...n, children: reflowTree(n.children) };
+  let changed = false;
+  const next = nodes.map((n) => {
+    if (n.type === 'bool') {
+      const nextChildren = reflowTree(n.children);
+      if (nextChildren === n.children) return n;
+      changed = true;
+      return { ...n, children: nextChildren };
+    }
     if (n.type !== 'group') return n;
-    const withKids: GroupNode = { ...n, children: reflowTree(n.children) };
-    return withKids.layout ? reflowGroup(withKids) : withKids;
+    const nextChildren = reflowTree(n.children);
+    const withKids: GroupNode = nextChildren === n.children ? n : { ...n, children: nextChildren };
+    const reflowed = withKids.layout ? reflowGroup(withKids) : withKids;
+    if (reflowed !== n) changed = true;
+    return reflowed;
   });
+  return changed ? next : nodes;
 }
 
 /** 对整个文档执行一次自动布局与动态关联尺寸标注同步（实时预览与提交后自动保持一致） */
 export function reflowAutoLayouts(doc: DesignDocument): DesignDocument {
-  const layouted = { ...doc, pages: doc.pages.map((p) => ({ ...p, nodes: reflowTree(p.nodes) })) };
+  let pagesChanged = false;
+  const nextPages = doc.pages.map((p) => {
+    const nextNodes = reflowTree(p.nodes);
+    if (nextNodes === p.nodes) return p;
+    pagesChanged = true;
+    return { ...p, nodes: nextNodes };
+  });
+  const layouted = pagesChanged ? { ...doc, pages: nextPages } : doc;
   return syncAssociativeDimensionsInDoc(layouted);
 }
 

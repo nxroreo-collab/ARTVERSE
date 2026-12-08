@@ -120,9 +120,28 @@ export function ExcelTableOverlay({
     [cols, rows, safeAnchor, safeFocus],
   );
 
+  // 弹窗打开或焦点位于表格覆盖层外部的输入控件时，不拦截全局键盘/粘贴事件
+  const shouldBypassGlobalIntercept = useCallback((): boolean => {
+    if (document.querySelector('[role="dialog"]')) return true;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      (!rootRef.current || !rootRef.current.contains(activeEl)) &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT' ||
+        activeEl.isContentEditable)
+    ) {
+      return true;
+    }
+    return false;
+  }, []);
+
   // Excel 键盘导航（未在公式输入框或格内编辑时直接敲字输入）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || (e as unknown as { nativeEvent?: { isComposing?: boolean } }).nativeEvent?.isComposing || e.keyCode === 229) return;
+      if (shouldBypassGlobalIntercept()) return;
       const activeEl = document.activeElement;
       if (activeEl === formulaInputRef.current) return;
       if (editingCell) return;
@@ -189,6 +208,7 @@ export function ExcelTableOverlay({
       }
     };
     const onPaste = (e: ClipboardEvent) => {
+      if (shouldBypassGlobalIntercept()) return;
       if (editingCell || document.activeElement === formulaInputRef.current) return;
       const text = e.clipboardData?.getData('text/plain');
       if (!text) return;
@@ -202,7 +222,7 @@ export function ExcelTableOverlay({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('paste', onPaste, true);
     };
-  }, [activeCell.bold, activeCell.formula, activeCell.text, editingCell, moveSelection, node, onClose, onPatch, range, safeAnchor]);
+  }, [activeCell.bold, activeCell.formula, activeCell.text, editingCell, moveSelection, node, onClose, onPatch, range, safeAnchor, shouldBypassGlobalIntercept]);
 
   useEffect(() => {
     if (editingCell) {
@@ -647,6 +667,7 @@ export function ExcelTableOverlay({
             placeholder="输入内容或公式（例如 =SUM(B2:B5)、=B2*C2）"
             onChange={(e) => setEditingCell({ r: safeAnchor.r, c: safeAnchor.c, value: e.target.value })}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.stopPropagation();
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -781,6 +802,7 @@ export function ExcelTableOverlay({
                       onChange={(e) => setEditingCell({ ...editingCell, value: e.target.value })}
                       onBlur={() => commitInlineCell()}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         e.stopPropagation();
                         if (e.key === 'Enter') {
                           e.preventDefault();

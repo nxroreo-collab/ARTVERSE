@@ -10,6 +10,7 @@
  * - 文档级：参考线、组件库
  */
 import { z } from 'zod';
+import svgpath from 'svgpath';
 
 export const SCHEMA_VERSION = 3 as const;
 export type Unit = 'mm' | 'cm' | 'm' | 'px';
@@ -1016,13 +1017,35 @@ export function scaleNode(node: SceneNode, origin: { x: number; y: number }, sx:
     width: Math.max(0.5, node.width * sx),
     height: Math.max(0.5, node.height * sy),
   } as SceneNode;
+  const safeSx = Number.isFinite(sx) && sx > 0 ? sx : 1;
+  const safeSy = Number.isFinite(sy) && sy > 0 ? sy : 1;
+  const avgScale = (safeSx + safeSy) / 2;
   if (scaled.type === 'text') {
     const avg = (Math.abs(sx) + Math.abs(sy)) / 2;
     return { ...scaled, fontSize: Math.max(0.5, scaled.fontSize * avg) };
   }
-  if (scaled.type === 'path' || scaled.type === 'brushPath') {
-    // 路径按包围盒缩放不可行，改用 transform 近似：保留原 d，缩放交给外层 transform
-    return scaled;
+  if (scaled.type === 'path') {
+    const d = scaled.d ? svgpath(scaled.d).scale(safeSx, safeSy).round(2).toString() : scaled.d;
+    const stroke = scaled.stroke
+      ? { ...scaled.stroke, width: Math.max(0.1, Math.round(scaled.stroke.width * avgScale * 100) / 100) }
+      : undefined;
+    return { ...scaled, d, ...(stroke ? { stroke } : {}) };
+  }
+  if (scaled.type === 'brushPath') {
+    const d = scaled.d ? svgpath(scaled.d).scale(safeSx, safeSy).round(2).toString() : scaled.d;
+    const outlineD = scaled.outlineD
+      ? svgpath(scaled.outlineD).scale(safeSx, safeSy).round(2).toString()
+      : scaled.outlineD;
+    const stroke = scaled.stroke
+      ? { ...scaled.stroke, width: Math.max(0.1, Math.round(scaled.stroke.width * avgScale * 100) / 100) }
+      : undefined;
+    return {
+      ...scaled,
+      d,
+      outlineD,
+      baseWidth: Math.max(0.5, Math.round(scaled.baseWidth * avgScale * 100) / 100),
+      ...(stroke ? { stroke } : {}),
+    };
   }
   if (scaled.type === 'table') {
     return {

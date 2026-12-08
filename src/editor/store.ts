@@ -196,6 +196,8 @@ interface EditorState {
   past: HistoryEntry[];
   future: HistoryEntry[];
   saved: DesignDocument;
+  /** 实时预览（live）开始前的基准文档，用于 commit 时生成精确撤销补丁及 undo 还原 */
+  liveBase?: DesignDocument | null;
 }
 
 type Action =
@@ -237,6 +239,7 @@ function stepUndo(state: EditorState): EditorState {
     past: state.past.slice(0, -1),
     future: [futureEntry, ...state.future],
     saved: state.saved,
+    liveBase: null,
   };
 }
 
@@ -258,21 +261,25 @@ function stepRedo(state: EditorState): EditorState {
     past: [...state.past, pastEntry].slice(-cap),
     future: state.future.slice(1),
     saved: state.saved,
+    liveBase: null,
   };
 }
 
 export function editorReducer(state: EditorState, action: Action): EditorState {
   switch (action.type) {
     case 'commit': {
+      const baseDoc = state.liveBase ?? state.doc;
       const next = action.fn(state.doc);
-      if (next === state.doc) return state;
-      const flowed = reflowAutoLayouts(next);
+      const flowed = next === state.doc ? state.doc : reflowAutoLayouts(next);
+      if (flowed === baseDoc) {
+        return state.liveBase != null ? { ...state, doc: baseDoc, liveBase: null } : state;
+      }
       const cap = maxHistoryForDoc(flowed);
       const entry: HistoryEntry = {
         label: state.currentLabel,
         at: state.currentAt,
-        undoPatch: computeDocPatch(flowed, state.doc),
-        redoPatch: computeDocPatch(state.doc, flowed),
+        undoPatch: computeDocPatch(flowed, baseDoc),
+        redoPatch: computeDocPatch(baseDoc, flowed),
       };
       return {
         doc: flowed,
@@ -281,10 +288,17 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         past: [...state.past, entry].slice(-cap),
         future: [],
         saved: state.saved,
+        liveBase: null,
       };
     }
-    case 'live':
-      return { ...state, doc: reflowAutoLayouts(action.fn(state.doc)) };
+    case 'live': {
+      const next = reflowAutoLayouts(action.fn(state.doc));
+      return {
+        ...state,
+        doc: next,
+        liveBase: state.liveBase ?? state.doc,
+      };
+    }
     case 'push': {
       const cap = maxHistoryForDoc(state.doc);
       const entry: HistoryEntry = {
@@ -299,9 +313,13 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         currentAt: Date.now(),
         past: [...state.past, entry].slice(-cap),
         future: [],
+        liveBase: null,
       };
     }
     case 'undo':
+      if (state.liveBase != null) {
+        return { ...state, doc: state.liveBase, liveBase: null };
+      }
       return stepUndo(state);
     case 'redo':
       return stepRedo(state);
@@ -330,6 +348,7 @@ export function editorReducer(state: EditorState, action: Action): EditorState {
         past: [],
         future: [],
         saved: action.doc,
+        liveBase: null,
       };
     default:
       return state;
@@ -344,6 +363,7 @@ export function useEditorStore(initial: DesignDocument) {
     past: [],
     future: [],
     saved: initial,
+    liveBase: null,
   });
 
   const commit = useCallback((fn: (d: DesignDocument) => DesignDocument, label?: string) => dispatch({ type: 'commit', fn, label }), []);
@@ -359,7 +379,7 @@ export function useEditorStore(initial: DesignDocument) {
     () => ({
       doc: state.doc,
       dirty: state.doc !== state.saved,
-      canUndo: state.past.length > 0,
+      canUndo: state.past.length > 0 || state.liveBase != null,
       canRedo: state.future.length > 0,
       historyDepth: state.past.length,
       pastEntries: state.past,

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type RefObject } from 'react';
 import { CustomSelect } from '../components/ui.tsx';
 import type { Page, Unit } from '../shared/design-schema.ts';
 import type { EditorPrefs } from './types.ts';
@@ -8,7 +8,7 @@ export interface EditorBottomDockProps {
   pageIndex: number;
   unit: Unit;
   scaleRatio?: number;
-  cursorWorld: { x: number; y: number } | null;
+  cursorCoordRef: RefObject<HTMLSpanElement | null>;
   prefs: EditorPrefs;
   onAddPage: () => void;
   onSelectPage: (index: number) => void;
@@ -22,7 +22,7 @@ export const EditorBottomDock = memo(function EditorBottomDock({
   pageIndex,
   unit,
   scaleRatio,
-  cursorWorld,
+  cursorCoordRef,
   prefs,
   onAddPage,
   onSelectPage,
@@ -66,11 +66,11 @@ export const EditorBottomDock = memo(function EditorBottomDock({
       />
 
       <span
-        className={`dock-coords${cursorWorld ? '' : ' is-empty'}`}
-        data-cursor-coords={cursorWorld ? '1' : undefined}
+        ref={cursorCoordRef}
+        className="dock-coords is-empty"
         title="相对当前标尺零点的鼠标坐标"
       >
-        {cursorWorld ? `X ${cursorWorld.x.toFixed(1)} · Y ${cursorWorld.y.toFixed(1)}` : 'X 0.0 · Y 0.0'}
+        X 0.0 · Y 0.0
       </span>
       <span className="dock-unit">
         {unit}

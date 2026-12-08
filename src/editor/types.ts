@@ -91,7 +91,7 @@ export interface EditorPrefs {
   polarStep: 15 | 30 | 45;
   /** CAD 几何对象特征点捕捉（F3：端点/中点/圆心/象限点/交点） */
   osnap: boolean;
-  /** CAD 光标旁动态命令输入模式（敲字母在鼠标旁弹出命令框，空格确认） */
+  /** CAD 光标旁动态命令输入模式（默认按 / 唤出；开启后可在空闲态直接敲字母唤出，空格确认） */
   cadCursorCommand: boolean;
 }
 
@@ -121,7 +121,7 @@ export const DEFAULT_PREFS: EditorPrefs = {
   polar: true,
   polarStep: 15,
   osnap: true,
-  cadCursorCommand: true,
+  cadCursorCommand: false,
 };
 
 export const TOOL_META: { tool: Tool; icon: string; label: string; key: string; group?: 'design' | 'draw' }[] = [

@@ -1069,9 +1069,15 @@ export function CanvasStage({
         }
       }
 
-      // CAD 光标旁动态命令输入（空闲态键入字母或 / 立即在鼠标旁弹出命令框，敲完按空格确认）
+      // CAD 光标旁动态命令输入（默认按 / 唤出；开启 cadCursorCommand 后非绘图模式空闲态敲字母也可唤出）
+      const isSlashTrigger = e.key === '/' && !e.shiftKey;
+      const isLetterTrigger =
+        prefs.cadCursorCommand === true &&
+        prefs.workspaceMode !== 'draw' &&
+        /^[a-zA-Z]$/.test(e.key) &&
+        !e.shiftKey;
       if (
-        prefs.cadCursorCommand &&
+        (isSlashTrigger || isLetterTrigger) &&
         !activeModal &&
         !activeCad &&
         !editingTextId &&
@@ -1082,16 +1088,12 @@ export function CanvasStage({
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
-        !e.isComposing &&
-        (e.key === '/' || (/^[a-zA-Z]$/.test(e.key) && !e.shiftKey))
+        !e.isComposing
       ) {
-        // 绘图模式下允许画笔/橡皮单键直切，其余模式走 CAD 鼠标旁命令行
-        if (prefs.workspaceMode !== 'draw' || e.key === '/') {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          setCursorCmd({ open: true, text: e.key === '/' ? '' : e.key.toUpperCase() });
-          return;
-        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setCursorCmd({ open: true, text: isSlashTrigger ? '' : e.key.toUpperCase() });
+        return;
       }
 
       if (e.code === 'Space') {

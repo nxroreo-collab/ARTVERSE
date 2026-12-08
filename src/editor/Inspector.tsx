@@ -723,7 +723,11 @@ export function Inspector({
                   single.type === 'brushPath' ||
                   single.type === 'line' ||
                   single.type === 'bool') && (
-                  <StrokeEditor stroke={(single as { stroke?: Stroke }).stroke} onChange={(s) => patch({ stroke: s } as Partial<SceneNode>)} />
+                  <StrokeEditor
+                    stroke={(single as { stroke?: Stroke }).stroke}
+                    onLive={(s) => livePatch({ stroke: s } as Partial<SceneNode>)}
+                    onChange={(s) => patch({ stroke: s } as Partial<SceneNode>)}
+                  />
                 )}
 
                 {single.type === 'rect' && (() => {
@@ -865,7 +869,7 @@ export function Inspector({
                 )}
 
                 {single.type === 'text' && (
-                  <TextEditor store={store} pageIndex={pageIndex} node={single} onPatch={patch} textStyles={textStyles} styleName={styleName} setStyleName={setStyleName} />
+                  <TextEditor store={store} pageIndex={pageIndex} node={single} onPatch={patch} onPatchLive={livePatch} textStyles={textStyles} styleName={styleName} setStyleName={setStyleName} />
                 )}
 
                 {single.type === 'image' && (
@@ -1278,6 +1282,7 @@ function TextEditor({
   pageIndex,
   node,
   onPatch,
+  onPatchLive,
   textStyles,
   styleName,
   setStyleName,
@@ -1286,10 +1291,12 @@ function TextEditor({
   pageIndex: number;
   node: TextNode;
   onPatch: (p: Partial<SceneNode>) => void;
+  onPatchLive?: (p: Partial<SceneNode>) => void;
   textStyles: Record<string, Partial<TextNode>>;
   styleName: string;
   setStyleName: (v: string) => void;
 }) {
+  const livePatch = onPatchLive ?? onPatch;
   const dialog = useDialog();
   const [fontOpen, setFontOpen] = useState(false);
   const [fontQuery, setFontQuery] = useState('');
@@ -1426,7 +1433,7 @@ function TextEditor({
           </Row>
         </div>
         <div style={{ marginTop: 6 }}>
-          <ColorField label="颜色" value={node.color} onLive={(v) => onPatch({ color: v } as Partial<SceneNode>)} onCommit={(v) => onPatch({ color: v } as Partial<SceneNode>)} />
+          <ColorField label="颜色" value={node.color} onLive={(v) => livePatch({ color: v } as Partial<SceneNode>)} onCommit={(v) => onPatch({ color: v } as Partial<SceneNode>)} />
         </div>
         <div style={{ marginTop: 6 }}>
           <Row>
@@ -1447,7 +1454,7 @@ function TextEditor({
                 <ColorField
                   label="描边色"
                   value={node.stroke.color}
-                  onLive={(v) => onPatch({ stroke: { ...node.stroke!, color: v } } as Partial<SceneNode>)}
+                  onLive={(v) => livePatch({ stroke: { ...node.stroke!, color: v } } as Partial<SceneNode>)}
                   onCommit={(v) => onPatch({ stroke: { ...node.stroke!, color: v } } as Partial<SceneNode>)}
                 />
                 <NumField

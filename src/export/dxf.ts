@@ -91,8 +91,15 @@ const LAYER_COLORS: Record<string, number> = {
 
 function layerForNode(node: SceneNode): string {
   const spot = (node as { spotColor?: string }).spotColor;
-  if (spot) return spot.replace(/[^a-zA-Z0-9_-]/g, '_').toUpperCase();
+  if (spot) {
+    const normalized = spot.replace(/[^a-zA-Z0-9_-]/g, '_').toUpperCase();
+    if (normalized === 'ARTBOARD') return 'ARTBOARD';
+    return normalized;
+  }
   const name = (node.name ?? '').toLowerCase();
+  if (name.includes('板材有效区') || name.includes('artboard')) {
+    return 'ARTBOARD';
+  }
   if (name.includes('套准') || name.includes('靶标') || name.includes('regmark') || name.includes('reg_mark')) {
     return 'REGMARK';
   }

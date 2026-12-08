@@ -243,11 +243,14 @@ export function WordTextEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
+  const hasEditedRef = useRef(false);
   const initialRef = useRef<{ text: string; runs: TextRun[] | undefined }>({
     text: node.text,
     runs: node.runs,
   });
 
+  const [draftText, setDraftText] = useState<string | null>(null);
   const [sel, setSel] = useState<{ start: number; end: number }>({ start: 0, end: node.text.length });
   const [openPop, setOpenPop] = useState<ActivePopover>('none');
   const [hasBrush, setHasBrush] = useState(() => sharedFormatBrush !== null);
@@ -273,6 +276,10 @@ export function WordTextEditor({
 
   // 打开时聚焦并全选默认占位文字，方便直接打字覆盖
   useEffect(() => {
+    hasEditedRef.current = false;
+    isComposingRef.current = false;
+    setDraftText(null);
+    initialRef.current = { text: node.text, runs: node.runs };
     const ta = textareaRef.current;
     if (!ta) return;
     ta.focus();
@@ -305,6 +312,7 @@ export function WordTextEditor({
 
   const applyPatch = useCallback(
     (patch: Partial<TextNode>, restoreFocus = true) => {
+      hasEditedRef.current = true;
       onPatchLive(patch);
       if (restoreFocus) {
         requestAnimationFrame(() => {
@@ -359,6 +367,7 @@ export function WordTextEditor({
   }, [node.text]);
 
   const handleTextChange = (nextText: string) => {
+    hasEditedRef.current = true;
     const nextRuns = adjustRunsForTextChange(node.text, nextText, node.runs);
     const patch: Partial<TextNode> = { text: nextText, runs: nextRuns };
     const lineCount = nextText.split('\n').length;
@@ -372,10 +381,11 @@ export function WordTextEditor({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     e.stopPropagation();
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
     const lower = e.key.toLowerCase();
 
-    if (mod && !e.shiftKey && lower === 'z' && node.text === initialRef.current.text && onUndo) {
+    if (mod && !e.shiftKey && lower === 'z' && !hasEditedRef.current && node.text === initialRef.current.text && onUndo) {
       e.preventDefault();
       onClose();
       onUndo();
@@ -974,8 +984,23 @@ export function WordTextEditor({
         <textarea
           ref={textareaRef}
           className="text-editor word-text-input"
-          value={node.text}
-          onChange={(e) => handleTextChange(e.target.value)}
+          value={draftText ?? node.text}
+          onCompositionStart={(e) => {
+            isComposingRef.current = true;
+            setDraftText(e.currentTarget.value);
+          }}
+          onCompositionEnd={(e) => {
+            isComposingRef.current = false;
+            setDraftText(null);
+            handleTextChange(e.currentTarget.value);
+          }}
+          onChange={(e) => {
+            if (isComposingRef.current) {
+              setDraftText(e.target.value);
+              return;
+            }
+            handleTextChange(e.target.value);
+          }}
           onSelect={syncSelection}
           onKeyUp={syncSelection}
           onMouseUp={syncSelection}

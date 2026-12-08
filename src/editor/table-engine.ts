@@ -99,6 +99,7 @@ export function evaluateTableFormula(
   formula: string,
   cells: TableCell[][],
   visited = new Set<string>(),
+  memo?: Map<string, { ok: true; value: number } | { ok: false; error: string }>,
 ): { ok: true; value: number } | { ok: false; error: string } {
   const trimmed = formula.trim();
   if (!trimmed.startsWith('=')) {
@@ -113,11 +114,20 @@ export function evaluateTableFormula(
     if (r < 0 || c < 0 || r >= cells.length || c >= (cells[r]?.length ?? 0)) return 0;
     const key = `${r},${c}`;
     if (visited.has(key)) throw new Error('#CYCLE!');
+    const cached = memo?.get(key);
+    if (cached) {
+      if (!cached.ok) throw new Error(cached.error);
+      return cached.value;
+    }
     const cell = cells[r][c];
     if (cell.formula && cell.formula.trim().startsWith('=')) {
       const nextVisited = new Set(visited);
       nextVisited.add(key);
-      const res = evaluateTableFormula(cell.formula, cells, nextVisited);
+      const res = evaluateTableFormula(cell.formula, cells, nextVisited, memo);
+      // 仅缓存无环（非路径相关 #CYCLE!）结果，防止污染无关求值路径
+      if (memo && (res.ok || res.error !== '#CYCLE!')) {
+        memo.set(key, res);
+      }
       if (!res.ok) throw new Error(res.error);
       return res.value;
     }
@@ -196,11 +206,19 @@ export function evaluateTableFormula(
 /** 重算整张表格中的所有公式单元格，并按 numberFormat 格式化文本 */
 export function recalcTableCells(cells: TableCell[][]): TableCell[][] {
   const cloned = cells.map((row) => row.map((c) => ({ ...c })));
+  const memo = new Map<string, { ok: true; value: number } | { ok: false; error: string }>();
   for (let r = 0; r < cloned.length; r++) {
     for (let c = 0; c < cloned[r].length; c++) {
       const cell = cloned[r][c];
       if (cell.formula && cell.formula.trim().startsWith('=')) {
-        const res = evaluateTableFormula(cell.formula, cloned, new Set([`${r},${c}`]));
+        const key = `${r},${c}`;
+        let res = memo.get(key);
+        if (!res) {
+          res = evaluateTableFormula(cell.formula, cloned, new Set([key]), memo);
+          if (res.ok || res.error !== '#CYCLE!') {
+            memo.set(key, res);
+          }
+        }
         cell.text = res.ok ? formatCellNumber(res.value, cell.numberFormat) : res.error;
       } else if (cell.numberFormat && cell.numberFormat !== 'general') {
         const numVal = parseCellNumeric(cell);
@@ -211,6 +229,34 @@ export function recalcTableCells(cells: TableCell[][]): TableCell[][] {
     }
   }
   return cloned;
+}
+
+/** 原地拆解与目标区域相交的所有既有合并单元格 */
+function unmergeIntersectingCells(cells: TableCell[][], range: CellRange): void {
+  for (let rr = 0; rr < cells.length; rr++) {
+    for (let cc = 0; cc < cells[rr].length; cc++) {
+      const cell = cells[rr][cc];
+      const rSpan = cell.rowSpan ?? 1;
+      const cSpan = cell.colSpan ?? 1;
+      if (rSpan <= 1 && cSpan <= 1) continue;
+      const rEnd = rr + rSpan - 1;
+      const cEnd = cc + cSpan - 1;
+      if (rr <= range.r2 && rEnd >= range.r1 && cc <= range.c2 && cEnd >= range.c1) {
+        for (let r = rr; r <= rEnd && r < cells.length; r++) {
+          for (let c = cc; c <= cEnd && c < cells[r].length; c++) {
+            delete cells[r][c].rowSpan;
+            delete cells[r][c].colSpan;
+            delete cells[r][c].mergedInto;
+          }
+        }
+      }
+    }
+  }
+  for (let r = Math.max(0, range.r1); r <= range.r2 && r < cells.length; r++) {
+    for (let c = Math.max(0, range.c1); c <= range.c2 && c < cells[r].length; c++) {
+      delete cells[r][c].mergedInto;
+    }
+  }
 }
 
 /** 写入单个单元格（自动识别 = 开头为公式并重算整表） */
@@ -252,6 +298,7 @@ export function mergeTableRange(node: TableNode, range: CellRange): Partial<Tabl
   if (r1 === r2 && c1 === c2) return null;
 
   const nextCells = node.cells.map((row) => row.map((cell) => ({ ...cell })));
+  unmergeIntersectingCells(nextCells, { r1, c1, r2, c2 });
   // 收集非空文本（保留主格或第一个非空格内容）
   let leadText = nextCells[r1][c1].text;
   let leadFormula = nextCells[r1][c1].formula;
@@ -310,12 +357,31 @@ export function insertTableRow(node: TableNode, atIndex: number): Partial<TableN
   const refH = node.rowHeights[Math.min(idx, node.rowHeights.length - 1)] ?? 36;
   const nextRowHeights = [...node.rowHeights.slice(0, idx), refH, ...node.rowHeights.slice(idx)];
   const emptyRow: TableCell[] = node.colWidths.map(() => ({ text: '' }));
+  const work = node.cells.map((r) => r.map((c) => ({ ...c })));
+
+  // 维护跨越 idx 行的纵向合并块
+  for (let r = 0; r < idx && r < work.length; r++) {
+    for (let c = 0; c < work[r].length; c++) {
+      const cell = work[r][c];
+      const rSpan = cell.rowSpan ?? 1;
+      if (rSpan > 1 && r + rSpan > idx) {
+        cell.rowSpan = rSpan + 1;
+        const cSpan = cell.colSpan ?? 1;
+        for (let cc = c; cc < c + cSpan && cc < emptyRow.length; cc++) {
+          emptyRow[cc] = { text: '', mergedInto: { r, c } };
+        }
+      }
+    }
+  }
+
   const nextCells = [
-    ...node.cells.slice(0, idx).map((r) => r.map((c) => ({ ...c }))),
+    ...work.slice(0, idx),
     emptyRow,
-    ...node.cells.slice(idx).map((r) =>
-      r.map((c) => (c.mergedInto && c.mergedInto.r >= idx ? { ...c, mergedInto: { r: c.mergedInto.r + 1, c: c.mergedInto.c } } : { ...c })),
-    ),
+    ...work
+      .slice(idx)
+      .map((r) =>
+        r.map((c) => (c.mergedInto && c.mergedInto.r >= idx ? { ...c, mergedInto: { r: c.mergedInto.r + 1, c: c.mergedInto.c } } : c)),
+      ),
   ];
   return {
     rowHeights: nextRowHeights,
@@ -329,16 +395,43 @@ export function deleteTableRow(node: TableNode, atIndex: number): Partial<TableN
   if (node.rowHeights.length <= 1) return null;
   const idx = Math.max(0, Math.min(node.rowHeights.length - 1, atIndex));
   const nextRowHeights = node.rowHeights.filter((_, i) => i !== idx);
-  const nextCells = node.cells
+  const work = node.cells.map((r) => r.map((c) => ({ ...c })));
+
+  // 维护跨越 idx 或主格位于 idx 的合并块
+  for (let r = 0; r < work.length; r++) {
+    for (let c = 0; c < work[r].length; c++) {
+      const cell = work[r][c];
+      const rSpan = cell.rowSpan ?? 1;
+      const cSpan = cell.colSpan ?? 1;
+      if (r < idx && rSpan > 1 && r + rSpan > idx) {
+        const nextSpan = rSpan - 1;
+        if (nextSpan <= 1) {
+          delete cell.rowSpan;
+          if (cSpan <= 1) delete cell.colSpan;
+        } else {
+          cell.rowSpan = nextSpan;
+        }
+      } else if (r === idx && rSpan > 1 && idx + 1 < work.length) {
+        const promoted: TableCell = { ...cell };
+        delete promoted.mergedInto;
+        const nextSpan = rSpan - 1;
+        if (nextSpan > 1) promoted.rowSpan = nextSpan;
+        else delete promoted.rowSpan;
+        if (cSpan > 1) promoted.colSpan = cSpan;
+        else delete promoted.colSpan;
+        work[idx + 1][c] = promoted;
+      }
+    }
+  }
+
+  const nextCells = work
     .filter((_, i) => i !== idx)
     .map((r) =>
       r.map((c) => {
-        const copy = { ...c };
-        if (copy.mergedInto) {
-          if (copy.mergedInto.r === idx) delete copy.mergedInto;
-          else if (copy.mergedInto.r > idx) copy.mergedInto = { r: copy.mergedInto.r - 1, c: copy.mergedInto.c };
+        if (c.mergedInto && c.mergedInto.r > idx) {
+          return { ...c, mergedInto: { r: c.mergedInto.r - 1, c: c.mergedInto.c } };
         }
-        return copy;
+        return c;
       }),
     );
   return {
@@ -353,10 +446,30 @@ export function insertTableCol(node: TableNode, atIndex: number): Partial<TableN
   const idx = Math.max(0, Math.min(node.colWidths.length, atIndex));
   const refW = node.colWidths[Math.min(idx, node.colWidths.length - 1)] ?? 100;
   const nextColWidths = [...node.colWidths.slice(0, idx), refW, ...node.colWidths.slice(idx)];
-  const nextCells = node.cells.map((row) => [
-    ...row.slice(0, idx).map((c) => ({ ...c })),
-    { text: '' },
-    ...row.slice(idx).map((c) => (c.mergedInto && c.mergedInto.c >= idx ? { ...c, mergedInto: { r: c.mergedInto.r, c: c.mergedInto.c + 1 } } : { ...c })),
+  const work = node.cells.map((r) => r.map((c) => ({ ...c })));
+  const insertedColCells: TableCell[] = work.map(() => ({ text: '' }));
+
+  // 维护跨越 idx 列的横向合并块
+  for (let r = 0; r < work.length; r++) {
+    for (let c = 0; c < idx && c < work[r].length; c++) {
+      const cell = work[r][c];
+      const cSpan = cell.colSpan ?? 1;
+      if (cSpan > 1 && c + cSpan > idx) {
+        cell.colSpan = cSpan + 1;
+        const rSpan = cell.rowSpan ?? 1;
+        for (let rr = r; rr < r + rSpan && rr < insertedColCells.length; rr++) {
+          insertedColCells[rr] = { text: '', mergedInto: { r, c } };
+        }
+      }
+    }
+  }
+
+  const nextCells = work.map((row, r) => [
+    ...row.slice(0, idx),
+    insertedColCells[r] ?? { text: '' },
+    ...row
+      .slice(idx)
+      .map((c) => (c.mergedInto && c.mergedInto.c >= idx ? { ...c, mergedInto: { r: c.mergedInto.r, c: c.mergedInto.c + 1 } } : c)),
   ]);
   return {
     colWidths: nextColWidths,
@@ -370,16 +483,43 @@ export function deleteTableCol(node: TableNode, atIndex: number): Partial<TableN
   if (node.colWidths.length <= 1) return null;
   const idx = Math.max(0, Math.min(node.colWidths.length - 1, atIndex));
   const nextColWidths = node.colWidths.filter((_, i) => i !== idx);
-  const nextCells = node.cells.map((row) =>
+  const work = node.cells.map((r) => r.map((c) => ({ ...c })));
+
+  // 维护跨越 idx 或主格位于 idx 的横向合并块
+  for (let r = 0; r < work.length; r++) {
+    for (let c = 0; c < work[r].length; c++) {
+      const cell = work[r][c];
+      const rSpan = cell.rowSpan ?? 1;
+      const cSpan = cell.colSpan ?? 1;
+      if (c < idx && cSpan > 1 && c + cSpan > idx) {
+        const nextSpan = cSpan - 1;
+        if (nextSpan <= 1) {
+          delete cell.colSpan;
+          if (rSpan <= 1) delete cell.rowSpan;
+        } else {
+          cell.colSpan = nextSpan;
+        }
+      } else if (c === idx && cSpan > 1 && idx + 1 < work[r].length) {
+        const promoted: TableCell = { ...cell };
+        delete promoted.mergedInto;
+        const nextSpan = cSpan - 1;
+        if (nextSpan > 1) promoted.colSpan = nextSpan;
+        else delete promoted.colSpan;
+        if (rSpan > 1) promoted.rowSpan = rSpan;
+        else delete promoted.rowSpan;
+        work[r][idx + 1] = promoted;
+      }
+    }
+  }
+
+  const nextCells = work.map((row) =>
     row
       .filter((_, i) => i !== idx)
       .map((c) => {
-        const copy = { ...c };
-        if (copy.mergedInto) {
-          if (copy.mergedInto.c === idx) delete copy.mergedInto;
-          else if (copy.mergedInto.c > idx) copy.mergedInto = { r: copy.mergedInto.r, c: copy.mergedInto.c - 1 };
+        if (c.mergedInto && c.mergedInto.c > idx) {
+          return { ...c, mergedInto: { r: c.mergedInto.r, c: c.mergedInto.c - 1 } };
         }
-        return copy;
+        return c;
       }),
   );
   return {
@@ -394,8 +534,9 @@ export function shiftFormulaRefs(formula: string, dr: number, dc: number): strin
   return formula.replace(/(\$?)([A-Za-z]+)(\$?)(\d+)/g, (_m, colLock: string, colStr: string, rowLock: string, rowStr: string) => {
     const colIdx = letterToColIndex(colStr);
     const rowIdx = Number(rowStr) - 1;
-    const nextCol = colLock ? colIdx : Math.max(0, colIdx + dc);
-    const nextRow = rowLock ? rowIdx : Math.max(0, rowIdx + dr);
+    const nextCol = colLock ? colIdx : colIdx + dc;
+    const nextRow = rowLock ? rowIdx : rowIdx + dr;
+    if (nextCol < 0 || nextRow < 0) return '#REF!';
     return `${colLock}${colIndexToLetter(nextCol)}${rowLock}${nextRow + 1}`;
   });
 }
@@ -403,6 +544,7 @@ export function shiftFormulaRefs(formula: string, dr: number, dc: number): strin
 /** Excel 智能填充柄：按源选区向目标区域自动填充数字序列、带序号文本或偏移公式 */
 export function autoFillRange(node: TableNode, source: CellRange, target: CellRange): Partial<TableNode> {
   const nextCells = node.cells.map((row) => row.map((c) => ({ ...c })));
+  unmergeIntersectingCells(nextCells, target);
   const srcH = source.r2 - source.r1 + 1;
   const srcW = source.c2 - source.c1 + 1;
 
@@ -481,13 +623,17 @@ export function serializeRangeToTsv(node: TableNode, range: CellRange): string {
   return lines.join('\n');
 }
 
-/** 将外部 Excel / WPS 复制的 TSV 粘贴到指定起始单元格（不足的行列自动扩展） */
+const MAX_PASTE_ROWS = 100;
+const MAX_PASTE_COLS = 50;
+
+/** 将外部 Excel / WPS 复制的 TSV 粘贴到指定起始单元格（不足的行列自动扩展，超出上限截断） */
 export function pasteTsvAt(node: TableNode, start: CellCoord, tsv: string): Partial<TableNode> {
   const rowsData = tsv
     .replace(/\r\n/g, '\n')
     .replace(/\n$/, '')
     .split('\n')
-    .map((line) => line.split('\t'));
+    .slice(0, MAX_PASTE_ROWS)
+    .map((line) => line.split('\t').slice(0, MAX_PASTE_COLS));
   if (rowsData.length === 0) return {};
 
   const needRows = Math.max(node.rowHeights.length, start.r + rowsData.length);
@@ -501,6 +647,13 @@ export function pasteTsvAt(node: TableNode, start: CellCoord, tsv: string): Part
   const nextCells: TableCell[][] = Array.from({ length: needRows }, (_, r) =>
     Array.from({ length: needCols }, (_, c) => ({ ...(node.cells[r]?.[c] ?? { text: '' }) })),
   );
+
+  unmergeIntersectingCells(nextCells, {
+    r1: start.r,
+    c1: start.c,
+    r2: start.r + rowsData.length - 1,
+    c2: start.c + maxPasteCols - 1,
+  });
 
   rowsData.forEach((line, ri) => {
     line.forEach((val, ci) => {

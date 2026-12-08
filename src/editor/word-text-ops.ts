@@ -32,6 +32,23 @@ function styleEquals(a: TextRunStyle, b: TextRunStyle): boolean {
   return ka.every((k) => a[k] === b[k]);
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** 将索引对齐到完整的 UTF-16 码点边界，避免在代理对中间截断 */
+function clampToCodePointBoundary(text: string, index: number, direction: 'floor' | 'ceil' = 'floor'): number {
+  const i = Math.max(0, Math.min(text.length, Math.floor(index)));
+  if (i > 0 && i < text.length && isLowSurrogate(text.charCodeAt(i)) && isHighSurrogate(text.charCodeAt(i - 1))) {
+    return direction === 'floor' ? i - 1 : i + 1;
+  }
+  return i;
+}
+
 /** 归一化 runs：裁剪到 [0, textLen]、拆解重叠为不交区间并合并相邻同样式区间 */
 export function normalizeRuns(runs: readonly TextRun[] | undefined, textLen: number): TextRun[] {
   if (!runs || runs.length === 0 || textLen <= 0) return [];
@@ -82,6 +99,11 @@ export function adjustRunsForTextChange(oldText: string, newText: string, runs: 
   let prefix = 0;
   const minLen = Math.min(oldText.length, newText.length);
   while (prefix < minLen && oldText[prefix] === newText[prefix]) prefix++;
+  if (prefix > 0) {
+    const oldSplit = prefix < oldText.length && isLowSurrogate(oldText.charCodeAt(prefix)) && isHighSurrogate(oldText.charCodeAt(prefix - 1));
+    const newSplit = prefix < newText.length && isLowSurrogate(newText.charCodeAt(prefix)) && isHighSurrogate(newText.charCodeAt(prefix - 1));
+    if (oldSplit || newSplit) prefix -= 1;
+  }
 
   let suffix = 0;
   while (
@@ -89,6 +111,13 @@ export function adjustRunsForTextChange(oldText: string, newText: string, runs: 
     oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
   ) {
     suffix++;
+  }
+  if (suffix > 0) {
+    const oldIdx = oldText.length - suffix;
+    const newIdx = newText.length - suffix;
+    const oldSplit = oldIdx > 0 && oldIdx < oldText.length && isLowSurrogate(oldText.charCodeAt(oldIdx)) && isHighSurrogate(oldText.charCodeAt(oldIdx - 1));
+    const newSplit = newIdx > 0 && newIdx < newText.length && isLowSurrogate(newText.charCodeAt(newIdx)) && isHighSurrogate(newText.charCodeAt(newIdx - 1));
+    if (oldSplit || newSplit) suffix -= 1;
   }
 
   const removedEnd = oldText.length - suffix;
@@ -139,8 +168,10 @@ export function queryRangeStyle(
   fontSize: number;
   fontFamily: string;
 } {
-  const s = Math.max(0, Math.min(node.text.length, Math.min(start, end)));
-  const e = Math.max(0, Math.min(node.text.length, Math.max(start, end)));
+  const rawS = Math.min(start, end);
+  const rawE = Math.max(start, end);
+  const s = clampToCodePointBoundary(node.text, rawS, 'floor');
+  const e = rawS === rawE ? s : clampToCodePointBoundary(node.text, rawE, 'ceil');
   const runs = normalizeRuns(node.runs, node.text.length);
 
   if (s === e) {
@@ -211,8 +242,10 @@ export function applyStyleToRange(
   end: number,
   patch: Partial<TextRunStyle>,
 ): Partial<TextNode> {
-  const s = Math.max(0, Math.min(node.text.length, Math.min(start, end)));
-  const e = Math.max(0, Math.min(node.text.length, Math.max(start, end)));
+  const rawS = Math.min(start, end);
+  const rawE = Math.max(start, end);
+  const s = clampToCodePointBoundary(node.text, rawS, 'floor');
+  const e = rawS === rawE ? s : clampToCodePointBoundary(node.text, rawE, 'ceil');
 
   // 无选区或全选整个文本框：应用到节点主属性，并从 runs 中剥离对应字段（保持整框干净一致）
   if (s === e || (s === 0 && e === node.text.length)) {
