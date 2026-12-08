@@ -236,53 +236,6 @@ function EditorInner({ design }: { design: Design }) {
     cadReqSeqRef.current += 1;
     setCadCommandReq({ id: cadReqSeqRef.current, kind });
   }, []);
-  const submitCadAlias = useCallback(
-    (raw: string) => {
-      const parsed = parseCadCommandAlias(raw);
-      if (!parsed) {
-        if (raw.trim()) toast(`未识别 CAD 命令「${raw.trim()}」，支持 L/PL/C/REC/T/TB/M/CO/RO/SC/MI/O/F/CHA/TR/EX/AA/DI/DIM/GRID/ORTHO`, 'error');
-        return;
-      }
-      if (parsed.type === 'modal') {
-        triggerCadCommand(parsed.kind);
-      } else if (parsed.type === 'action') {
-        if (parsed.action === 'toggle-grid') {
-          setPrefsState((prev) => {
-            const next = { ...prev, showGrid: !prev.showGrid };
-            savePrefs(next);
-            toast(next.showGrid ? `画布网格已开启（间距 ${next.grid}）` : '画布网格已隐藏');
-            return next;
-          });
-        } else if (parsed.action === 'toggle-ortho') {
-          setPrefsState((prev) => {
-            const next = { ...prev, ortho: !prev.ortho };
-            savePrefs(next);
-            toast(next.ortho ? '正交模式 (F8) 已开启' : '正交模式 (F8) 已关闭');
-            return next;
-          });
-        } else if (parsed.action === 'toggle-polar') {
-          setPrefsState((prev) => {
-            const next = { ...prev, polar: !prev.polar };
-            savePrefs(next);
-            toast(next.polar ? '极轴追踪 (F10) 已开启' : '极轴追踪 (F10) 已关闭');
-            return next;
-          });
-        } else if (parsed.action === 'toggle-osnap') {
-          setPrefsState((prev) => {
-            const next = { ...prev, osnap: !prev.osnap };
-            savePrefs(next);
-            toast(next.osnap ? '对象捕捉 (F3) 已开启' : '对象捕捉 (F3) 已关闭');
-            return next;
-          });
-        } else {
-          addDimension(parsed.action === 'dim-h' ? 'h' : parsed.action === 'dim-v' ? 'v' : 'both');
-        }
-      } else {
-        setTool(parsed.tool);
-      }
-    },
-    [toast, triggerCadCommand],
-  );
   const [pendingDesignImport, setPendingDesignImport] = useState<PendingDesignImport | null>(null);
   const [inspectorAction, setInspectorAction] = useState<{ kind: 'batchText' | 'replaceText'; seq: number } | null>(null);
   const [brands, setBrands] = useState<BrandKitDto[]>([]);
@@ -521,7 +474,7 @@ function EditorInner({ design }: { design: Design }) {
       if (clipboard.current.length === 0) return;
       const offset = inPlace ? 0 : prefs.grid || 10;
       const copies = clipboard.current.map((n) => {
-        const c = cloneNodeWithNewIds(n, () => `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+        const c = cloneNodeWithNewIds(n, () => newId('n'));
         return { ...c, x: c.x + offset, y: c.y + offset } as SceneNode;
       });
       const d0 = store.doc;
@@ -1296,7 +1249,7 @@ function EditorInner({ design }: { design: Design }) {
       createPath: (d, b, closed = false) => {
         const { doc: curDoc, pageIndex: curPageIndex } = stageDepsRef.current;
         const node: SceneNode = {
-          id: `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          id: newId('n'),
           type: 'path',
           name: '路径',
           x: b.x,
@@ -1316,7 +1269,7 @@ function EditorInner({ design }: { design: Design }) {
         patchNodeCommand(storeRef.current, id, { d, width: b.width, height: b.height } as Partial<SceneNode>, stageDepsRef.current.pageIndex),
       addGuide: (axis, pos) =>
         storeRef.current.commit(
-          (d) => ({ ...d, guides: [...(d.guides ?? []), { id: `gd_${Date.now().toString(36)}`, axis, position: pos, pageId: stageDepsRef.current.page?.id }] }),
+          (d) => ({ ...d, guides: [...(d.guides ?? []), { id: newId('gd'), axis, position: pos, pageId: stageDepsRef.current.page?.id }] }),
           '添加参考线',
         ),
       moveGuideLive: (id, pos) =>
@@ -1374,56 +1327,107 @@ function EditorInner({ design }: { design: Design }) {
     setSearchOpen(false);
   }
 
-  function addDimension(kind: 'h' | 'v' | 'both' | 'callout' = 'h') {
-    const pickedNodes = selectedIds.map((id) => findNode(nodes, id)).filter((n): n is SceneNode => Boolean(n));
-    const target = pickedNodes.length === 1 ? pickedNodes[0] : null;
-    const assocIds = pickedNodes.length > 0 ? pickedNodes.map((n) => n.id) : undefined;
-    const bounds =
-      (pickedNodes.length > 0 ? unionBounds(pickedNodes) : null) ?? {
-        x: page.x,
-        y: page.y,
-        width: page.width,
-        height: page.height,
-      };
-    const created: SceneNode[] = [];
-    if (kind === 'h' || kind === 'both') {
-      created.push(
-        buildHorizontalDimension({
-          bounds,
-          pageHeight: page.height,
-          unit: doc.canvas.unit,
-          scaleRatio: doc.canvas.scaleRatio ?? 1,
-          targetIds: assocIds,
-        }),
-      );
-    }
-    if (kind === 'v' || kind === 'both') {
-      created.push(
-        buildVerticalDimension({
-          bounds,
-          pageHeight: page.height,
-          unit: doc.canvas.unit,
-          scaleRatio: doc.canvas.scaleRatio ?? 1,
-          targetIds: assocIds,
-        }),
-      );
-    }
-    if (kind === 'callout') {
-      const anchor = { x: bounds.x + bounds.width, y: bounds.y + bounds.height * 0.5 };
-      created.push(
-        buildCalloutAnnotation({
-          anchor,
-          pageHeight: page.height,
-          unit: doc.canvas.unit,
-          text: target?.name ? `${target.name} 工艺说明` : '1.5公分PVC字',
-        }),
-      );
-    }
-    if (created.length === 0) return;
-    store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, ...created], pageIndex), kind === 'callout' ? '添加工艺引出线' : '添加工程尺寸标注');
-    setSelectedIds(created.map((c) => c.id));
-    setDimMenuOpen(false);
-  }
+  const addDimension = useCallback(
+    (kind: 'h' | 'v' | 'both' | 'callout' = 'h') => {
+      const pickedNodes = selectedIds.map((id) => findNode(nodes, id)).filter((n): n is SceneNode => Boolean(n));
+      const target = pickedNodes.length === 1 ? pickedNodes[0] : null;
+      const assocIds = pickedNodes.length > 0 ? pickedNodes.map((n) => n.id) : undefined;
+      const bounds =
+        (pickedNodes.length > 0 ? unionBounds(pickedNodes) : null) ?? {
+          x: page.x,
+          y: page.y,
+          width: page.width,
+          height: page.height,
+        };
+      const created: SceneNode[] = [];
+      if (kind === 'h' || kind === 'both') {
+        created.push(
+          buildHorizontalDimension({
+            bounds,
+            pageHeight: page.height,
+            unit: doc.canvas.unit,
+            scaleRatio: doc.canvas.scaleRatio ?? 1,
+            targetIds: assocIds,
+          }),
+        );
+      }
+      if (kind === 'v' || kind === 'both') {
+        created.push(
+          buildVerticalDimension({
+            bounds,
+            pageHeight: page.height,
+            unit: doc.canvas.unit,
+            scaleRatio: doc.canvas.scaleRatio ?? 1,
+            targetIds: assocIds,
+          }),
+        );
+      }
+      if (kind === 'callout') {
+        const anchor = { x: bounds.x + bounds.width, y: bounds.y + bounds.height * 0.5 };
+        created.push(
+          buildCalloutAnnotation({
+            anchor,
+            pageHeight: page.height,
+            unit: doc.canvas.unit,
+            text: target?.name ? `${target.name} 工艺说明` : '1.5公分PVC字',
+          }),
+        );
+      }
+      if (created.length === 0) return;
+      store.commit((d) => withPageNodes(d, [...d.pages[pageIndex].nodes, ...created], pageIndex), kind === 'callout' ? '添加工艺引出线' : '添加工程尺寸标注');
+      setSelectedIds(created.map((c) => c.id));
+      setDimMenuOpen(false);
+    },
+    [doc.canvas.scaleRatio, doc.canvas.unit, nodes, page.height, page.width, page.x, page.y, pageIndex, selectedIds, store],
+  );
+
+  const submitCadAlias = useCallback(
+    (raw: string) => {
+      const parsed = parseCadCommandAlias(raw);
+      if (!parsed) {
+        if (raw.trim()) toast(`未识别 CAD 命令「${raw.trim()}」，支持 L/PL/C/REC/T/TB/M/CO/RO/SC/MI/O/F/CHA/TR/EX/AA/DI/DIM/GRID/ORTHO`, 'error');
+        return;
+      }
+      if (parsed.type === 'modal') {
+        triggerCadCommand(parsed.kind);
+      } else if (parsed.type === 'action') {
+        if (parsed.action === 'toggle-grid') {
+          setPrefsState((prev) => {
+            const next = { ...prev, showGrid: !prev.showGrid };
+            savePrefs(next);
+            toast(next.showGrid ? `画布网格已开启（间距 ${next.grid}）` : '画布网格已隐藏');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-ortho') {
+          setPrefsState((prev) => {
+            const next = { ...prev, ortho: !prev.ortho };
+            savePrefs(next);
+            toast(next.ortho ? '正交模式 (F8) 已开启' : '正交模式 (F8) 已关闭');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-polar') {
+          setPrefsState((prev) => {
+            const next = { ...prev, polar: !prev.polar };
+            savePrefs(next);
+            toast(next.polar ? '极轴追踪 (F10) 已开启' : '极轴追踪 (F10) 已关闭');
+            return next;
+          });
+        } else if (parsed.action === 'toggle-osnap') {
+          setPrefsState((prev) => {
+            const next = { ...prev, osnap: !prev.osnap };
+            savePrefs(next);
+            toast(next.osnap ? '对象捕捉 (F3) 已开启' : '对象捕捉 (F3) 已关闭');
+            return next;
+          });
+        } else {
+          addDimension(parsed.action === 'dim-h' ? 'h' : parsed.action === 'dim-v' ? 'v' : 'both');
+        }
+      } else {
+        setTool(parsed.tool);
+      }
+    },
+    [addDimension, toast, triggerCadCommand],
+  );
   const saveViews = (next: { name: string; view: View }[]) => {
     setViews(next);
     try {
@@ -1668,6 +1672,7 @@ function EditorInner({ design }: { design: Design }) {
       { id: 'view-shortcuts', category: '视图', label: '打开快捷键速查表', shortcut: '?', keywords: 'shortcut keymap help 快捷键', run: () => setShortcutsOpen(true) },
     ],
     [
+      addDimension,
       brands,
       fitPage,
       handleExportDesignFile,
@@ -1685,6 +1690,7 @@ function EditorInner({ design }: { design: Design }) {
       store,
       switchWorkspaceMode,
       toast,
+      triggerCadCommand,
     ],
   );
 
@@ -1896,7 +1902,31 @@ function EditorInner({ design }: { design: Design }) {
       { id: 'sep-c2', label: '', sep: true },
       { id: 'fit', label: '适应画板', shortcut: sc('fit'), onSelect: fitPage },
     ];
-  }, [contextMenu, doc.guides, nodes, page?.id, pageIndex, prefs, selectedIds, store, copySelection, cutSelection, deleteSelection, duplicateSelection, fitPage, pasteClipboard, setPrefs]);
+  }, [
+    contextMenu,
+    copySelection,
+    cutSelection,
+    deleteSelection,
+    doc.guides,
+    duplicateSelection,
+    fitPage,
+    handleFlattenBool,
+    handleOutlineStroke,
+    handleRemoveBg,
+    handleSimplifyPath,
+    handleTraceImage,
+    nodes,
+    page?.id,
+    pageIndex,
+    pasteClipboard,
+    prefs,
+    selectedIds,
+    setPrefs,
+    shortcutVersion,
+    stageActions,
+    store,
+    toast,
+  ]);
 
   const showDrawStrip =
     prefs.workspaceMode === 'draw' ||

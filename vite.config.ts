@@ -20,11 +20,12 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          if (id.includes('react-dom') || id.includes('react-router') || id.includes('/react/')) return 'vendor-react';
+          if (id.includes('react-dom') || id.includes('react-router') || /[\\/]node_modules[\\/]react[\\/]/.test(id)) return 'vendor-react';
           if (id.includes('jspdf') || id.includes('svg2pdf') || id.includes('html2canvas') || id.includes('dompurify') || id.includes('canvg')) {
             return 'vendor-pdf';
           }

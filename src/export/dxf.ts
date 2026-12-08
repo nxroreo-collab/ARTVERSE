@@ -411,7 +411,7 @@ export function buildDxfFromDocument(
   }
 
   const unit = doc.canvas.unit;
-  const scaleFactor = opts.applyScaleRatio !== false && doc.canvas.scaleRatio && doc.canvas.scaleRatio > 1 ? doc.canvas.scaleRatio : 1;
+  const scaleFactor = opts.applyScaleRatio !== false && doc.canvas.scaleRatio && doc.canvas.scaleRatio > 0 ? doc.canvas.scaleRatio : 1;
   const toMmScalar = (v: number) => unitToMm(v, unit) * scaleFactor;
   const mmPerDocUnit = toMmScalar(1);
   const docUnitsPerMm = mmPerDocUnit > 0 ? 1 / mmPerDocUnit : 1;
@@ -437,6 +437,10 @@ export function buildDxfFromDocument(
     warnings.push('DXF 仅输出矢量几何轮廓，文字请先「轮廓化为路径」或启用自动转曲后再导出。');
   }
 
+  let nextHandle = 16;
+  const allocHandle = () => (nextHandle++).toString(16).toUpperCase();
+  const handlePair = (): string[] => (version === 'R2000' ? ['5', allocHandle()] : []);
+
   const emitLine = (layer: string, p1: Pt, p2: Pt) => {
     layerSet.add(layer);
     entityCount += 1;
@@ -444,6 +448,7 @@ export function buildDxfFromDocument(
     totalCutLengthMm += Math.hypot(p2.x - p1.x, p2.y - p1.y);
     entities.push(
       '0', 'LINE',
+      ...handlePair(),
       '8', layer,
       '10', String(r3(p1.x)), '20', String(r3(p1.y)), '30', '0',
       '11', String(r3(p2.x)), '21', String(r3(p2.y)), '31', '0',
@@ -457,6 +462,7 @@ export function buildDxfFromDocument(
     totalCutLengthMm += 2 * Math.PI * radiusMm;
     entities.push(
       '0', 'CIRCLE',
+      ...handlePair(),
       '8', layer,
       '10', String(r3(center.x)), '20', String(r3(center.y)), '30', '0',
       '40', String(r3(radiusMm)),
@@ -471,6 +477,7 @@ export function buildDxfFromDocument(
     totalCutLengthMm += ellipsePerimeterMm(majorR, majorR * minorToMajorRatio);
     entities.push(
       '0', 'ELLIPSE',
+      ...handlePair(),
       '8', layer,
       '10', String(r3(center.x)), '20', String(r3(center.y)), '30', '0',
       '11', String(r6(majorVec.x)), '21', String(r6(majorVec.y)), '31', '0',
@@ -491,6 +498,7 @@ export function buildDxfFromDocument(
       breakdown.LWPOLYLINE += 1;
       entities.push(
         '0', 'LWPOLYLINE',
+        ...handlePair(),
         '8', layer,
         '90', String(vertices.length),
         '70', String(flags),
@@ -519,10 +527,13 @@ export function buildDxfFromDocument(
     const { x, y, width: w, height: h } = node;
     const center = { x: x + w / 2, y: y + h / 2 };
     const deg = node.rotation ?? 0;
-    const r = Math.min(Math.max(0, node.cornerRadius ?? 0), w / 2, h / 2);
+    const clampR = (val: number) => Math.min(Math.max(0, val), w / 2, h / 2);
+    const [tl, tr, br, bl] = node.cornerRadii
+      ? node.cornerRadii.map(clampR)
+      : [clampR(node.cornerRadius ?? 0), clampR(node.cornerRadius ?? 0), clampR(node.cornerRadius ?? 0), clampR(node.cornerRadius ?? 0)];
     const pt = (wx: number, wy: number) => toCadMm(rotatePoint({ x: wx, y: wy }, center, deg));
 
-    if (r < 1e-4) {
+    if (tl < 1e-4 && tr < 1e-4 && br < 1e-4 && bl < 1e-4) {
       emitPolyline(
         layer,
         [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)],
@@ -531,18 +542,28 @@ export function buildDxfFromDocument(
       return;
     }
 
-    // 8 顶点圆角矩形：画布顺时针 → CAD Y 轴翻转后呈逆时针（CCW），90° 圆角凸度为 +QUARTER_CIRCLE_BULGE
+    // 圆角矩形（支持独立四角 cornerRadii）：画布顺时针 → CAD Y 轴翻转后呈逆时针（CCW），90° 圆角凸度为 +QUARTER_CIRCLE_BULGE
     const b = QUARTER_CIRCLE_BULGE;
-    const verts: BulgeVertex[] = [
-      { ...pt(x + r, y) },
-      { ...pt(x + w - r, y), bulge: b },
-      { ...pt(x + w, y + r) },
-      { ...pt(x + w, y + h - r), bulge: b },
-      { ...pt(x + w - r, y + h) },
-      { ...pt(x + r, y + h), bulge: b },
-      { ...pt(x, y + h - r) },
-      { ...pt(x, y + r), bulge: b },
-    ];
+    const verts: BulgeVertex[] = [];
+    verts.push(tl > 1e-4 ? pt(x + tl, y) : pt(x, y));
+    if (tr > 1e-4) {
+      verts.push({ ...pt(x + w - tr, y), bulge: b }, pt(x + w, y + tr));
+    } else {
+      verts.push(pt(x + w, y));
+    }
+    if (br > 1e-4) {
+      verts.push({ ...pt(x + w, y + h - br), bulge: b }, pt(x + w - br, y + h));
+    } else {
+      verts.push(pt(x + w, y + h));
+    }
+    if (bl > 1e-4) {
+      verts.push({ ...pt(x + bl, y + h), bulge: b }, pt(x, y + h - bl));
+    } else {
+      verts.push(pt(x, y + h));
+    }
+    if (tl > 1e-4) {
+      verts.push({ ...pt(x, y + tl), bulge: b });
+    }
     emitPolyline(layer, verts, true);
   };
 
@@ -626,6 +647,39 @@ export function buildDxfFromDocument(
       emitLineNode(node, layer);
     } else if (node.type === 'polygon') {
       emitPolygonNode(node, layer);
+    } else if (node.type === 'table') {
+      const center = { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+      const deg = node.rotation ?? 0;
+      const pt = (wx: number, wy: number) => toCadMm(rotatePoint({ x: wx, y: wy }, center, deg));
+      const colOffsets: number[] = [];
+      let accX = node.x;
+      for (const cw of node.colWidths) {
+        colOffsets.push(accX);
+        accX += cw;
+      }
+      const rowOffsets: number[] = [];
+      let accY = node.y;
+      for (const rh of node.rowHeights) {
+        rowOffsets.push(accY);
+        accY += rh;
+      }
+      node.rowHeights.forEach((_, rIdx) => {
+        node.colWidths.forEach((__, cIdx) => {
+          const cell = node.cells[rIdx]?.[cIdx];
+          if (cell?.mergedInto) return;
+          const rSpan = Math.max(1, Math.min(node.rowHeights.length - rIdx, cell?.rowSpan ?? 1));
+          const cSpan = Math.max(1, Math.min(node.colWidths.length - cIdx, cell?.colSpan ?? 1));
+          const cx = colOffsets[cIdx];
+          const cy = rowOffsets[rIdx];
+          let cw = 0;
+          for (let k = 0; k < cSpan; k++) cw += node.colWidths[cIdx + k] ?? 0;
+          let rh = 0;
+          for (let k = 0; k < rSpan; k++) rh += node.rowHeights[rIdx + k] ?? 0;
+          if (cw > 0 && rh > 0) {
+            emitPolyline(layer, [pt(cx, cy), pt(cx + cw, cy), pt(cx + cw, cy + rh), pt(cx, cy + rh)], true);
+          }
+        });
+      });
     } else if (node.type === 'path') {
       const contours = parsePathNodeToContours(node, toCadMm, chordToleranceMm, docUnitsPerMm);
       if (contours.length > 0) {
@@ -668,19 +722,21 @@ export function buildDxfFromDocument(
   }
 
   const layers = Array.from(layerSet);
-  const layerTable: string[] = ['0', 'TABLE', '2', 'LAYER', '70', String(layers.length)];
+  const layerTable: string[] = ['0', 'TABLE', '2', 'LAYER', ...handlePair(), '70', String(layers.length)];
   layers.forEach((name, idx) => {
     const colorIndex = LAYER_COLORS[name] ?? ((idx % 6) + 2);
-    layerTable.push('0', 'LAYER', '2', name, '70', '0', '62', String(colorIndex), '6', 'CONTINUOUS');
+    layerTable.push('0', 'LAYER', ...handlePair(), '2', name, '70', '0', '62', String(colorIndex), '6', 'CONTINUOUS');
   });
   layerTable.push('0', 'ENDTAB');
 
   const acadVer = version === 'R2000' ? 'AC1015' : 'AC1009';
+  const handseedEntry = version === 'R2000' ? ['9', '$HANDSEED', '5', allocHandle()] : [];
   const lines = [
     '0', 'SECTION',
     '2', 'HEADER',
     '9', '$ACADVER', '1', acadVer,
     '9', '$INSUNITS', '70', '4', // 4 = Millimeters
+    ...handseedEntry,
     '0', 'ENDSEC',
     '0', 'SECTION',
     '2', 'TABLES',

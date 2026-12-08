@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { createDesign, getDesign, getTemplate, listDesigns, listDoorOrders, listTemplates, saveDesign } from '../api.ts';
+import { createDesign, deleteDesign, getDesign, getTemplate, listDesigns, listDoorOrders, listTemplates, saveDesign } from '../api.ts';
 import { extractTemplateVariables, mergeTemplateWithRows, parseMergeCsv } from '../batch/data-merge.ts';
 import { CustomSelect, EmptyState, Icon, useToast } from '../components/ui.tsx';
 import type { Design, DesignSummary, Template } from '../shared/api-types.ts';
@@ -69,12 +69,17 @@ export function BatchPage() {
         height: mergedDoc.canvas.height,
         unit: mergedDoc.canvas.unit,
       });
-      await saveDesign(created.id, {
-        name: mergeName.trim() || '批量合并稿',
-        document: mergedDoc,
-        saveVersion: true,
-        message: `万能数据合并 ×${parsedCsv.rows.length} 条`,
-      });
+      try {
+        await saveDesign(created.id, {
+          name: mergeName.trim() || '批量合并稿',
+          document: mergedDoc,
+          saveVersion: true,
+          message: `万能数据合并 ×${parsedCsv.rows.length} 条`,
+        });
+      } catch (saveErr) {
+        await deleteDesign(created.id).catch(() => {});
+        throw saveErr;
+      }
       toast(`已批量生成 ${parsedCsv.rows.length} 个画板`, 'ok');
       navigate(`/editor/${created.id}`);
     } catch (e) {

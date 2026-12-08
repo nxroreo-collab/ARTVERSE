@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Design, ProjectStatus } from '../shared/api-types.ts';
 import { PROJECT_STATUSES, PROJECT_STATUS_LABELS } from '../shared/api-types.ts';
 import { CANVAS_PRESETS } from '../shared/design-schema.ts';
@@ -64,7 +64,7 @@ export function ProjectDetail() {
   if (error || !data) {
     return (
       <div className="page">
-        <EmptyState icon="x" title="项目不存在或已删除" desc={error ?? undefined} action={<a className="btn btn-primary btn-sm" href="/projects">返回项目列表</a>} />
+        <EmptyState icon="x" title="项目不存在或已删除" desc={error ?? undefined} action={<Link className="btn btn-primary btn-sm" to="/projects">返回项目列表</Link>} />
       </div>
     );
   }

@@ -28,7 +28,17 @@ export function CadCursorCommandBox({
   onClose,
 }: CadCursorCommandBoxProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const blurTimerRef = useRef<number | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const candidates = useMemo<CadAliasCatalogItem[]>(() => matchCadAliasCatalog(value, 6), [value]);
 
@@ -82,6 +92,7 @@ export function CadCursorCommandBox({
           }}
           onKeyDown={(e) => {
             e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Escape') {
               e.preventDefault();
               onClose();
@@ -109,7 +120,11 @@ export function CadCursorCommandBox({
           }}
           onBlur={() => {
             // 延迟关闭以便点击候选项触发 onMouseDown/onClick
-            window.setTimeout(() => {
+            if (blurTimerRef.current !== null) {
+              window.clearTimeout(blurTimerRef.current);
+            }
+            blurTimerRef.current = window.setTimeout(() => {
+              blurTimerRef.current = null;
               if (document.activeElement !== inputRef.current) onClose();
             }, 140);
           }}

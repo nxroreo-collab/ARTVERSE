@@ -83,7 +83,7 @@ test('ReplicaPlan 清洗与编译：支持真文字描边、渐变、自动防�
   assert.ok(titleNode.fontSize < 0.12 * 1200, `超长标题应自动缩小字号防止溢出，实际 ${titleNode.fontSize}`);
 
   const vertNode = doc.pages[0].nodes.find((n) => n.name === '竖排装饰字') as TextNode;
-  assert.equal(vertNode.writingMode, 'vertical-rl');
+  assert.equal(vertNode.direction, 'vertical');
 });
 
 test('离线视觉分析器：提取真实主色并检测三栏横幅结构', () => {

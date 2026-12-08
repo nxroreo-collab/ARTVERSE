@@ -14,57 +14,9 @@ import type {
   WorkbenchData,
 } from './shared/api-types.ts';
 import type { DesignDocument } from './shared/design-schema.ts';
+import { ApiError, qs, request, requestRaw, seg } from './lib/http.ts';
 
-const BASE = '/api';
-
-export class ApiError extends Error {
-  code: string;
-  status: number;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      ...(init?.body && !(init.body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (res.status === 204) return undefined as T;
-
-  const text = await res.text();
-  let payload: unknown = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = null;
-    }
-  }
-
-  if (!res.ok) {
-    const err = (payload as { error?: { code?: string; message?: string } } | null)?.error;
-    if (res.status === 401 && !path.startsWith('/auth/login') && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('artverse:auth-required'));
-    }
-    throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `请求失败（${res.status}）`);
-  }
-  return (payload as { data: T }).data;
-}
-
-function qs(params: Record<string, string | number | undefined | null>): string {
-  const parts = Object.entries(params)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '')
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
-  return parts.length ? `?${parts.join('&')}` : '';
-}
+export { ApiError };
 
 const json = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
 const patch = (body: unknown): RequestInit => ({ method: 'PATCH', body: JSON.stringify(body) });
@@ -76,22 +28,22 @@ export const getWorkbench = () => request<WorkbenchData>('/workbench');
 /* ------------------------------------------------------------------ 项目 */
 
 export const listProjects = (params: { status?: string; q?: string } = {}) => request<Project[]>(`/projects${qs(params)}`);
-export const getProject = (id: string) => request<Project>(`/projects/${id}`);
+export const getProject = (id: string) => request<Project>(`/projects/${seg(id)}`);
 export const createProject = (input: CreateProjectInput) => request<Project>('/projects', json(input));
-export const updateProject = (id: string, input: UpdateProjectInput) => request<Project>(`/projects/${id}`, patch(input));
-export const deleteProject = (id: string) => request<void>(`/projects/${id}`, { method: 'DELETE' });
-export const listProjectDesigns = (id: string) => request<Design[]>(`/projects/${id}/designs`);
+export const updateProject = (id: string, input: UpdateProjectInput) => request<Project>(`/projects/${seg(id)}`, patch(input));
+export const deleteProject = (id: string) => request<void>(`/projects/${seg(id)}`, { method: 'DELETE' });
+export const listProjectDesigns = (id: string) => request<Design[]>(`/projects/${seg(id)}/designs`);
 
 /* ------------------------------------------------------------------ 模板 */
 
 export const listTemplates = (params: { category?: string; q?: string; scope?: 'all' | 'custom' | 'builtin' } = {}) =>
   request<TemplateDetail[]>(`/templates${qs(params)}`);
 export const listTemplateCategories = () => request<{ name: string; count: number }[]>('/templates/categories');
-export const getTemplate = (id: string) => request<TemplateDetail>(`/templates/${id}`);
-export const useTemplate = (id: string, input: UseTemplateInput) => request<Design>(`/templates/${id}/use`, json(input));
+export const getTemplate = (id: string) => request<TemplateDetail>(`/templates/${seg(id)}`);
+export const useTemplate = (id: string, input: UseTemplateInput) => request<Design>(`/templates/${seg(id)}/use`, json(input));
 export const createTemplate = (input: SaveTemplateInput) => request<TemplateDetail>('/templates', json(input));
-export const updateTemplate = (id: string, input: UpdateTemplateInput) => request<TemplateDetail>(`/templates/${id}`, patch(input));
-export const deleteTemplate = (id: string) => request<void>(`/templates/${id}`, { method: 'DELETE' });
+export const updateTemplate = (id: string, input: UpdateTemplateInput) => request<TemplateDetail>(`/templates/${seg(id)}`, patch(input));
+export const deleteTemplate = (id: string) => request<void>(`/templates/${seg(id)}`, { method: 'DELETE' });
 
 /* ------------------------------------------------------------------ 素材 */
 
@@ -101,8 +53,8 @@ export const listAssetCategories = () => request<{ name: string; count: number }
 
 /** 计算颜色签名（3 段主色 + 宽高比），用于以图搜图 */
 export async function computeAssetSignature(file: Blob): Promise<string | null> {
+  const url = URL.createObjectURL(file);
   try {
-    const url = URL.createObjectURL(file);
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
@@ -145,11 +97,12 @@ export async function computeAssetSignature(file: Blob): Promise<string | null> 
         colors.push(Math.round(t.r / t.n), Math.round(t.g / t.n), Math.round(t.b / t.n));
       }
     }
-    URL.revokeObjectURL(url);
     const ar = Math.round((img.naturalWidth / Math.max(1, img.naturalHeight)) * 100) / 100;
     return JSON.stringify({ c: colors, ar });
   } catch {
     return null;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -173,12 +126,12 @@ export async function uploadAsset(
 }
 
 export const updateAsset = (id: string, input: { name?: string; category?: string; tags?: string[]; license?: string }) =>
-  request<Asset>(`/assets/${id}`, patch(input));
-export const setAssetFavorite = (id: string, favorite: boolean) => request<Asset>(`/assets/${id}`, patch({ favorite }));
-export const touchAsset = (id: string) => request<Asset>(`/assets/${id}/use`, { method: 'POST' });
-export const findSimilarAssets = (assetId: string) => request<Asset[]>(`/assets/similar?assetId=${encodeURIComponent(assetId)}`);
+  request<Asset>(`/assets/${seg(id)}`, patch(input));
+export const setAssetFavorite = (id: string, favorite: boolean) => request<Asset>(`/assets/${seg(id)}`, patch({ favorite }));
+export const touchAsset = (id: string) => request<Asset>(`/assets/${seg(id)}/use`, { method: 'POST' });
+export const findSimilarAssets = (assetId: string) => request<Asset[]>(`/assets/similar?assetId=${seg(assetId)}`);
 export const deleteAsset = (id: string, opts?: { force?: boolean }) =>
-  request<void>(`/assets/${id}${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
+  request<void>(`/assets/${seg(id)}${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
 export const clearAllAssets = (opts?: { force?: boolean }) =>
   request<{ deleted: number }>(`/assets${opts?.force ? '?force=1' : ''}`, { method: 'DELETE' });
 
@@ -187,16 +140,16 @@ export const clearAllAssets = (opts?: { force?: boolean }) =>
 export const listDoorOrders = () => request<Pick<Design, 'id' | 'name'>[]>('/designs/door-orders');
 export const listDesigns = (params: { project_id?: string; limit?: number; page?: number; includeDocument?: boolean } = {}) =>
   request<DesignSummary[]>(`/designs${qs({ ...params, includeDocument: params.includeDocument ? 1 : undefined })}`);
-export const getDesign = (id: string) => request<Design>(`/designs/${id}`);
+export const getDesign = (id: string) => request<Design>(`/designs/${seg(id)}`);
 export const createDesign = (input: { name: string; kind?: 'door-order' | 'free' | 'poster' | 'boards'; projectId?: string | null; templateId?: string | null; width?: number; height?: number; unit?: 'mm' | 'cm' | 'm' | 'px' }) =>
   request<Design>('/designs', json(input));
 export const saveDesign = (
   id: string,
   input: { name?: string; document?: DesignDocument; saveVersion?: boolean; message?: string; baseVersionNo?: number },
-) => request<Design>(`/designs/${id}`, patch(input));
-export const deleteDesign = (id: string) => request<void>(`/designs/${id}`, { method: 'DELETE' });
-export const listDesignVersions = (id: string) => request<DesignVersion[]>(`/designs/${id}/versions`);
-export const snapshotDesign = (id: string, message: string) => request<Design>(`/designs/${id}/versions`, json({ message }));
+) => request<Design>(`/designs/${seg(id)}`, patch(input));
+export const deleteDesign = (id: string) => request<void>(`/designs/${seg(id)}`, { method: 'DELETE' });
+export const listDesignVersions = (id: string) => request<DesignVersion[]>(`/designs/${seg(id)}/versions`);
+export const snapshotDesign = (id: string, message: string) => request<Design>(`/designs/${seg(id)}/versions`, json({ message }));
 
 /* ------------------------------------------------------------------ 品牌中心 */
 
@@ -229,8 +182,8 @@ export const createBrand = (input: {
   logoSrc?: string | null;
   safeMargin?: number;
 }) => request<BrandKitDto>('/brands', json(input));
-export const updateBrand = (id: string, input: Partial<BrandKitDto>) => request<BrandKitDto>(`/brands/${id}`, patch(input));
-export const deleteBrand = (id: string) => request<{ deleted: boolean; id: string }>(`/brands/${id}`, { method: 'DELETE' });
+export const updateBrand = (id: string, input: Partial<BrandKitDto>) => request<BrandKitDto>(`/brands/${seg(id)}`, patch(input));
+export const deleteBrand = (id: string) => request<{ deleted: boolean; id: string }>(`/brands/${seg(id)}`, { method: 'DELETE' });
 
 /* ------------------------------------------------------------------ AI 副驾网关 */
 
@@ -321,7 +274,7 @@ export interface ApiKeyDto {
 export const listApiKeys = () => request<ApiKeyDto[]>('/openapi/keys');
 export const createApiKey = (name: string, scopes: string[] = ['read', 'write']) =>
   request<ApiKeyDto>('/openapi/keys', json({ name, scopes }));
-export const revokeApiKey = (id: string) => request<ApiKeyDto>(`/openapi/keys/${id}/revoke`, { method: 'POST' });
+export const revokeApiKey = (id: string) => request<ApiKeyDto>(`/openapi/keys/${seg(id)}/revoke`, { method: 'POST' });
 
 /* ------------------------------------------------------------------ CAD 桥接 */
 
@@ -335,17 +288,11 @@ export const getCadCapabilities = () => request<CadCapabilitiesDto>('/cad/capabi
 
 export async function convertDwgToDxf(file: File): Promise<{ dxf: string; dwgVersion: string; bytes: number }> {
   const buf = await file.arrayBuffer();
-  const res = await fetch('/api/cad/convert-dwg', {
+  return request<{ dxf: string; dwgVersion: string; bytes: number }>('/cad/convert-dwg', {
     method: 'POST',
-    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: buf,
   });
-  const payload = (await res.json()) as { data?: { dxf: string; dwgVersion: string; bytes: number }; error?: { code?: string; message?: string } };
-  if (!res.ok || !payload.data) {
-    throw new Error(payload.error?.message || `DWG 转换失败 (HTTP ${res.status})`);
-  }
-  return payload.data;
 }
 
 /* ------------------------------------------------------------------ 局域网与访问安全 */
@@ -459,8 +406,31 @@ export const updateAuthSettings = (input: {
 export const getAuthStatus = () => request<AuthStatusDto>('/auth/status');
 export const loginWithPasscode = (passcode: string, label?: string) =>
   request<{ authenticated: boolean; mode: 'off' | 'passcode'; session: AuthStatusDto['session'] }>('/auth/login', json({ passcode, label }));
-export const logoutSession = () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+export const logoutSession = async () => {
+  const res = await request<{ ok: boolean }>('/auth/logout', { method: 'POST' });
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem('artverse:auth-sync', String(Date.now()));
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+  return res;
+};
 export const listAuthSessions = () => request<AuthSessionDto[]>('/auth/sessions');
 export const revokeAllAuthSessions = (keepCurrent = true) =>
   request<{ revoked: number; keepCurrent: boolean }>('/auth/sessions/revoke-all', json({ keepCurrent }));
+
+/* ------------------------------------------------------------------ 字体与系统维护 */
+
+export const getSystemFonts = <T = unknown[]>() => request<T>('/fonts');
+export const getHealth = <T = Record<string, unknown>>() => request<T>('/health');
+export const downloadBackupArchive = () => requestRaw('/backup');
+export const restoreBackupArchive = (buffer: ArrayBuffer) =>
+  request<{ message?: string }>('/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/zip' },
+    body: buffer,
+  });
+export const resetWorkspace = () => request<{ message?: string }>('/reset', { method: 'POST' });
 

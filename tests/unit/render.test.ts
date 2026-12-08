@@ -282,14 +282,20 @@ test('布尔：intersect 产出 clipPath，children 内容存在', () => {
   assert.ok(count(svg, /<rect /g) >= 2);
 });
 
-test('布尔：union / exclude 直接渲染 children（不产出 mask/clipPath）', () => {
-  for (const op of ['union', 'exclude'] as const) {
-    const svg = pageToSvgString(makeDoc([boolNode('b1', op, [rect('a', 0, 0, 50, 50), { id: 'e', type: 'ellipse', x: 20, y: 20, width: 30, height: 30, fill: { kind: 'solid', color: '#00ff00' } } as EllipseNode])]));
-    assert.ok(svg.includes('<rect '), `${op} 应渲染子矩形`);
-    assert.ok(svg.includes('<ellipse '), `${op} 应渲染子椭圆`);
-    assert.equal(svg.includes('<mask'), false, `${op} 当前实现不产出 mask`);
-    assert.equal(svg.includes('<clipPath'), false, `${op} 当前实现不产出 clipPath`);
-  }
+test('布尔：union 直接渲染 children，exclude 生成双向遮罩 mask', () => {
+  const mkBool = (op: 'union' | 'exclude') =>
+    pageToSvgString(makeDoc([boolNode('b1', op, [rect('a', 0, 0, 50, 50), { id: 'e', type: 'ellipse', x: 20, y: 20, width: 30, height: 30, fill: { kind: 'solid', color: '#00ff00' } } as EllipseNode])]));
+
+  const unionSvg = mkBool('union');
+  assert.ok(unionSvg.includes('<rect '), 'union 应渲染子矩形');
+  assert.ok(unionSvg.includes('<ellipse '), 'union 应渲染子椭圆');
+  assert.equal(unionSvg.includes('<mask'), false, 'union 不产出 mask');
+  assert.equal(unionSvg.includes('<clipPath'), false, 'union 不产出 clipPath');
+
+  const excludeSvg = mkBool('exclude');
+  assert.ok(excludeSvg.includes('<rect '), 'exclude 应渲染子矩形');
+  assert.ok(excludeSvg.includes('<ellipse '), 'exclude 应渲染子椭圆');
+  assert.equal(excludeSvg.includes('<mask'), true, 'exclude 应产出双向 mask');
 });
 
 /* ------------------------------------------------------------------ 混合模式 / 效果 */

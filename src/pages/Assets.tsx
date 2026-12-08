@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ASSET_CATEGORIES, ASSET_LICENSES } from '../shared/api-types.ts';
 import type { Asset } from '../shared/api-types.ts';
 import { ApiError, clearAllAssets, deleteAsset, findSimilarAssets, listAssetCategories, listAssets, setAssetFavorite, updateAsset } from '../api.ts';
@@ -93,6 +93,7 @@ export function Assets() {
   const [similarSource, setSimilarSource] = useState<Asset | null>(null);
   const [similarItems, setSimilarItems] = useState<SimilarAsset[] | null>(null);
   const [similarLoading, setSimilarLoading] = useState(false);
+  const similarReqIdRef = useRef(0);
 
   const { data: categories, reload: reloadCategories } = useAsync(() => listAssetCategories(), []);
   const { data, loading, error, reload } = useAsync(
@@ -164,18 +165,28 @@ export function Assets() {
 
   /** 以图搜图：拿当前素材的颜色签名找最像的 12 个；弹窗里点结果可继续以结果再搜 */
   async function openSimilar(asset: Asset) {
+    const reqId = ++similarReqIdRef.current;
     setSimilarSource(asset);
     setSimilarItems(null);
     setSimilarLoading(true);
     try {
       const items = (await findSimilarAssets(asset.id)) as SimilarAsset[];
+      if (reqId !== similarReqIdRef.current) return;
       setSimilarItems(items);
     } catch (e) {
+      if (reqId !== similarReqIdRef.current) return;
       setSimilarSource(null);
       toast(e instanceof Error ? e.message : '以图搜图失败', 'error');
     } finally {
-      setSimilarLoading(false);
+      if (reqId === similarReqIdRef.current) setSimilarLoading(false);
     }
+  }
+
+  function closeSimilar() {
+    similarReqIdRef.current += 1;
+    setSimilarSource(null);
+    setSimilarItems(null);
+    setSimilarLoading(false);
   }
 
   const emptyTitle =
@@ -345,9 +356,9 @@ export function Assets() {
         <Modal
           title={`以图搜图 · ${similarSource.name}`}
           wide
-          onClose={() => setSimilarSource(null)}
+          onClose={closeSimilar}
           footer={
-            <button className="btn" onClick={() => setSimilarSource(null)}>
+            <button className="btn" onClick={closeSimilar}>
               关闭
             </button>
           }

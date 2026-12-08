@@ -178,11 +178,29 @@ function firstUnlistedFamily(fontFamily: string): string | null {
 
 /* ------------------------------------------------------------------ 图片像素尺寸探测 */
 
+const IMAGE_SIZE_CACHE_MAX = 100;
 const imageSizeCache = new Map<string, Promise<{ width: number; height: number } | null>>();
 
+function imageCacheKey(src: string): string {
+  if (src.length <= 256 || !src.startsWith('data:')) return src;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < src.length; i += 1) {
+    const c = src.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x01000193) >>> 0;
+  }
+  return `data:${src.length}:${h1.toString(36)}:${h2.toString(36)}`;
+}
+
 function probeImageSize(src: string): Promise<{ width: number; height: number } | null> {
-  const cached = imageSizeCache.get(src);
-  if (cached) return cached;
+  const key = imageCacheKey(src);
+  const cached = imageSizeCache.get(key);
+  if (cached) {
+    imageSizeCache.delete(key);
+    imageSizeCache.set(key, cached);
+    return cached;
+  }
   const pending = new Promise<{ width: number; height: number } | null>((resolve) => {
     if (typeof Image === 'undefined') {
       resolve(null);
@@ -196,8 +214,15 @@ function probeImageSize(src: string): Promise<{ width: number; height: number } 
     } catch {
       resolve(null);
     }
+  }).then((res) => {
+    if (!res) imageSizeCache.delete(key);
+    return res;
   });
-  imageSizeCache.set(src, pending);
+  if (imageSizeCache.size >= IMAGE_SIZE_CACHE_MAX) {
+    const oldest = imageSizeCache.keys().next().value;
+    if (oldest !== undefined) imageSizeCache.delete(oldest);
+  }
+  imageSizeCache.set(key, pending);
   return pending;
 }
 
@@ -275,6 +300,51 @@ async function checkPageImagesAndText(ctx: CheckContext, page: Page, pageIndex: 
       );
       return;
     }
+    if (node.type === 'raster') {
+      ctx.checked += 1;
+      const displayInch = docUnitToInch(node.width, ctx.doc.canvas.unit);
+      if (displayInch > 0.01) {
+        if (node.pixelWidth > 0) {
+          reportImageDpi(ctx, node, node.pixelWidth / displayInch, node.pixelWidth, node.width);
+        } else if (node.src) {
+          pending.push(
+            probeImageSize(node.src).then((natural) => {
+              if (!natural || natural.width <= 0) return;
+              reportImageDpi(ctx, node, natural.width / displayInch, natural.width, node.width);
+            }),
+          );
+        }
+      }
+      return;
+    }
+    if (node.type === 'table') {
+      const allText = node.cells
+        .flat()
+        .filter((c) => c && !c.mergedInto && c.text?.trim())
+        .map((c) => c.text)
+        .join('');
+      if (allText) {
+        ctx.checked += 1;
+        ctx.textNodes.push({
+          id: node.id,
+          type: 'text',
+          name: node.name || '表格',
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+          text: allText,
+          fontSize: node.fontSize ?? 14,
+          fontFamily: node.fontFamily ?? 'sans-serif',
+          fontWeight: 400,
+          color: node.cellColor ?? '#0f172a',
+          align: 'left',
+          lineHeight: 1.4,
+          wrap: true,
+        });
+      }
+      return;
+    }
     if (node.type === 'text') {
       ctx.checked += 1;
       checkText(ctx, node, page, pageIndex);
@@ -341,26 +411,67 @@ function checkText(ctx: CheckContext, node: TextNode, page: Page, pageIndex: num
   const text = node.text ?? '';
   if (!text.trim()) return;
 
-  let lines: string[];
-  let maxWidth: number;
-  try {
-    lines = node.wrap === false ? text.split('\n') : wrapLines(text, node.width, fontSize, node.fontWeight, node.fontFamily);
-    maxWidth = lines.reduce((max, line) => Math.max(max, textWidth(line, fontSize, node.fontWeight, node.fontFamily)), 0);
-  } catch {
-    lines = text.split('\n');
-    maxWidth = node.width;
+  let left: number;
+  let right: number;
+  let top: number;
+  let bottom: number;
+
+  if (node.direction === 'vertical') {
+    const pad = Math.max(0, node.padding ?? 0);
+    const innerH = Math.max(1, node.height - pad * 2);
+    const stepY = fontSize * lineHeight + (node.letterSpacing ?? 0);
+    const colW = fontSize * 1.25;
+    const maxPerCol = node.wrap !== false && innerH > stepY ? Math.max(1, Math.floor(innerH / stepY)) : Infinity;
+    let totalCols = 0;
+    let maxColLen = 1;
+    for (const para of text.split('\n')) {
+      const len = Array.from(para).length;
+      if (len === 0) {
+        totalCols += 1;
+        continue;
+      }
+      if (maxPerCol === Infinity) {
+        totalCols += 1;
+        if (len > maxColLen) maxColLen = len;
+      } else {
+        totalCols += Math.ceil(len / maxPerCol);
+        maxColLen = Math.max(maxColLen, Math.min(maxPerCol, len));
+      }
+    }
+    totalCols = Math.max(1, totalCols);
+    const totalW = totalCols * colW;
+    const textHeight = Math.max(fontSize, maxColLen * stepY);
+    left =
+      node.align === 'center'
+        ? node.x + node.width / 2 - totalW / 2
+        : node.align === 'right'
+          ? node.x + node.width - pad - totalW
+          : node.x + pad;
+    right = left + totalW;
+    top = node.y + pad;
+    bottom = top + textHeight;
+  } else {
+    let lines: string[];
+    let maxWidth: number;
+    try {
+      lines = node.wrap === false ? text.split('\n') : wrapLines(text, node.width, fontSize, node.fontWeight, node.fontFamily);
+      maxWidth = lines.reduce((max, line) => Math.max(max, textWidth(line, fontSize, node.fontWeight, node.fontFamily)), 0);
+    } catch {
+      lines = text.split('\n');
+      maxWidth = node.width;
+    }
+    const textHeight = Math.max(fontSize, lines.length * fontSize * lineHeight);
+    // 对齐方式影响水平起点，统一换算回绝对坐标后再比较
+    left =
+      node.align === 'center'
+        ? node.x + node.width / 2 - maxWidth / 2
+        : node.align === 'right'
+          ? node.x + node.width - maxWidth
+          : node.x;
+    right = left + maxWidth;
+    top = node.y;
+    bottom = node.y + textHeight;
   }
-  const textHeight = Math.max(fontSize, lines.length * fontSize * lineHeight);
-  // 对齐方式影响水平起点，统一换算回绝对坐标后再比较
-  const left =
-    node.align === 'center'
-      ? node.x + node.width / 2 - maxWidth / 2
-      : node.align === 'right'
-        ? node.x + node.width - maxWidth
-        : node.x;
-  const right = left + maxWidth;
-  const top = node.y;
-  const bottom = node.y + textHeight;
 
   const tol = Math.max(1, page.width * 0.002);
   const outside: string[] = [];  if (left < page.x - tol) outside.push('左');

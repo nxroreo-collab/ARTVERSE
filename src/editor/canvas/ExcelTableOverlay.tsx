@@ -29,6 +29,7 @@ import {
   type CellRange,
 } from '../table-engine.ts';
 import type { View } from '../types.ts';
+import { useWindowDrag } from './useWindowDrag.ts';
 
 const QUICK_FILL_SWATCHES = ['#ffffff', '#f8fafc', '#fef3c7', '#dcfce7', '#dbeafe', '#f3e8ff', '#fee2e2', '#1e293b'];
 const HEADER_COL_H = 24;
@@ -55,6 +56,7 @@ export function ExcelTableOverlay({
   const rootRef = useRef<HTMLDivElement>(null);
   const cellInputRef = useRef<HTMLInputElement>(null);
   const formulaInputRef = useRef<HTMLInputElement>(null);
+  const startWindowDrag = useWindowDrag();
 
   const [anchor, setAnchor] = useState<CellCoord>({ r: 0, c: 0 });
   const [focus, setFocus] = useState<CellCoord>({ r: 0, c: 0 });
@@ -105,10 +107,35 @@ export function ExcelTableOverlay({
 
   const moveSelection = useCallback(
     (dr: number, dc: number, extend = false) => {
+      if (dr === 0 && dc === 0) return;
       const base = extend ? safeFocus : safeAnchor;
+      const baseMaster = node.cells[base.r]?.[base.c]?.mergedInto ?? base;
+      let r = base.r + dr;
+      let c = base.c + dc;
+      // 若仍在同一合并块内，沿方向跨出合并块，避免落入不可见从格
+      while (r >= 0 && r < rows && c >= 0 && c < cols) {
+        const cur = node.cells[r]?.[c];
+        const curMaster = cur?.mergedInto ?? { r, c };
+        if (curMaster.r === baseMaster.r && curMaster.c === baseMaster.c) {
+          r += dr;
+          c += dc;
+        } else {
+          break;
+        }
+      }
+      if (r < 0 || r >= rows || c < 0 || c >= cols) {
+        r = baseMaster.r;
+        c = baseMaster.c;
+      } else {
+        const landed = node.cells[r]?.[c];
+        if (landed?.mergedInto) {
+          r = landed.mergedInto.r;
+          c = landed.mergedInto.c;
+        }
+      }
       const next: CellCoord = {
-        r: Math.max(0, Math.min(rows - 1, base.r + dr)),
-        c: Math.max(0, Math.min(cols - 1, base.c + dc)),
+        r: Math.max(0, Math.min(rows - 1, r)),
+        c: Math.max(0, Math.min(cols - 1, c)),
       };
       if (extend) {
         setFocus(next);
@@ -117,7 +144,7 @@ export function ExcelTableOverlay({
         setFocus(next);
       }
     },
-    [cols, rows, safeAnchor, safeFocus],
+    [cols, node.cells, rows, safeAnchor, safeFocus],
   );
 
   // 弹窗打开或焦点位于表格覆盖层外部的输入控件时，不拦截全局键盘/粘贴事件
@@ -265,19 +292,17 @@ export function ExcelTableOverlay({
     const origWidths = [...node.colWidths];
     let latestWidths = origWidths;
 
-    const move = (ev: PointerEvent) => {
-      const dw = (ev.clientX - startX) / zoom;
-      const nextW = Math.max(12, r2(origW + dw));
-      latestWidths = origWidths.map((w, i) => (i === colIndex ? nextW : w));
-      onPatchLive({ colWidths: latestWidths, width: r2(latestWidths.reduce((a, b) => a + b, 0)) });
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      onPatch({ colWidths: latestWidths, width: r2(latestWidths.reduce((a, b) => a + b, 0)) }, '调整列宽');
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const dw = (ev.clientX - startX) / zoom;
+        const nextW = Math.max(12, r2(origW + dw));
+        latestWidths = origWidths.map((w, i) => (i === colIndex ? nextW : w));
+        onPatchLive({ colWidths: latestWidths, width: r2(latestWidths.reduce((a, b) => a + b, 0)) });
+      },
+      onUp: () => {
+        onPatch({ colWidths: latestWidths, width: r2(latestWidths.reduce((a, b) => a + b, 0)) }, '调整列宽');
+      },
+    });
   };
 
   // 拖拽调整行高
@@ -289,19 +314,17 @@ export function ExcelTableOverlay({
     const origHeights = [...node.rowHeights];
     let latestHeights = origHeights;
 
-    const move = (ev: PointerEvent) => {
-      const dh = (ev.clientY - startY) / zoom;
-      const nextH = Math.max(8, r2(origH + dh));
-      latestHeights = origHeights.map((h, i) => (i === rowIndex ? nextH : h));
-      onPatchLive({ rowHeights: latestHeights, height: r2(latestHeights.reduce((a, b) => a + b, 0)) });
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      onPatch({ rowHeights: latestHeights, height: r2(latestHeights.reduce((a, b) => a + b, 0)) }, '调整行高');
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const dh = (ev.clientY - startY) / zoom;
+        const nextH = Math.max(8, r2(origH + dh));
+        latestHeights = origHeights.map((h, i) => (i === rowIndex ? nextH : h));
+        onPatchLive({ rowHeights: latestHeights, height: r2(latestHeights.reduce((a, b) => a + b, 0)) });
+      },
+      onUp: () => {
+        onPatch({ rowHeights: latestHeights, height: r2(latestHeights.reduce((a, b) => a + b, 0)) }, '调整行高');
+      },
+    });
   };
 
   // 从屏幕坐标反查命中的单元格
@@ -344,15 +367,11 @@ export function ExcelTableOverlay({
     setAnchor(startCoord);
     setFocus(startCoord);
 
-    const move = (ev: PointerEvent) => {
-      setFocus(hitCellFromClient(ev.clientX, ev.clientY));
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        setFocus(hitCellFromClient(ev.clientX, ev.clientY));
+      },
+    });
   };
 
   // 拖拽 Excel 填充柄
@@ -363,34 +382,34 @@ export function ExcelTableOverlay({
     let latestTarget: CellRange = srcRange;
     setFillTarget(srcRange);
 
-    const move = (ev: PointerEvent) => {
-      const hit = hitCellFromClient(ev.clientX, ev.clientY);
-      const nextTarget: CellRange = {
-        r1: Math.min(srcRange.r1, hit.r),
-        c1: Math.min(srcRange.c1, hit.c),
-        r2: Math.max(srcRange.r2, hit.r),
-        c2: Math.max(srcRange.c2, hit.c),
-      };
-      latestTarget = nextTarget;
-      setFillTarget(nextTarget);
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setFillTarget(null);
-      if (
-        latestTarget.r1 !== srcRange.r1 ||
-        latestTarget.r2 !== srcRange.r2 ||
-        latestTarget.c1 !== srcRange.c1 ||
-        latestTarget.c2 !== srcRange.c2
-      ) {
-        onPatch(autoFillRange(node, srcRange, latestTarget), 'Excel 智能填充');
-        setAnchor({ r: latestTarget.r1, c: latestTarget.c1 });
-        setFocus({ r: latestTarget.r2, c: latestTarget.c2 });
-      }
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const hit = hitCellFromClient(ev.clientX, ev.clientY);
+        const nextTarget: CellRange = {
+          r1: Math.min(srcRange.r1, hit.r),
+          c1: Math.min(srcRange.c1, hit.c),
+          r2: Math.max(srcRange.r2, hit.r),
+          c2: Math.max(srcRange.c2, hit.c),
+        };
+        latestTarget = nextTarget;
+        setFillTarget(nextTarget);
+      },
+      onUp: () => {
+        if (
+          latestTarget.r1 !== srcRange.r1 ||
+          latestTarget.r2 !== srcRange.r2 ||
+          latestTarget.c1 !== srcRange.c1 ||
+          latestTarget.c2 !== srcRange.c2
+        ) {
+          onPatch(autoFillRange(node, srcRange, latestTarget), 'Excel 智能填充');
+          setAnchor({ r: latestTarget.r1, c: latestTarget.c1 });
+          setFocus({ r: latestTarget.r2, c: latestTarget.c2 });
+        }
+      },
+      onCleanup: () => {
+        setFillTarget(null);
+      },
+    });
   };
 
   // 一键自动求和（Excel Σ）

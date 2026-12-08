@@ -71,7 +71,7 @@ function replaceNodeSrc(node: SceneNode, map: Map<string, string>): SceneNode {
     const fill = replacePaintSrc(node.fill, map);
     if (fill !== node.fill) out = { ...out, fill } as SceneNode;
   }
-  if (node.type === 'image' && map.has(node.src)) {
+  if ((node.type === 'image' || node.type === 'raster') && node.src && map.has(node.src)) {
     out = { ...out, src: map.get(node.src) as string } as SceneNode;
   }
   const current = out;
@@ -97,7 +97,7 @@ function collectSources(doc: DesignDocument): Set<string> {
     if ((paint.kind === 'image' || paint.kind === 'pattern') && isInlineable(paint.src)) sources.add(paint.src);
   };
   const visit = (node: SceneNode) => {
-    if (node.type === 'image' && isInlineable(node.src)) sources.add(node.src);
+    if ((node.type === 'image' || node.type === 'raster') && node.src && isInlineable(node.src)) sources.add(node.src);
     if ('fill' in node) pushPaint(node.fill);
     if (node.type === 'group' || node.type === 'bool') node.children.forEach(visit);
   };

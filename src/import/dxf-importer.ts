@@ -5,6 +5,7 @@
  * - 自动翻转 CAD Y 轴（向上 → 画布向下）、物理单位换算（mm/cm/m/inch）、支持适应画板 / 1:1 真实物理尺寸 / 1:N 工程比例尺
  * - 与 src/export/dxf.ts 100% 双向往返兼容，CUTCONTOUR / 刀线图层自动赋予洋红刀版描边
  */
+import { escapeXml } from '../render/svg.ts';
 import {
   newId,
   unionBounds,
@@ -342,7 +343,6 @@ export function cleanCadText(raw: string): string {
     .replace(/%%[cC]/g, 'Ø')
     .replace(/%%[pP]/g, '±')
     .replace(/%%[uUoO]/g, '')
-    .replace(/\\[fFHCTQWAp][][^;]*;/g, '')
     .replace(/\\(?:f|F|H|C|T|Q|W|A|p|L|O)[^;{}]*;/g, '')
     .replace(/\\[LOlo]/g, '')
     .replace(/\\S([^;^#]*)[/#^]([^;]*);/g, '$1/$2')
@@ -401,6 +401,33 @@ function sampleBSpline(ctrlPts: Pt2[], knots: number[], degree: number, samples 
 }
 
 /** 按凸度 bulge 将单段圆弧离散为多点（用于在矩阵非等比缩放/块展开时保持精确几何） */
+function mapPolylineVertices(
+  rawVerts: PolyVertex[],
+  closed: boolean,
+  mat: Affine2D,
+  isUniformScale: boolean,
+): PolyVertex[] {
+  if (isUniformScale) {
+    return rawVerts.map((v) => {
+      const pt = applyMat(mat, v.x, v.y);
+      return { x: pt.x, y: pt.y, bulge: v.bulge };
+    });
+  }
+  const sampled: PolyVertex[] = [];
+  const total = closed ? rawVerts.length : rawVerts.length - 1;
+  const first = applyMat(mat, rawVerts[0].x, rawVerts[0].y);
+  sampled.push({ x: first.x, y: first.y, bulge: 0 });
+  for (let idx = 0; idx < total; idx++) {
+    const a = rawVerts[idx];
+    const b = rawVerts[(idx + 1) % rawVerts.length];
+    for (const pt of sampleBulgeArc(a, b, a.bulge)) {
+      const tp = applyMat(mat, pt.x, pt.y);
+      sampled.push({ x: tp.x, y: tp.y, bulge: 0 });
+    }
+  }
+  return sampled;
+}
+
 function sampleBulgeArc(p1: Pt2, p2: Pt2, bulge: number, steps = 16): Pt2[] {
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
@@ -516,38 +543,19 @@ function expandEntities(
       if (cur) rawVerts.push(cur);
       if (rawVerts.length < 2) continue;
 
-      if (isUniformScale) {
-        const mapped = rawVerts.map((v) => {
-          const pt = applyMat(mat, v.x, v.y);
-          return { x: pt.x, y: pt.y, bulge: v.bulge };
-        });
-        out.push({ kind: 'poly', layer, color, vertices: mapped, closed });
-      } else {
-        const sampled: PolyVertex[] = [];
-        const total = closed ? rawVerts.length : rawVerts.length - 1;
-        const first = applyMat(mat, rawVerts[0].x, rawVerts[0].y);
-        sampled.push({ x: first.x, y: first.y, bulge: 0 });
-        for (let idx = 0; idx < total; idx++) {
-          const a = rawVerts[idx];
-          const b = rawVerts[(idx + 1) % rawVerts.length];
-          for (const pt of sampleBulgeArc(a, b, a.bulge)) {
-            const tp = applyMat(mat, pt.x, pt.y);
-            sampled.push({ x: tp.x, y: tp.y, bulge: 0 });
-          }
-        }
-        out.push({ kind: 'poly', layer, color, vertices: sampled, closed });
-      }
+      out.push({ kind: 'poly', layer, color, vertices: mapPolylineVertices(rawVerts, closed, mat, isUniformScale), closed });
       continue;
     }
 
     if (ent.type === 'POLYLINE' && ent.vertices && ent.vertices.length >= 2) {
       const flags = Number.parseInt(getFirst(ent.pairs, 70) ?? '0', 10) || 0;
       const closed = (flags & 1) !== 0;
-      const verts: PolyVertex[] = ent.vertices.map((vp) => {
-        const pt = applyMat(mat, num(getFirst(vp, 10)), num(getFirst(vp, 20)));
-        return { x: pt.x, y: pt.y, bulge: isUniformScale ? num(getFirst(vp, 42)) : 0 };
-      });
-      out.push({ kind: 'poly', layer, color, vertices: verts, closed });
+      const rawVerts: PolyVertex[] = ent.vertices.map((vp) => ({
+        x: num(getFirst(vp, 10)),
+        y: num(getFirst(vp, 20)),
+        bulge: num(getFirst(vp, 42)),
+      }));
+      out.push({ kind: 'poly', layer, color, vertices: mapPolylineVertices(rawVerts, closed, mat, isUniformScale), closed });
       continue;
     }
 
@@ -1071,21 +1079,22 @@ export function renderDxfPreviewSvg(text: string, selectedLayers?: string[]): st
     includeText: true,
   });
 
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const els: string[] = [];
   for (const n of res.nodes) {
     if (n.type === 'path') {
       const fill = n.fill.kind === 'solid' ? n.fill.color : 'none';
       const stroke = n.stroke?.color ?? '#0f172a';
-      els.push(`<path transform="translate(${n.x} ${n.y})" d="${n.d}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" />`);
+      els.push(
+        `<path transform="translate(${n.x} ${n.y})" d="${escapeXml(n.d)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="1.2" />`,
+      );
     } else if (n.type === 'ellipse') {
       const stroke = n.stroke?.color ?? '#0f172a';
       els.push(
-        `<ellipse cx="${r2(n.x + n.width / 2)}" cy="${r2(n.y + n.height / 2)}" rx="${r2(n.width / 2)}" ry="${r2(n.height / 2)}" fill="none" stroke="${stroke}" stroke-width="1.2" />`,
+        `<ellipse cx="${r2(n.x + n.width / 2)}" cy="${r2(n.y + n.height / 2)}" rx="${r2(n.width / 2)}" ry="${r2(n.height / 2)}" fill="none" stroke="${escapeXml(stroke)}" stroke-width="1.2" />`,
       );
     } else if (n.type === 'text') {
       els.push(
-        `<text x="${n.x}" y="${r2(n.y + n.fontSize)}" font-size="${Math.max(8, Math.min(24, n.fontSize))}" fill="${n.color}" font-family="sans-serif">${esc(n.text.slice(0, 40))}</text>`,
+        `<text x="${n.x}" y="${r2(n.y + n.fontSize)}" font-size="${Math.max(8, Math.min(24, n.fontSize))}" fill="${escapeXml(n.color)}" font-family="sans-serif">${escapeXml(n.text.slice(0, 40))}</text>`,
       );
     }
   }

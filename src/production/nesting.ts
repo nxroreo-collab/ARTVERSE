@@ -18,6 +18,7 @@ import { cutPerimeter } from './geometry.ts';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const r4 = (v: number) => Math.round(v * 10000) / 10000;
+export const MAX_NESTING_PARTS = 2000;
 
 export interface SheetPreset {
   id: string;
@@ -182,25 +183,31 @@ class MaxRectsBin {
   }
 
   private prune(list: FreeRect[]): FreeRect[] {
-    const out: FreeRect[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i];
-      if (a.w < 0.5 || a.h < 0.5) continue;
-      let contained = false;
-      for (let j = 0; j < list.length; j++) {
-        if (i === j) continue;
-        const b = list[j];
-        if (
-          a.x >= b.x - 1e-6 &&
-          a.y >= b.y - 1e-6 &&
-          a.x + a.w <= b.x + b.w + 1e-6 &&
-          a.y + a.h <= b.y + b.h + 1e-6
-        ) {
-          contained = true;
+    const valid = list.filter((r) => r.w >= 0.5 && r.h >= 0.5);
+    const n = valid.length;
+    const removed = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (removed[i]) continue;
+      const a = valid[i];
+      const ax2 = a.x + a.w;
+      const ay2 = a.y + a.h;
+      for (let j = i + 1; j < n; j++) {
+        if (removed[j]) continue;
+        const b = valid[j];
+        const bx2 = b.x + b.w;
+        const by2 = b.y + b.h;
+        if (a.x >= b.x - 1e-6 && a.y >= b.y - 1e-6 && ax2 <= bx2 + 1e-6 && ay2 <= by2 + 1e-6) {
+          removed[i] = 1;
           break;
         }
+        if (b.x >= a.x - 1e-6 && b.y >= a.y - 1e-6 && bx2 <= ax2 + 1e-6 && by2 <= ay2 + 1e-6) {
+          removed[j] = 1;
+        }
       }
-      if (!contained) out.push(a);
+    }
+    const out: FreeRect[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!removed[i]) out.push(valid[i]);
     }
     return out;
   }
@@ -253,6 +260,9 @@ export function computeNesting(parts: NestingPart[], opts: NestingOptions): Nest
   for (const part of parts) {
     const qty = Math.max(1, Math.floor(part.quantity));
     totalParts += qty;
+    if (totalParts > MAX_NESTING_PARTS) {
+      throw new Error(`排料零件总数（${totalParts}）超过上限 ${MAX_NESTING_PARTS}，请分批排料`);
+    }
     const fitsNormal = part.widthMm <= usableW + 1e-6 && part.heightMm <= usableH + 1e-6;
     const fitsRotated = allowRotate && part.heightMm <= usableW + 1e-6 && part.widthMm <= usableH + 1e-6;
     if (part.widthMm <= 0 || part.heightMm <= 0 || (!fitsNormal && !fitsRotated)) {

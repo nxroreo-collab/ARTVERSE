@@ -237,6 +237,7 @@ export function resetPrefs(): void {
     }
   }
   applyTheme(DEFAULT_PREFS.theme);
+  applyUiPrefs(DEFAULT_PREFS);
 }
 
 /* ------------------------------------------------------------------ 主题 */
@@ -415,11 +416,17 @@ export function getShortcutDisplay(actionId: string, map?: Record<string, string
 /** 显示用格式化，如 `Ctrl+Shift+G`、`Delete`、`V` */
 export function formatShortcut(binding: string): string {
   if (typeof binding !== 'string' || binding.trim() === '') return '—';
-  const tokens = binding
+  let raw = binding.trim();
+  let trailingPlus = false;
+  if (raw.endsWith('+')) {
+    raw = raw.slice(0, -1);
+    trailingPlus = true;
+  }
+  const tokens = raw
     .split('+')
     .map((s) => s.trim())
     .filter(Boolean);
-  if (tokens.length === 0) return '—';
+  if (tokens.length === 0) return trailingPlus ? '+' : '—';
   const display: string[] = [];
   for (const token of tokens) {
     const lower = token.toLowerCase();
@@ -427,6 +434,11 @@ export function formatShortcut(binding: string): string {
     else if (lower === 'alt') display.push('Alt');
     else if (lower === 'shift') display.push('Shift');
     else display.push(token);
+  }
+  if (trailingPlus) {
+    const last = display[display.length - 1];
+    if (last === 'Num') display[display.length - 1] = 'Num+';
+    else display.push('+');
   }
   return display.join('+');
 }

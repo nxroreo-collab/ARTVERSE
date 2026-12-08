@@ -257,7 +257,7 @@ function paintValue(paint: Paint | undefined, ctx: RenderCtx, bbox: { width: num
     const safeSrc = escapeXml(safeImageHref(paint.src));
     const tile = repeat
       ? `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${safeSrc}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`
-      : `<pattern id="${id}" width="${num(w)}" height="${num(h)}" patternUnits="userSpaceOnUse"><image href="${safeSrc}" width="${num(w)}" height="${num(h)}" preserveAspectRatio="xMidYMid slice"/></pattern>`;
+      : `<pattern id="${id}" width="1" height="1" patternContentUnits="objectBoundingBox"><image href="${safeSrc}" width="1" height="1" preserveAspectRatio="xMidYMid slice"/></pattern>`;
     ctx.defs.push(tile);
     return `url(#${id})`;
   }
@@ -529,10 +529,27 @@ export function measureTextBlock(node: TextNode): { lines: number; height: numbe
   const pad = Math.max(0, node.padding ?? 0);
   if (node.direction === 'vertical') {
     const stepY = node.fontSize * node.lineHeight + (node.letterSpacing ?? 0);
-    const paras = node.text.split('\n');
-    const maxLen = Math.max(1, ...paras.map((p) => Array.from(p).length));
-    const height = Math.ceil(maxLen * stepY + pad * 2);
-    return { lines: paras.length, height, overflow: height - node.height };
+    const innerH = Math.max(1, node.height - pad * 2);
+    const wrap = node.wrap !== false;
+    const maxPerCol = wrap && innerH > stepY ? Math.max(1, Math.floor(innerH / stepY)) : Infinity;
+    const cols: number[] = [];
+    for (const para of node.text.split('\n')) {
+      const len = Array.from(para).length;
+      if (len === 0) {
+        cols.push(1);
+        continue;
+      }
+      if (maxPerCol === Infinity) {
+        cols.push(len);
+      } else {
+        for (let i = 0; i < len; i += maxPerCol) {
+          cols.push(Math.min(maxPerCol, len - i));
+        }
+      }
+    }
+    const maxColLen = Math.max(1, ...cols);
+    const height = Math.ceil(maxColLen * stepY + pad * 2);
+    return { lines: Math.max(1, cols.length), height, overflow: height - node.height };
   }
   const innerW = Math.max(1, node.width - pad * 2);
   const listStyle = node.listStyle ?? 'none';
@@ -588,6 +605,85 @@ function strokeAttrs(node: { stroke?: { color: string; width: number; dash?: num
     .join(' ');
 }
 
+function rectCornerPathD(x: number, y: number, w: number, h: number, radii: readonly number[]): string {
+  const maxR = Math.min(w, h) / 2;
+  const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(maxR, r)));
+  return [
+    `M ${num(x + tl)} ${num(y)}`,
+    `H ${num(x + w - tr)}`,
+    tr > 0 ? `A ${num(tr)} ${num(tr)} 0 0 1 ${num(x + w)} ${num(y + tr)}` : '',
+    `V ${num(y + h - br)}`,
+    br > 0 ? `A ${num(br)} ${num(br)} 0 0 1 ${num(x + w - br)} ${num(y + h)}` : '',
+    `H ${num(x + bl)}`,
+    bl > 0 ? `A ${num(bl)} ${num(bl)} 0 0 1 ${num(x)} ${num(y + h - bl)}` : '',
+    `V ${num(y + tl)}`,
+    tl > 0 ? `A ${num(tl)} ${num(tl)} 0 0 1 ${num(x + tl)} ${num(y)}` : '',
+    'Z',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function polygonPoints(node: { x: number; y: number; width: number; height: number; sides: number; innerRatio?: number }): string {
+  const cx = node.x + node.width / 2;
+  const cy = node.y + node.height / 2;
+  const rx = node.width / 2;
+  const ry = node.height / 2;
+  const sides = Math.max(3, node.sides);
+  const inner = node.innerRatio ?? 1;
+  const pts: string[] = [];
+  const total = inner >= 0.999 ? sides : sides * 2;
+  for (let i = 0; i < total; i++) {
+    const isInner = inner < 0.999 && i % 2 === 1;
+    const r = isInner ? inner : 1;
+    const angle = (Math.PI * 2 * i) / total - Math.PI / 2;
+    pts.push(`${num(cx + Math.cos(angle) * rx * r)},${num(cy + Math.sin(angle) * ry * r)}`);
+  }
+  return pts.join(' ');
+}
+
+function localPathTransform(node: { x: number; y: number; width: number; height: number; rotation?: number; skewX?: number; skewY?: number }): string {
+  const cx = node.width / 2;
+  const cy = node.height / 2;
+  const ops = [`translate(${num(node.x)} ${num(node.y)})`];
+  if (node.rotation) ops.push(`rotate(${num(node.rotation)} ${num(cx)} ${num(cy)})`);
+  if (node.skewX) ops.push(`translate(${num(cx)} ${num(cy)}) skewX(${num(node.skewX)}) translate(${num(-cx)} ${num(-cy)})`);
+  if (node.skewY) ops.push(`translate(${num(cx)} ${num(cy)}) skewY(${num(node.skewY)}) translate(${num(-cx)} ${num(-cy)})`);
+  return ops.join(' ');
+}
+
+/** 为 <clipPath> / <mask> 输出纯几何形状（不带重复 id，且不被 <g> 包裹） */
+function renderClipGeometry(node: SceneNode): string {
+  if (node.visible === false) return '';
+  switch (node.type) {
+    case 'rect': {
+      const w = Math.max(0, node.width);
+      const h = Math.max(0, node.height);
+      const radii = node.cornerRadii;
+      if (radii && radii.some((r) => r !== radii[0])) {
+        return `<path d="${rectCornerPathD(node.x, node.y, w, h, radii)}"${nodeTransform(node)}/>`;
+      }
+      const rx = radii ? radii[0] : (node.cornerRadius ?? 0);
+      return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(w)}" height="${num(h)}" rx="${num(rx)}"${nodeTransform(node)}/>`;
+    }
+    case 'ellipse':
+      return `<ellipse cx="${num(node.x + node.width / 2)}" cy="${num(node.y + node.height / 2)}" rx="${num(Math.abs(node.width) / 2)}" ry="${num(Math.abs(node.height) / 2)}"${nodeTransform(node)}/>`;
+    case 'polygon':
+      return `<polygon points="${polygonPoints(node)}"${nodeTransform(node)}/>`;
+    case 'path':
+      return `<path d="${escapeXml(node.d)}" transform="${localPathTransform(node)}"/>`;
+    case 'brushPath':
+      return `<path d="${escapeXml(node.outlineD || node.d)}" transform="${localPathTransform(node)}"/>`;
+    case 'group':
+    case 'bool':
+      return node.children.map(renderClipGeometry).join('');
+    default: {
+      const b = nodeBounds(node);
+      return `<rect x="${num(b.x)}" y="${num(b.y)}" width="${num(Math.max(0, b.width))}" height="${num(Math.max(0, b.height))}"${nodeTransform(node)}/>`;
+    }
+  }
+}
+
 function renderNode(node: SceneNode, ctx: RenderCtx): string {
   if (node.visible === false) return '';
   if (ctx.hiddenNodeId && node.id === ctx.hiddenNodeId) return '';
@@ -599,25 +695,7 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       const h = Math.max(0, node.height);
       const radii = node.cornerRadii;
       if (radii && radii.some((r) => r !== radii[0])) {
-        const maxR = Math.min(w, h) / 2;
-        const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(maxR, r)));
-        const x = node.x;
-        const y = node.y;
-        const d = [
-          `M ${num(x + tl)} ${num(y)}`,
-          `H ${num(x + w - tr)}`,
-          tr > 0 ? `A ${num(tr)} ${num(tr)} 0 0 1 ${num(x + w)} ${num(y + tr)}` : '',
-          `V ${num(y + h - br)}`,
-          br > 0 ? `A ${num(br)} ${num(br)} 0 0 1 ${num(x + w - br)} ${num(y + h)}` : '',
-          `H ${num(x + bl)}`,
-          bl > 0 ? `A ${num(bl)} ${num(bl)} 0 0 1 ${num(x)} ${num(y + h - bl)}` : '',
-          `V ${num(y + tl)}`,
-          tl > 0 ? `A ${num(tl)} ${num(tl)} 0 0 1 ${num(x + tl)} ${num(y)}` : '',
-          'Z',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        return `<path d="${d}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+        return `<path d="${rectCornerPathD(node.x, node.y, w, h, radii)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
       }
       const rx = radii ? radii[0] : (node.cornerRadius ?? 0);
       return `<rect x="${num(node.x)}" y="${num(node.y)}" width="${num(w)}" height="${num(h)}" rx="${num(rx)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
@@ -632,35 +710,19 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       return `<line x1="${num(node.x)}" y1="${num(y1)}" x2="${num(node.x + node.width)}" y2="${num(y2)}" ${strokeAttrs(node)} stroke-linecap="round" ${nodeCommonAttrs(node, ctx)}/>`;
     }
     case 'polygon': {
-      const cx = node.x + node.width / 2;
-      const cy = node.y + node.height / 2;
-      const rx = node.width / 2;
-      const ry = node.height / 2;
-      const sides = Math.max(3, node.sides);
-      const inner = node.innerRatio ?? 1;
-      const pts: string[] = [];
-      const total = inner >= 0.999 ? sides : sides * 2;
-      for (let i = 0; i < total; i++) {
-        const isInner = inner < 0.999 && i % 2 === 1;
-        const r = isInner ? inner : 1;
-        const angle = (Math.PI * 2 * i) / total - Math.PI / 2;
-        pts.push(`${num(cx + Math.cos(angle) * rx * r)},${num(cy + Math.sin(angle) * ry * r)}`);
-      }
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
-      return `<polygon points="${pts.join(' ')}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
+      return `<polygon points="${polygonPoints(node)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx)}/>`;
     }
     case 'path': {
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
       // 路径记录在自身坐标系里，通过 translate 落到页面位置。
       // id 必须输出：沿路径文字用 `href="#<pathId>"` 引用它，缺 id 会导致引用断链。
-      const skew = `${node.skewX ? ` skewX(${num(node.skewX)})` : ''}${node.skewY ? ` skewY(${num(node.skewY)})` : ''}`;
-      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}${skew}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx, false)}/>`;
+      return `<path id="${escapeXml(node.id)}" d="${escapeXml(node.d)}" transform="${localPathTransform(node)}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx, false)}/>`;
     }
     case 'brushPath': {
       const fill = paintValue(node.fill, ctx, { width: node.width, height: node.height });
       const drawD = node.outlineD || node.d;
-      const skew = `${node.skewX ? ` skewX(${num(node.skewX)})` : ''}${node.skewY ? ` skewY(${num(node.skewY)})` : ''}`;
-      const tf = `translate(${num(node.x)} ${num(node.y)})${node.rotation ? ` rotate(${num(node.rotation)} ${num(node.width / 2)} ${num(node.height / 2)})` : ''}${skew}`;
+      const tf = localPathTransform(node);
       if (node.outlineD) {
         return `<path id="${escapeXml(node.id)}" d="${escapeXml(drawD)}" transform="${tf}" fill="${fill}" ${strokeAttrs(node)} ${nodeCommonAttrs(node, ctx, false)}/>`;
       }
@@ -753,30 +815,36 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
       return `<g ${nodeCommonAttrs(node, ctx)}>${parts.join('')}</g>`;
     }
     case 'bool': {
-      const kids = node.children.map((c) => renderNode(c, ctx)).join('');
       const first = node.children[0];
       if (!first) return '';
       const rest = node.children.slice(1);
-      if (rest.length === 0) return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
-
-      if (node.op === 'union') {
+      if (rest.length === 0 || node.op === 'union') {
+        const kids = node.children.map((c) => renderNode(c, ctx)).join('');
         return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
       }
       if (node.op === 'intersect') {
         const clipId = nextId(ctx, 'bi');
-        ctx.defs.push(`<clipPath id="${clipId}">${rest.map((c) => renderNode(c, ctx)).join('')}</clipPath>`);
+        ctx.defs.push(`<clipPath id="${clipId}">${rest.map(renderClipGeometry).join('')}</clipPath>`);
         return `<g ${nodeCommonAttrs(node, ctx)}><g clip-path="url(#${clipId})">${renderNode(first, ctx)}</g></g>`;
       }
       if (node.op === 'subtract') {
         const maskId = nextId(ctx, 'bs');
-        const holes = rest.map((c) => `<g fill="black" stroke="black">${renderNode(c, ctx)}</g>`).join('');
+        const holes = rest.map((c) => `<g fill="black" stroke="black">${renderClipGeometry(c)}</g>`).join('');
         ctx.defs.push(
           `<mask id="${maskId}" maskUnits="userSpaceOnUse"><rect x="-100000" y="-100000" width="200000" height="200000" fill="white"/>${holes}</mask>`,
         );
         return `<g ${nodeCommonAttrs(node, ctx)}><g mask="url(#${maskId})">${renderNode(first, ctx)}</g></g>`;
       }
-      // exclude：双向差集
-      return `<g ${nodeCommonAttrs(node, ctx)}>${kids}</g>`;
+      // exclude：双向差集（A\B 与 B\A 组合）
+      const maskFirstId = nextId(ctx, 'be1');
+      const maskRestId = nextId(ctx, 'be2');
+      const restHoles = rest.map((c) => `<g fill="black" stroke="black">${renderClipGeometry(c)}</g>`).join('');
+      const firstHole = `<g fill="black" stroke="black">${renderClipGeometry(first)}</g>`;
+      ctx.defs.push(
+        `<mask id="${maskFirstId}" maskUnits="userSpaceOnUse"><rect x="-100000" y="-100000" width="200000" height="200000" fill="white"/>${restHoles}</mask>`,
+        `<mask id="${maskRestId}" maskUnits="userSpaceOnUse"><rect x="-100000" y="-100000" width="200000" height="200000" fill="white"/>${firstHole}</mask>`,
+      );
+      return `<g ${nodeCommonAttrs(node, ctx)}><g mask="url(#${maskFirstId})">${renderNode(first, ctx)}</g><g mask="url(#${maskRestId})">${rest.map((c) => renderNode(c, ctx)).join('')}</g></g>`;
     }
     case 'text':
       return `<g ${nodeCommonAttrs(node, ctx)}>${renderText(node, ctx)}</g>`;
@@ -820,7 +888,7 @@ function renderNode(node: SceneNode, ctx: RenderCtx): string {
         // 专业剪贴蒙版（对齐 CDR PowerClip / AI Clipping Mask）：以底层容器节点（children[0]）精确裁剪上层内容
         const clipId = nextId(ctx, 'gc');
         const maskNode = node.children[0];
-        ctx.defs.push(`<clipPath id="${clipId}">${renderNode(maskNode, ctx)}</clipPath>`);
+        ctx.defs.push(`<clipPath id="${clipId}">${renderClipGeometry(maskNode)}</clipPath>`);
         const baseMarkup = renderNode(maskNode, ctx);
         const clippedKids = node.children
           .slice(1)

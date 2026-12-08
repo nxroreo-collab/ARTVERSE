@@ -1,37 +1,65 @@
 /**
  * 工作区访问口令门禁：
- * - 口令保护关闭时完全透明零阻塞；
- * - 口令保护开启且当前设备未通过验证时，展示简洁的解锁界面（不影响 /share/:token 免登录看稿页）；
- * - 监听全局 artverse:auth-required 事件，会话过期/被注销时自动重新弹出解锁页。
+ * - 由外层单一 AuthProvider 维护认证状态，避免工作台与编辑器切换时重复鉴权与整屏闪烁；
+ * - 监听 artverse:auth-required 与跨标签页 storage('artverse:auth-sync') 事件，登出/过期即时锁屏；
+ * - getAuthStatus() 网络异常时展示带重试按钮的错误态，不 Fail-Open 放行。
  */
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { LogoLockup } from './Logo.tsx';
 import { Icon, Loading } from './ui.tsx';
 import { getAuthStatus, loginWithPasscode, type AuthStatusDto } from '../api.ts';
 
-export function AuthGate({ children }: { children: ReactNode }) {
+export const AUTH_SYNC_KEY = 'artverse:auth-sync';
+
+export function emitAuthSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTH_SYNC_KEY, String(Date.now()));
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+interface AuthContextValue {
+  status: AuthStatusDto | null;
+  checking: boolean;
+  networkError: string | null;
+  refresh: () => Promise<void>;
+  setAuthenticatedStatus: (next: AuthStatusDto) => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatusDto | null>(null);
   const [checking, setChecking] = useState(true);
-  const [passcode, setPasscode] = useState('');
-  const [label, setLabel] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [networkError, setNetworkError] = useState<string | null>(null);
 
-  const check = useCallback(async () => {
+  const refresh = useCallback(async () => {
+    setChecking(true);
+    setNetworkError(null);
     try {
       const next = await getAuthStatus();
       setStatus(next);
-      setError(null);
-    } catch {
-      // 后端离线或网络瞬断时不强行卡死界面，交由页面自身展示离线状态
-      setStatus({ mode: 'off', hasPasscode: false, authenticated: true, session: null });
+    } catch (err) {
+      setNetworkError(err instanceof Error ? err.message : '无法连接到绘界服务');
     } finally {
       setChecking(false);
     }
   }, []);
 
   useEffect(() => {
-    void check();
+    void refresh();
+
     const onAuthRequired = () => {
       setStatus((prev) => ({
         mode: 'passcode',
@@ -39,11 +67,54 @@ export function AuthGate({ children }: { children: ReactNode }) {
         authenticated: false,
         session: prev?.session ?? null,
       }));
+      setNetworkError(null);
       setChecking(false);
     };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === AUTH_SYNC_KEY) {
+        void refresh();
+      }
+    };
+
     window.addEventListener('artverse:auth-required', onAuthRequired);
-    return () => window.removeEventListener('artverse:auth-required', onAuthRequired);
-  }, [check]);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('artverse:auth-required', onAuthRequired);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [refresh]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      status,
+      checking,
+      networkError,
+      refresh,
+      setAuthenticatedStatus: (next) => {
+        setStatus(next);
+        setNetworkError(null);
+        setChecking(false);
+      },
+    }),
+    [status, checking, networkError, refresh],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function AuthGate({ children }: { children: ReactNode }) {
+  const ctx = useContext(AuthContext);
+  const [passcode, setPasscode] = useState('');
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!ctx) {
+    throw new Error('AuthGate 必须在 AuthProvider 内使用');
+  }
+
+  const { status, checking, networkError, refresh, setAuthenticatedStatus } = ctx;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -58,7 +129,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       await loginWithPasscode(code, label.trim() || undefined);
       setPasscode('');
       const refreshed = await getAuthStatus();
-      setStatus(refreshed);
+      setAuthenticatedStatus(refreshed);
+      emitAuthSync();
     } catch (err) {
       setError(err instanceof Error ? err.message : '验证失败，请重试');
     } finally {
@@ -66,10 +138,27 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   };
 
-  if (checking) {
+  if (checking && !status) {
     return (
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--c-bg)' }}>
         <Loading text="正在连接绘界工作区…" />
+      </div>
+    );
+  }
+
+  if (networkError && !status) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 20, background: 'var(--c-bg)' }}>
+        <div className="card" style={{ width: '100%', maxWidth: 420, padding: 28, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <LogoLockup size={36} />
+          <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--c-ink)' }}>无法连接到绘界服务</div>
+          <div className="hint" style={{ lineHeight: 1.6 }}>
+            {networkError}。请确认本地服务已启动且网络连接正常后重试。
+          </div>
+          <button type="button" className="btn btn-primary" onClick={() => void refresh()} style={{ justifyContent: 'center' }}>
+            <Icon name="refresh" size={15} /> 重试连接
+          </button>
+        </div>
       </div>
     );
   }

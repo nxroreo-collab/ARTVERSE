@@ -5,9 +5,9 @@
  * - 分享链接带 comment 权限时可点击画面任意位置留批注；
  * - 链接过期 / 被撤销 / 不存在时显示友好提示，不白屏。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent, ReactNode } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
 import { DocumentPreview } from '../components/SvgRenderer.tsx';
@@ -79,8 +79,10 @@ export function ShareView() {
   const [author, setAuthor] = useState('');
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!token) {
       setError('链接缺少 token');
       setLoading(false);
@@ -89,18 +91,23 @@ export function ShareView() {
     setLoading(true);
     try {
       const data = await getSharedView(token);
+      if (seq !== loadSeqRef.current) return;
       setView(data);
       setError(null);
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setView(null);
       setError(e instanceof Error ? e.message : '加载失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [token]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [load]);
 
   const doc = view?.design.document;
@@ -194,9 +201,9 @@ export function ShareView() {
                 <button className="btn btn-sm" onClick={() => void load()}>
                   重试
                 </button>
-                <a className="btn btn-sm btn-primary" href="/">
+                <Link className="btn btn-sm btn-primary" to="/">
                   返回首页
-                </a>
+                </Link>
               </div>
             }
           />

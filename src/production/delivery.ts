@@ -25,7 +25,18 @@ function splitNodes(nodes: SceneNode[], cuts: SceneNode[]): SceneNode[] {
     }
     if (n.type === 'text') {
       if (!n.text.trim()) continue;
-      if (n.pathId || n.runs?.length || n.italic || n.paragraphSpacing || n.underline)
+      if (
+        n.pathId ||
+        n.runs?.length ||
+        n.italic ||
+        n.paragraphSpacing ||
+        n.underline ||
+        n.strikethrough ||
+        n.direction === 'vertical' ||
+        (n.listStyle && n.listStyle !== 'none') ||
+        n.padding ||
+        (n.verticalAlign && n.verticalAlign !== 'top')
+      )
         throw Error(n.name + '：此文字样式请先在编辑器转曲并校对');
       if (
         measureTextBlock(n).overflow > 0.01 ||

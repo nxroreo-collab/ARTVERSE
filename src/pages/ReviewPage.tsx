@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { Design, DesignVersion } from '../shared/api-types.ts';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import { contentBounds } from '../shared/design-schema.ts';
@@ -171,9 +171,9 @@ export function ReviewPage() {
           title="设计不存在或已删除"
           desc={error ?? '检查一下链接是否完整，或者回到项目列表重新进入。'}
           action={
-            <a className="btn btn-sm btn-primary" href="/projects">
+            <Link className="btn btn-sm btn-primary" to="/projects">
               返回项目列表
-            </a>
+            </Link>
           }
         />
       </div>
@@ -899,8 +899,10 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
     }
   }
 
+  const normalizedShareOrigin = shareOrigin.replace(/\/+$/, '');
+
   async function copyLink(url: string) {
-    const absolute = url.startsWith('http') ? url : `${shareOrigin}${url}`;
+    const absolute = url.startsWith('http') ? url : `${normalizedShareOrigin}${url}`;
     const copied = await copyText(absolute);
     if (copied) {
       toast('链接已复制', 'ok');
@@ -963,7 +965,7 @@ function ShareDialog({ designId, onClose }: { designId: string; onClose: () => v
           <div className="card" style={{ padding: 12, background: 'var(--brand-weak)', borderColor: 'color-mix(in srgb, var(--c-brand) 42%, transparent)' }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>链接已生成（明文只显示这一次）</div>
             <div className="inline">
-              <input className="input" readOnly value={`${shareOrigin}${created.url}`} onFocus={(e) => e.currentTarget.select()} />
+              <input className="input" readOnly value={`${normalizedShareOrigin}${created.url}`} onFocus={(e) => e.currentTarget.select()} />
               <button className="btn btn-primary" onClick={() => void copyLink(created.url)}>
                 <Icon name="copy" size={13} /> 复制
               </button>

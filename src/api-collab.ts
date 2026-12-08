@@ -7,50 +7,8 @@
  */
 import type { Design, DesignVersion } from './shared/api-types.ts';
 import type { DesignDocument } from './shared/design-schema.ts';
-import { ApiError } from './api.ts';
+import { API_BASE, qs, request, seg } from './lib/http.ts';
 
-const BASE = '/api';
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (res.status === 204) return undefined as T;
-
-  const text = await res.text();
-  let payload: unknown = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = null;
-    }
-  }
-
-  if (!res.ok) {
-    const err = (payload as { error?: { code?: string; message?: string } } | null)?.error;
-    if (res.status === 401 && !path.startsWith('/shared/') && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('artverse:auth-required'));
-    }
-    throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `请求失败（${res.status}）`);
-  }
-  return (payload as { data: T }).data;
-}
-
-function qs(params: Record<string, string | number | undefined | null>): string {
-  const parts = Object.entries(params)
-    .filter(([, v]) => v !== undefined && v !== null && v !== '')
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
-  return parts.length ? `?${parts.join('&')}` : '';
-}
-
-const seg = (v: string) => encodeURIComponent(v);
 const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
 const patch = (body: unknown): RequestInit => ({ method: 'PATCH', body: JSON.stringify(body) });
 
@@ -251,4 +209,4 @@ export const restoreVersion = (designId: string, versionId: string) =>
   request<DesignVersion>(`/designs/${seg(designId)}/versions/${seg(versionId)}/restore`, { method: 'POST' });
 
 /** 交付包是二进制接口，不能走 JSON 包络；直接当下载地址用 */
-export const packageDownloadUrl = (designId: string) => `${BASE}/designs/${seg(designId)}/package`;
+export const packageDownloadUrl = (designId: string) => `${API_BASE}/designs/${seg(designId)}/package`;

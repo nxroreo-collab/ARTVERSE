@@ -11,7 +11,18 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CANVAS_PRESETS } from '../shared/design-schema.ts';
-import { getAiConfig, listBrands, saveAiConfig, type AiConfigDto } from '../api.ts';
+import {
+  downloadBackupArchive,
+  getAiConfig,
+  getHealth,
+  getSystemFonts,
+  getWorkbench,
+  listBrands,
+  resetWorkspace,
+  restoreBackupArchive,
+  saveAiConfig,
+  type AiConfigDto,
+} from '../api.ts';
 import { CustomSelect, Icon, Modal, Seg, useDialog, useToast } from '../components/ui.tsx';
 import { deletePreset, loadPresets } from '../export/presets.ts';
 import type { ExportPreset } from '../export/types.ts';
@@ -57,7 +68,6 @@ import {
   VALID_TABS,
   errText,
   inspectLocalStorageCache,
-  readErrorMessage,
   type HealthInfo,
   type SettingsTab,
   type SystemFontItem,
@@ -206,37 +216,51 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
   const [exportPresets, setExportPresets] = useState<ExportPreset[]>(() => loadPresets());
   const [fonts, setFonts] = useState<SystemFontItem[]>([]);
   const [fontsLoading, setFontsLoading] = useState(false);
+  const [fontsError, setFontsError] = useState<string | null>(null);
   const [fontQuery, setFontQuery] = useState('');
 
   const loadSystemFonts = useCallback(async () => {
     setFontsLoading(true);
+    setFontsError(null);
     try {
-      const res = await fetch('/api/fonts');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const payload = (await res.json()) as { data?: SystemFontItem[] };
-      setFonts(payload.data ?? []);
-    } catch {
+      const list = await getSystemFonts<SystemFontItem[]>();
+      setFonts(Array.isArray(list) ? list : []);
+    } catch (e) {
       setFonts([]);
+      setFontsError(errText(e));
     } finally {
       setFontsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'export' && fonts.length === 0) void loadSystemFonts();
-  }, [activeTab, fonts.length, loadSystemFonts]);
+    if (activeTab === 'export' && fonts.length === 0 && !fontsLoading && !fontsError) {
+      void loadSystemFonts();
+    }
+  }, [activeTab, fonts.length, fontsLoading, fontsError, loadSystemFonts]);
 
   /* ---------------- AI 网关状态 ---------------- */
 
   const [aiCfg, setAiCfg] = useState<AiConfigDto | null>(null);
+  const [aiCfgError, setAiCfgError] = useState<string | null>(null);
   const [aiKeyDraft, setAiKeyDraft] = useState('');
   const [aiSaving, setAiSaving] = useState(false);
 
-  useEffect(() => {
-    if (activeTab === 'ai' && !aiCfg) {
-      getAiConfig().then(setAiCfg).catch(() => {});
+  const loadAiConfig = useCallback(async () => {
+    setAiCfgError(null);
+    try {
+      const cfg = await getAiConfig();
+      setAiCfg(cfg);
+    } catch (e) {
+      setAiCfgError(errText(e));
     }
-  }, [activeTab, aiCfg]);
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'ai' && !aiCfg && !aiCfgError) {
+      void loadAiConfig();
+    }
+  }, [activeTab, aiCfg, aiCfgError, loadAiConfig]);
 
   const handleSaveAi = async () => {
     if (!aiCfg) return;
@@ -287,20 +311,15 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
 
   const refreshDiagnostics = useCallback(async () => {
     try {
-      const res = await fetch('/api/health');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const payload = (await res.json()) as { data?: HealthInfo };
-      setHealth(payload.data ?? null);
+      const h = await getHealth<HealthInfo>();
+      setHealth(h ?? null);
       setHealthFailed(false);
     } catch {
       setHealthFailed(true);
     }
     try {
-      const res = await fetch('/api/workbench');
-      if (res.ok) {
-        const payload = (await res.json()) as { data?: { stats?: WorkbenchStats } };
-        setStats(payload.data?.stats ?? null);
-      }
+      const wb = await getWorkbench();
+      setStats(wb?.stats ?? null);
     } catch {
       /* ignore */
     }
@@ -310,19 +329,29 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
     setCacheInfo(inspectLocalStorageCache());
   }, []);
 
+  const diagnosticsLoadedRef = useRef(false);
   useEffect(() => {
-    void refreshDiagnostics();
-  }, [refreshDiagnostics]);
+    if ((activeTab === 'data' || activeTab === 'about') && !diagnosticsLoadedRef.current) {
+      diagnosticsLoadedRef.current = true;
+      void refreshDiagnostics();
+    }
+  }, [activeTab, refreshDiagnostics]);
 
   const downloadBackup = async () => {
     setBusy('backup');
     try {
-      const res = await fetch('/api/backup');
-      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const res = await downloadBackupArchive();
       const blob = await res.blob();
       const disposition = res.headers.get('content-disposition') ?? '';
       const matched = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-      const filename = matched ? decodeURIComponent(matched[1]) : `artverse-backup-${Date.now()}.zip`;
+      let filename = `artverse-backup-${Date.now()}.zip`;
+      if (matched) {
+        try {
+          filename = decodeURIComponent(matched[1]);
+        } catch {
+          filename = matched[1] || filename;
+        }
+      }
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -360,15 +389,9 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
     setBusy('restore');
     try {
       const buffer = await file.arrayBuffer();
-      const res = await fetch('/api/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/zip' },
-        body: buffer,
-      });
-      const payload = (await res.json().catch(() => null)) as { data?: { message?: string }; error?: { message?: string } } | null;
-      if (!res.ok) throw new Error(payload?.error?.message ?? `HTTP ${res.status}`);
+      const data = await restoreBackupArchive(buffer);
       setPendingRestore(null);
-      setRestartNote(payload?.data?.message ?? t('settings.restore.needRestart'));
+      setRestartNote(data?.message ?? t('settings.restore.needRestart'));
       toast(t('settings.restore.done'), 'ok');
       void refreshDiagnostics();
     } catch (e) {
@@ -381,12 +404,10 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
   const confirmReset = async () => {
     setBusy('reset');
     try {
-      const res = await fetch('/api/reset', { method: 'POST' });
-      const payload = (await res.json().catch(() => null)) as { data?: { message?: string }; error?: { message?: string } } | null;
-      if (!res.ok) throw new Error(payload?.error?.message ?? `HTTP ${res.status}`);
+      const data = await resetWorkspace();
       setResetOpen(false);
       setResetInput('');
-      setRestartNote(payload?.data?.message ?? t('settings.reset.needRestart'));
+      setRestartNote(data?.message ?? t('settings.reset.needRestart'));
       toast(t('settings.reset.done'), 'ok');
       void refreshDiagnostics();
     } catch (e) {
@@ -1155,7 +1176,16 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
                   style={{ marginBottom: 10, maxWidth: 380 }}
                 />
                 {fonts.length === 0 ? (
-                  <div className="hint">{fontsLoading ? '正在读取本机字体目录…' : '未读取到字体列表，请确认本地服务已运行。'}</div>
+                  fontsError ? (
+                    <div className="hint" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ color: 'var(--c-danger)' }}>字体列表加载失败：{fontsError}</span>
+                      <button type="button" className="btn btn-sm" onClick={() => void loadSystemFonts()}>
+                        重试
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="hint">{fontsLoading ? '正在读取本机字体目录…' : '未读取到字体列表，请确认本地服务已运行。'}</div>
+                  )
                 ) : (
                   <div className="settings-font-list">
                     {filteredFonts.map((f) => (
@@ -1348,6 +1378,13 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
                       </div>
                     </Row>
                   </>
+                ) : aiCfgError ? (
+                  <div className="hint" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ color: 'var(--c-danger)' }}>AI 网关配置加载失败：{aiCfgError}</span>
+                    <button type="button" className="btn btn-sm" onClick={() => void loadAiConfig()}>
+                      重试
+                    </button>
+                  </div>
                 ) : (
                   <div className="hint">正在读取 AI 网关配置…</div>
                 )}
@@ -1355,13 +1392,13 @@ export function Settings({ embedded = false, defaultTab, onEditorPrefsChange, on
 
               <Section title="智能与生态快捷入口" desc="快速前往品牌规范管理、AI 整稿生成工坊与开放平台 API 密钥台。">
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <Link className="btn" to="/ai">
+                  <Link className="btn" to="/ai" onClick={() => onClose?.()}>
                     <Icon name="sparkles" size={15} /> 打开 AI 设计工坊
                   </Link>
-                  <Link className="btn" to="/brand">
+                  <Link className="btn" to="/brand" onClick={() => onClose?.()}>
                     <Icon name="palette" size={15} /> 管理品牌中心规范
                   </Link>
-                  <Link className="btn" to="/openapi">
+                  <Link className="btn" to="/openapi" onClick={() => onClose?.()}>
                     <Icon name="plug" size={15} /> 管理开放平台 API Key
                   </Link>
                 </div>

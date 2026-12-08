@@ -10,6 +10,8 @@ import type { Paint, PathNode, Rect, SceneNode, Stroke } from '../shared/design-
 import { newId, scaleNode, translateNode, unionBounds } from '../shared/design-schema.ts';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
+const MAX_SVG_DEPTH = 8;
+const MAX_SVG_NODES = 10_000;
 
 interface InheritedStyle {
   fill: string;
@@ -58,6 +60,7 @@ function parseSimpleSvgXml(raw: string): XmlEl | null {
   const stack: XmlEl[] = [root];
   const tokenRe = /<(\/?)([a-zA-Z0-9:_-]+)([^>]*?)(\/?)>|([^<]+)/g;
   let m: RegExpExecArray | null;
+  let parsedCount = 0;
 
   while ((m = tokenRe.exec(cleaned))) {
     const [, closing, tagRaw, attrStr, selfClose, textContent] = m;
@@ -75,10 +78,14 @@ function parseSimpleSvgXml(raw: string): XmlEl | null {
       }
       continue;
     }
+    if (parsedCount >= MAX_SVG_NODES) break;
+    parsedCount += 1;
     const attrs = parseAttrs(attrStr || '');
     const el: XmlEl = { tag, attrs, children: [], text: '' };
-    top.children.push(el);
-    if (!selfClose) stack.push(el);
+    // 解析嵌套深度超过 MAX_SVG_DEPTH 时展平到当前允许的最深容器，避免深层递归爆栈
+    const parent = stack.length > MAX_SVG_DEPTH + 1 ? stack[MAX_SVG_DEPTH + 1] : top;
+    parent.children.push(el);
+    if (!selfClose && stack.length <= MAX_SVG_DEPTH + 1) stack.push(el);
   }
   return root.children.find((c) => c.tag === 'svg') ?? root.children[0] ?? null;
 }
@@ -233,13 +240,29 @@ function normalizePathToNode(
   }
 }
 
-function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
+interface ConvertCtx {
+  depth: number;
+  count: number;
+}
+
+function applyUnwrappedOpacity(nodes: SceneNode[], groupOpacity: number): SceneNode[] {
+  if (groupOpacity >= 1) return nodes;
+  return nodes.map((n) => ({
+    ...n,
+    opacity: r2((n.opacity ?? 1) * groupOpacity),
+  }));
+}
+
+function convertElement(el: XmlEl, parent: InheritedStyle, ctx: ConvertCtx): SceneNode[] {
+  if (ctx.count >= MAX_SVG_NODES) return [];
+
   const tf = parseTransform(el.attrs.transform, parent);
+  const selfOpacity = el.attrs.opacity ? Math.max(0, Math.min(1, numAttr(el.attrs, 'opacity', 1))) : 1;
   const style: InheritedStyle = {
     fill: el.attrs.fill ?? parent.fill,
     stroke: el.attrs.stroke ?? parent.stroke,
     strokeWidth: el.attrs['stroke-width'] ? numAttr(el.attrs, 'stroke-width', parent.strokeWidth) : parent.strokeWidth,
-    opacity: el.attrs.opacity ? parent.opacity * Math.max(0, Math.min(1, numAttr(el.attrs, 'opacity', 1))) : parent.opacity,
+    opacity: parent.opacity * selfOpacity,
     fontSize: el.attrs['font-size'] ? numAttr(el.attrs, 'font-size', parent.fontSize) : parent.fontSize,
     fontFamily: el.attrs['font-family'] ?? parent.fontFamily,
     ...tf,
@@ -250,9 +273,15 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
   const opacity = style.opacity < 1 ? { opacity: r2(style.opacity) } : {};
 
   if (el.tag === 'svg' || el.tag === 'g') {
+    const childStyle: InheritedStyle = { ...style, opacity: 1 };
+    const nextDepth = el.tag === 'g' ? ctx.depth + 1 : ctx.depth;
     const children: SceneNode[] = [];
-    for (const c of el.children) children.push(...convertElement(c, style));
-    if (el.tag === 'g' && children.length >= 2) {
+    for (const c of el.children) {
+      if (ctx.count >= MAX_SVG_NODES) break;
+      children.push(...convertElement(c, childStyle, { ...ctx, depth: nextDepth }));
+    }
+    if (el.tag === 'g' && children.length >= 2 && ctx.depth < MAX_SVG_DEPTH) {
+      ctx.count += 1;
       const b = unionBounds(children) ?? { x: 0, y: 0, width: 10, height: 10 };
       return [
         {
@@ -268,13 +297,14 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
         },
       ];
     }
-    return children;
+    return applyUnwrappedOpacity(children, style.opacity);
   }
 
   if (el.tag === 'rect') {
     const w = numAttr(el.attrs, 'width') * Math.abs(style.sx);
     const h = numAttr(el.attrs, 'height') * Math.abs(style.sy);
     if (w <= 0 || h <= 0) return [];
+    ctx.count += 1;
     const rx = numAttr(el.attrs, 'rx') * Math.abs(style.sx);
     return [
       {
@@ -297,6 +327,7 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
     const rx = (el.tag === 'circle' ? numAttr(el.attrs, 'r') : numAttr(el.attrs, 'rx')) * Math.abs(style.sx);
     const ry = (el.tag === 'circle' ? numAttr(el.attrs, 'r') : numAttr(el.attrs, 'ry')) * Math.abs(style.sy);
     if (rx <= 0 || ry <= 0) return [];
+    ctx.count += 1;
     const cx = numAttr(el.attrs, 'cx') * style.sx + style.tx;
     const cy = numAttr(el.attrs, 'cy') * style.sy + style.ty;
     return [
@@ -320,6 +351,10 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
     const y1 = numAttr(el.attrs, 'y1') * style.sy + style.ty;
     const x2 = numAttr(el.attrs, 'x2') * style.sx + style.tx;
     const y2 = numAttr(el.attrs, 'y2') * style.sy + style.ty;
+    const w = r2(Math.abs(x2 - x1));
+    const h = r2(Math.abs(y2 - y1));
+    if (w === 0 && h === 0) return [];
+    ctx.count += 1;
     const left = Math.min(x1, x2);
     const top = Math.min(y1, y2);
     const dir = (x2 - x1) * (y2 - y1) < 0 ? 'trbl' : 'tlbr';
@@ -330,8 +365,8 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
         name,
         x: r2(left),
         y: r2(top),
-        width: Math.max(0.5, r2(Math.abs(x2 - x1))),
-        height: Math.max(0.5, r2(Math.abs(y2 - y1))),
+        width: w,
+        height: h,
         dir,
         stroke: stroke ?? { color: style.fill !== 'none' ? style.fill : '#0f172a', width: 1.5 },
         ...opacity,
@@ -348,17 +383,20 @@ function convertElement(el: XmlEl, parent: InheritedStyle): SceneNode[] {
     }
     const rawD = el.tag === 'polygon' ? `${cmds.join(' ')} Z` : cmds.join(' ');
     const node = normalizePathToNode(rawD, style, name);
+    if (node) ctx.count += 1;
     return node ? [node] : [];
   }
 
   if (el.tag === 'path' && el.attrs.d) {
     const node = normalizePathToNode(el.attrs.d, style, name);
+    if (node) ctx.count += 1;
     return node ? [node] : [];
   }
 
   if (el.tag === 'text') {
     const text = el.text || el.children.map((c) => c.text).join(' ').trim();
     if (!text) return [];
+    ctx.count += 1;
     const fs = Math.max(8, r2(style.fontSize * Math.abs(style.sy)));
     const x = r2(numAttr(el.attrs, 'x') * style.sx + style.tx);
     const y = r2(numAttr(el.attrs, 'y') * style.sy + style.ty - fs);
@@ -397,7 +435,7 @@ export function importSvgToNodes(
   const root = parseSimpleSvgXml(svgText);
   if (!root) return { nodes: [], count: 0 };
 
-  let nodes = convertElement(root, DEFAULT_STYLE);
+  let nodes = convertElement(root, DEFAULT_STYLE, { depth: 0, count: 0 });
   if (nodes.length === 0) return { nodes: [], count: 0 };
 
   if (targetBox) {

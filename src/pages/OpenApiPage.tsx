@@ -1,10 +1,11 @@
 /** 开放平台页面：管理本地 /api/v1 访问密钥与在线调试接口 */
 import { useEffect, useState } from 'react';
 import { createApiKey, listApiKeys, revokeApiKey, type ApiKeyDto } from '../api.ts';
-import { Icon, useToast } from '../components/ui.tsx';
+import { Icon, useDialog, useToast } from '../components/ui.tsx';
 
 export function OpenApiPage() {
   const toast = useToast();
+  const dialog = useDialog();
   const [keys, setKeys] = useState<ApiKeyDto[]>([]);
   const [name, setName] = useState('');
   const [newSecret, setNewSecret] = useState<string | null>(null);
@@ -14,8 +15,8 @@ export function OpenApiPage() {
   async function load() {
     try {
       setKeys(await listApiKeys());
-    } catch {
-      /* ignore */
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '加载 API Key 列表失败', 'error');
     }
   }
 
@@ -41,6 +42,13 @@ export function OpenApiPage() {
   }
 
   async function handleRevoke(id: string) {
+    const confirmed = await dialog.confirm({
+      title: '吊销 API Key',
+      message: '确认吊销此 API Key 吗？吊销后使用该密钥的外部集成将立即失效。',
+      confirmText: '确认吊销',
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       await revokeApiKey(id);
       await load();

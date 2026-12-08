@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CustomSelect, Icon } from '../../components/ui.tsx';
 import { evaluateNumericExpr, formatCleanNumber } from '../numeric-input.ts';
+import { useWindowDrag } from '../canvas/useWindowDrag.ts';
 export { ColorField } from './ColorPicker.tsx';
 
 export function NumField({
@@ -41,6 +42,7 @@ export function NumField({
   const [focused, setFocused] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const startWindowDrag = useWindowDrag();
   const skipBlurCommitRef = useRef(false);
 
   useEffect(() => {
@@ -78,37 +80,38 @@ export function NumField({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = 'ew-resize';
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      if (!moved && Math.abs(dx) < 3) return;
-      moved = true;
-      const mult = ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1;
-      const next = clampVal(baseVal + Math.round(dx / 2) * step * mult);
-      if (Math.abs(next - latest) < 1e-6) return;
-      latest = next;
-      setDraft(formatCleanNumber(next));
-      onLive?.(next);
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      document.body.style.cursor = prevCursor;
-      setScrubbing(false);
-      if (!moved) {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-        return;
-      }
-      if (Math.abs(latest - baseVal) > 1e-6) {
-        onCommit(latest);
-      } else {
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        if (!moved && Math.abs(dx) < 3) return;
+        moved = true;
+        const mult = ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1;
+        const next = clampVal(baseVal + Math.round(dx / 2) * step * mult);
+        if (Math.abs(next - latest) < 1e-6) return;
+        latest = next;
+        setDraft(formatCleanNumber(next));
+        onLive?.(next);
+      },
+      onUp: () => {
+        if (!moved) {
+          inputRef.current?.focus();
+          inputRef.current?.select();
+          return;
+        }
+        if (Math.abs(latest - baseVal) > 1e-6) {
+          onCommit(latest);
+        } else {
+          setDraft(formatted);
+        }
+      },
+      onCancel: () => {
         setDraft(formatted);
-      }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+      },
+      onCleanup: () => {
+        document.body.style.cursor = prevCursor || '';
+        setScrubbing(false);
+      },
+    });
   };
 
   const fieldClass = compact

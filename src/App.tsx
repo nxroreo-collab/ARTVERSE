@@ -1,8 +1,9 @@
 import { LogoLockup } from './components/Logo.tsx';
-import { NavLink, Outlet, Route, Routes } from 'react-router-dom';
+import { NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Icon, Loading } from './components/ui.tsx';
-import { AuthGate } from './components/AuthGate.tsx';
+import { AuthGate, AuthProvider } from './components/AuthGate.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { applyTheme, applyUiPrefs, loadPrefs } from './lib/prefs.ts';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { Projects } from './pages/Projects.tsx';
@@ -44,6 +45,7 @@ const NAV_GROUPS: { group: string; items: { to: string; label: string; icon: str
 
 function Shell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { pathname } = useLocation();
 
   return (
     <div className="app">
@@ -85,9 +87,11 @@ function Shell() {
       </aside>
 
       <main className="main">
-        <Suspense fallback={<Loading text="正在加载模块…" />}>
-          <Outlet />
-        </Suspense>
+        <ErrorBoundary resetKey={pathname} title="当前页面遇到异常">
+          <Suspense fallback={<Loading text="正在加载模块…" />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       <SettingsModal open={settingsOpen} defaultTab="appearance" onClose={() => setSettingsOpen(false)} />
@@ -108,26 +112,28 @@ export function App() {
   }, []);
 
   return (
-    <Suspense fallback={<Loading text="正在加载界面…" />}>
-      <Routes>
-        <Route element={<AuthGate><Shell /></AuthGate>}>
-          <Route index element={<Dashboard />} />
-          <Route path="projects" element={<Projects />} />
-          <Route path="projects/:projectId" element={<ProjectDetail />} />
-          <Route path="templates" element={<Templates />} />
-          <Route path="assets" element={<Assets />} />
-          <Route path="settings" element={<Settings />} />
-          <Route path="review/:designId" element={<ReviewPage />} />
-          <Route path="ai" element={<AiStudio />} />
-          <Route path="brand" element={<BrandCenter />} />
-          <Route path="batch" element={<BatchPage />} />
-          <Route path="openapi" element={<OpenApiPage />} />
-          <Route path="coming-soon" element={<ComingSoon module="ai" />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-        <Route path="editor/:designId" element={<AuthGate><EditorPage /></AuthGate>} />
-        <Route path="share/:token" element={<ShareView />} />
-      </Routes>
-    </Suspense>
+    <AuthProvider>
+      <Suspense fallback={<Loading text="正在加载界面…" />}>
+        <Routes>
+          <Route element={<AuthGate><Shell /></AuthGate>}>
+            <Route index element={<Dashboard />} />
+            <Route path="projects" element={<Projects />} />
+            <Route path="projects/:projectId" element={<ProjectDetail />} />
+            <Route path="templates" element={<Templates />} />
+            <Route path="assets" element={<Assets />} />
+            <Route path="settings" element={<Settings />} />
+            <Route path="review/:designId" element={<ReviewPage />} />
+            <Route path="ai" element={<AiStudio />} />
+            <Route path="brand" element={<BrandCenter />} />
+            <Route path="batch" element={<BatchPage />} />
+            <Route path="openapi" element={<OpenApiPage />} />
+            <Route path="coming-soon" element={<ComingSoon module="ai" />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+          <Route path="editor/:designId" element={<AuthGate><EditorPage /></AuthGate>} />
+          <Route path="share/:token" element={<ShareView />} />
+        </Routes>
+      </Suspense>
+    </AuthProvider>
   );
 }

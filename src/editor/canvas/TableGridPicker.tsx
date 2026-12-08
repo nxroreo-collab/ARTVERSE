@@ -16,7 +16,7 @@ export function TableGridPicker({ onPick, onDrawOnCanvas }: TableGridPickerProps
   const [hover, setHover] = useState<{ r: number; c: number }>({ r: 3, c: 4 });
 
   return (
-    <div className="table-grid-picker" role="dialog" aria-label="快捷插入表格">
+    <div className="table-grid-picker" role="grid" aria-label="快捷插入表格">
       <div className="tgp-header">
         <strong>快捷插入表格</strong>
         <span className="tgp-dim">

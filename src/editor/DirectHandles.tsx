@@ -9,6 +9,7 @@ import type { Paint, PolygonNode, Rect, SceneNode } from '../shared/design-schem
 import { nodeBounds } from '../shared/design-schema.ts';
 import { moveNodes, patchTree, withPageNodes } from './ops.ts';
 import type { EditorStore } from './store.ts';
+import { useWindowDrag } from './canvas/useWindowDrag.ts';
 
 const round = (v: number) => Math.round(v * 100) / 100;
 
@@ -56,6 +57,7 @@ export function detectSmartLine(nodes: SceneNode[]): { axis: 'h' | 'v'; ordered:
 
 export function DirectHandles({ store, pageIndex, selectedNodes, zoom, toWorld }: DirectHandlesProps) {
   const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const startWindowDrag = useWindowDrag();
   const single = selectedNodes.length === 1 ? selectedNodes[0] : null;
   const smartLine = selectedNodes.length >= 3 ? detectSmartLine(selectedNodes) : null;
 
@@ -95,32 +97,32 @@ export function DirectHandles({ store, pageIndex, selectedNodes, zoom, toWorld }
             e.stopPropagation();
             const snapshot = store.doc;
             let changed = false;
-            const move = (ev: PointerEvent) => {
-              const w = toWorld(ev.clientX, ev.clientY);
-              const nx = (w.x - cx) / Math.max(1, rx);
-              const ny = (w.y - cy) / Math.max(1, ry);
-              const dist = Math.hypot(nx, ny);
-              const nextRatio = round(Math.max(0.12, Math.min(1, dist)));
-              changed = true;
-              setTip({ x: w.x, y: w.y - 14 / zoom, text: `内径 ${Math.round(nextRatio * 100)}%` });
-              store.live((docNow) =>
-                withPageNodes(
-                  docNow,
-                  patchTree(docNow.pages[pageIndex].nodes, new Set([poly.id]), (n) =>
-                    n.type === 'polygon' ? { ...n, innerRatio: nextRatio } : n,
+            startWindowDrag({
+              onMove: (ev: PointerEvent) => {
+                const w = toWorld(ev.clientX, ev.clientY);
+                const nx = (w.x - cx) / Math.max(1, rx);
+                const ny = (w.y - cy) / Math.max(1, ry);
+                const dist = Math.hypot(nx, ny);
+                const nextRatio = round(Math.max(0.12, Math.min(1, dist)));
+                changed = true;
+                setTip({ x: w.x, y: w.y - 14 / zoom, text: `内径 ${Math.round(nextRatio * 100)}%` });
+                store.live((docNow) =>
+                  withPageNodes(
+                    docNow,
+                    patchTree(docNow.pages[pageIndex].nodes, new Set([poly.id]), (n) =>
+                      n.type === 'polygon' ? { ...n, innerRatio: nextRatio } : n,
+                    ),
+                    pageIndex,
                   ),
-                  pageIndex,
-                ),
-              );
-            };
-            const up = () => {
-              window.removeEventListener('pointermove', move);
-              window.removeEventListener('pointerup', up);
-              setTip(null);
-              if (changed) store.pushHistory(snapshot, '调整星形内径');
-            };
-            window.addEventListener('pointermove', move);
-            window.addEventListener('pointerup', up);
+                );
+              },
+              onUp: () => {
+                if (changed) store.pushHistory(snapshot, '调整星形内径');
+              },
+              onCleanup: () => {
+                setTip(null);
+              },
+            });
           }}
         />
       </g>
@@ -150,36 +152,36 @@ export function DirectHandles({ store, pageIndex, selectedNodes, zoom, toWorld }
       e.stopPropagation();
       const snapshot = store.doc;
       let changed = false;
-      const move = (ev: PointerEvent) => {
-        const w = toWorld(ev.clientX, ev.clientY);
-        const dx = invert ? cx - w.x : w.x - cx;
-        const dy = invert ? cy - w.y : w.y - cy;
-        let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
-        if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
-        deg = ((Math.round(deg) % 360) + 360) % 360;
-        changed = true;
-        setTip({ x: w.x, y: w.y - 14 / zoom, text: `渐变 ${deg}°` });
-        store.live((docNow) =>
-          withPageNodes(
-            docNow,
-            patchTree(docNow.pages[pageIndex].nodes, new Set([single.id]), (n) => {
-              if (!('fill' in n)) return n;
-              const f = (n as { fill: Paint }).fill;
-              if (f.kind !== 'linear') return n;
-              return { ...n, fill: { ...f, angle: deg } } as SceneNode;
-            }),
-            pageIndex,
-          ),
-        );
-      };
-      const up = () => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-        setTip(null);
-        if (changed) store.pushHistory(snapshot, '调整渐变角度');
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+      startWindowDrag({
+        onMove: (ev: PointerEvent) => {
+          const w = toWorld(ev.clientX, ev.clientY);
+          const dx = invert ? cx - w.x : w.x - cx;
+          const dy = invert ? cy - w.y : w.y - cy;
+          let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+          if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+          deg = ((Math.round(deg) % 360) + 360) % 360;
+          changed = true;
+          setTip({ x: w.x, y: w.y - 14 / zoom, text: `渐变 ${deg}°` });
+          store.live((docNow) =>
+            withPageNodes(
+              docNow,
+              patchTree(docNow.pages[pageIndex].nodes, new Set([single.id]), (n) => {
+                if (!('fill' in n)) return n;
+                const f = (n as { fill: Paint }).fill;
+                if (f.kind !== 'linear') return n;
+                return { ...n, fill: { ...f, angle: deg } } as SceneNode;
+              }),
+              pageIndex,
+            ),
+          );
+        },
+        onUp: () => {
+          if (changed) store.pushHistory(snapshot, '调整渐变角度');
+        },
+        onCleanup: () => {
+          setTip(null);
+        },
+      });
     };
 
     return (
@@ -230,42 +232,41 @@ export function DirectHandles({ store, pageIndex, selectedNodes, zoom, toWorld }
       const baseGap = gaps[gapIdx].gap;
       let changed = false;
 
-      const move = (ev: PointerEvent) => {
-        const w = toWorld(ev.clientX, ev.clientY);
-        const delta = axis === 'h' ? w.x - w0.x : w.y - w0.y;
-        const nextGap = round(Math.max(-40, baseGap + delta));
-        changed = true;
-        setTip({ x: w.x, y: w.y - 16 / zoom, text: `均匀间距 ${nextGap}` });
+      startWindowDrag({
+        onMove: (ev: PointerEvent) => {
+          const w = toWorld(ev.clientX, ev.clientY);
+          const delta = axis === 'h' ? w.x - w0.x : w.y - w0.y;
+          const nextGap = round(Math.max(-40, baseGap + delta));
+          changed = true;
+          setTip({ x: w.x, y: w.y - 16 / zoom, text: `均匀间距 ${nextGap}` });
 
-        store.live((docNow) => {
-          let nodesNow = docNow.pages[pageIndex].nodes;
-          let cursor = axis === 'h' ? ordered[0].bounds.x + ordered[0].bounds.width : ordered[0].bounds.y + ordered[0].bounds.height;
-          for (let i = 1; i < ordered.length; i++) {
-            const targetPos = cursor + nextGap;
-            const orig = ordered[i].bounds;
-            const curNode = nodesNow.find((n) => n.id === ordered[i].node.id);
-            if (curNode) {
-              const curB = nodeBounds(curNode);
-              const dx = axis === 'h' ? targetPos - curB.x : 0;
-              const dy = axis === 'v' ? targetPos - curB.y : 0;
-              if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
-                nodesNow = moveNodes(nodesNow, [curNode.id], dx, dy);
+          store.live((docNow) => {
+            let nodesNow = docNow.pages[pageIndex].nodes;
+            let cursor = axis === 'h' ? ordered[0].bounds.x + ordered[0].bounds.width : ordered[0].bounds.y + ordered[0].bounds.height;
+            for (let i = 1; i < ordered.length; i++) {
+              const targetPos = cursor + nextGap;
+              const orig = ordered[i].bounds;
+              const curNode = nodesNow.find((n) => n.id === ordered[i].node.id);
+              if (curNode) {
+                const curB = nodeBounds(curNode);
+                const dx = axis === 'h' ? targetPos - curB.x : 0;
+                const dy = axis === 'v' ? targetPos - curB.y : 0;
+                if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
+                  nodesNow = moveNodes(nodesNow, [curNode.id], dx, dy);
+                }
               }
+              cursor = targetPos + (axis === 'h' ? orig.width : orig.height);
             }
-            cursor = targetPos + (axis === 'h' ? orig.width : orig.height);
-          }
-          return withPageNodes(docNow, nodesNow, pageIndex);
-        });
-      };
-
-      const up = () => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-        setTip(null);
-        if (changed) store.pushHistory(snapshot, '调整智能选区间距');
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+            return withPageNodes(docNow, nodesNow, pageIndex);
+          });
+        },
+        onUp: () => {
+          if (changed) store.pushHistory(snapshot, '调整智能选区间距');
+        },
+        onCleanup: () => {
+          setTip(null);
+        },
+      });
     };
 
     const swapPair = (i: number, j: number) => {

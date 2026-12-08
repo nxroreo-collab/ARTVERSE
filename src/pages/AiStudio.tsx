@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { DesignDocument } from '../shared/design-schema.ts';
 import {
   createDesign,
+  deleteDesign,
   generateAiDesign,
   getAiConfig,
   listBrands,
@@ -40,6 +41,7 @@ export function AiStudio() {
   const [brandId, setBrandId] = useState('');
   const [config, setConfig] = useState<AiConfigDto | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [generating, setGenerating] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -60,9 +62,21 @@ export function AiStudio() {
   const [refHeight, setRefHeight] = useState('');
   const [includeOverlay, setIncludeOverlay] = useState(true);
 
+  function loadAiConfig() {
+    setConfigError(null);
+    getAiConfig()
+      .then((cfg) => {
+        setConfig(cfg);
+        setConfigError(null);
+      })
+      .catch((err) => {
+        setConfigError(err instanceof Error ? err.message : '加载 AI 网关配置失败');
+      });
+  }
+
   useEffect(() => {
     listBrands().then(setBrands).catch(() => {});
-    getAiConfig().then(setConfig).catch(() => {});
+    loadAiConfig();
   }, []);
 
   useEffect(() => {
@@ -211,12 +225,17 @@ export function AiStudio() {
         height: result.document.canvas.height,
         unit: result.document.canvas.unit,
       });
-      await saveDesign(created.id, {
-        name: title,
-        document: result.document,
-        saveVersion: true,
-        message: mode === 'replicate' ? 'AI 参考图多模态复刻初稿' : 'AI 设计初稿',
-      });
+      try {
+        await saveDesign(created.id, {
+          name: title,
+          document: result.document,
+          saveVersion: true,
+          message: mode === 'replicate' ? 'AI 参考图多模态复刻初稿' : 'AI 设计初稿',
+        });
+      } catch (saveErr) {
+        await deleteDesign(created.id).catch(() => {});
+        throw saveErr;
+      }
       navigate(`/editor/${created.id}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : '保存设计稿失败', 'error');
@@ -300,6 +319,19 @@ export function AiStudio() {
           </button>
         </div>
       </div>
+
+      {configOpen && !config && (
+        <div className="card card-pad" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <span className="hint" style={{ color: configError ? 'var(--c-danger)' : undefined }}>
+            {configError ? `AI 网关配置加载失败：${configError}` : '正在加载 AI 网关配置…'}
+          </span>
+          {configError && (
+            <button type="button" className="btn btn-sm" onClick={loadAiConfig}>
+              重试
+            </button>
+          )}
+        </div>
+      )}
 
       {configOpen && config && (
         <div className="card card-pad" style={{ marginBottom: 16, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
@@ -544,7 +576,7 @@ export function AiStudio() {
                 <span className="chip active">
                   {result.document.canvas.width} × {result.document.canvas.height} {result.document.canvas.unit}
                 </span>
-                <span className="chip">{result.document.pages[0].nodes.length} 个可编辑图层</span>
+                <span className="chip">{result.document.pages[0]?.nodes.length ?? 0} 个可编辑图层</span>
                 <span className="hint" style={{ marginLeft: 'auto' }}>
                   来源：{result.source}
                   {result.fallbackReason ? `（${result.fallbackReason}）` : ''}

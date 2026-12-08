@@ -20,7 +20,10 @@ const RECENT_KEY = 'artverse.canva.recentElements.v1';
 function loadRecentIds(): string[] {
   try {
     const raw = localStorage.getItem(RECENT_KEY);
-    return raw ? (JSON.parse(raw) as string[]) : [];
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string');
   } catch {
     return [];
   }
@@ -103,7 +106,14 @@ export function CanvaElementsPanel({
       onClick={() => handleClickElement(el)}
       title={`${el.name}（单击居中插入，或拖拽到画布任意位置）`}
     >
-      <div className="canva-el-thumb" dangerouslySetInnerHTML={{ __html: el.previewSvg }} />
+      <div className="canva-el-thumb">
+        <img
+          src={`data:image/svg+xml;utf8,${encodeURIComponent(el.previewSvg)}`}
+          alt=""
+          draggable={false}
+          style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
+        />
+      </div>
       <span className="canva-el-name">{el.name}</span>
     </button>
   );

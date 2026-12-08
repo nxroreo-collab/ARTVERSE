@@ -5,6 +5,7 @@ import { CANVAS_PRESETS, findNode, nodeBounds, unionBounds } from '../shared/des
 import type { BlendMode } from '../shared/design-schema.ts';
 import { Icon, Modal, useDialog, useToast } from '../components/ui.tsx';
 import type { LeftTab } from './LeftPanel.tsx';
+import { insertTableCol, insertTableRow } from './table-engine.ts';
 import {
   addGuidesBatchCommand,
   alignCommand,
@@ -669,8 +670,6 @@ export function Inspector({
                         const k = v / 100;
                         const cx = bounds.x + bounds.width / 2;
                         const cy = bounds.y + bounds.height / 2;
-                        const w = bounds.width * k;
-                        const h = bounds.height * k;
                         selectedIds.forEach((id) => {
                           const n = nodes.find((x) => x.id === id);
                           if (!n) return;
@@ -687,8 +686,6 @@ export function Inspector({
                             pageIndex,
                           );
                         });
-                        void w;
-                        void h;
                       }}
                     />
                   </div>
@@ -952,28 +949,13 @@ export function Inspector({
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginBottom: 6 }}>
                       <button
                         className="btn btn-sm"
-                        onClick={() => {
-                          const nextRows = [...single.rowHeights, single.rowHeights[single.rowHeights.length - 1] ?? 36];
-                          const newRow = single.colWidths.map(() => ({ text: '' }));
-                          patch({
-                            rowHeights: nextRows,
-                            cells: [...single.cells, newRow],
-                            height: nextRows.reduce((a, b) => a + b, 0),
-                          } as Partial<SceneNode>);
-                        }}
+                        onClick={() => patch(insertTableRow(single, single.rowHeights.length) as Partial<SceneNode>)}
                       >
                         + 添加行
                       </button>
                       <button
                         className="btn btn-sm"
-                        onClick={() => {
-                          const nextCols = [...single.colWidths, single.colWidths[single.colWidths.length - 1] ?? 100];
-                          patch({
-                            colWidths: nextCols,
-                            cells: single.cells.map((r) => [...r, { text: '' }]),
-                            width: nextCols.reduce((a, b) => a + b, 0),
-                          } as Partial<SceneNode>);
-                        }}
+                        onClick={() => patch(insertTableCol(single, single.colWidths.length) as Partial<SceneNode>)}
                       >
                         + 添加列
                       </button>

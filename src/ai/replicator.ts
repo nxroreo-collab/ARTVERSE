@@ -371,7 +371,7 @@ export function compileReplicaPlanToDocument(
         lineHeight: 1.28,
         color: safeHex(el.color, plan.palette.ink),
         wrap: true,
-        ...(el.vertical ? { writingMode: 'vertical-rl' as const } : {}),
+        ...(el.vertical ? { direction: 'vertical' as const } : {}),
         ...(el.textStroke
           ? {
               stroke: {

@@ -604,31 +604,137 @@ async function outlineOneTextNode(node: TextNode, ref: FontRef): Promise<Outline
   const fontSize = node.fontSize > 0 ? node.fontSize : 16;
   const lineHeight = node.lineHeight > 0 ? node.lineHeight : 1.2;
   const letterSpacingEm = (node.letterSpacing ?? 0) / fontSize;
-  // 换行规则与渲染器一致（wrap === false 时按 \n 断行）
-  const lines = node.wrap !== false ? wrapLines(node.text, node.width, fontSize, node.fontWeight, node.fontFamily) : node.text.split('\n');
-  const lineAdvance = fontSize * lineHeight;
-  const baseline = fontSize * TEXT_BASELINE_RATIO;
+  const pad = Math.max(0, node.padding ?? 0);
+  const innerW = Math.max(1, node.width - pad * 2);
+  const innerH = Math.max(1, node.height - pad * 2);
 
   const parts: string[] = [];
   let missing = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!line) continue;
-    const result = await outlineTextViaServer({
-      file: ref.file,
-      faceIndex: ref.faceIndex,
-      text: line,
-      letterSpacing: letterSpacingEm,
-      kerning: true,
-    });
-    if (!result) return null;
-    missing += result.missing.length;
-    if (!result.d) continue;
-    const advancePx = result.advance * fontSize;
-    let offsetX = 0;
-    if (node.align === 'center') offsetX = node.width / 2 - advancePx / 2;
-    else if (node.align === 'right') offsetX = node.width - advancePx;
-    parts.push(transformEmPath(result.d, fontSize, offsetX, baseline + index * lineAdvance));
+
+  if (node.direction === 'vertical') {
+    const stepY = fontSize * lineHeight + (node.letterSpacing ?? 0);
+    const colW = fontSize * 1.25;
+    const wrap = node.wrap !== false;
+    const maxPerCol = wrap && innerH > stepY ? Math.max(1, Math.floor(innerH / stepY)) : Infinity;
+    const cols: string[][] = [];
+    for (const para of node.text.split('\n')) {
+      const chars = Array.from(para);
+      if (chars.length === 0) {
+        cols.push([' ']);
+        continue;
+      }
+      for (let i = 0; i < chars.length; i += maxPerCol) {
+        cols.push(chars.slice(i, i + maxPerCol));
+      }
+    }
+    const totalCols = Math.max(1, cols.length);
+    const startRightX =
+      node.align === 'center'
+        ? pad + innerW / 2 + ((totalCols - 1) * colW) / 2
+        : node.align === 'left'
+          ? pad + colW / 2 + (totalCols - 1) * colW
+          : pad + innerW - colW / 2;
+
+    const charCache = new Map<string, Awaited<ReturnType<typeof outlineTextViaServer>>>();
+    for (let ci = 0; ci < cols.length; ci += 1) {
+      const col = cols[ci];
+      const cx = startRightX - ci * colW;
+      for (let ri = 0; ri < col.length; ri += 1) {
+        const ch = col[ri];
+        if (!ch.trim()) continue;
+        let result = charCache.get(ch);
+        if (result === undefined) {
+          result = await outlineTextViaServer({
+            file: ref.file,
+            faceIndex: ref.faceIndex,
+            text: ch,
+            letterSpacing: 0,
+            kerning: false,
+          });
+          charCache.set(ch, result);
+        }
+        if (!result) return null;
+        missing += result.missing.length;
+        if (!result.d) continue;
+        const advancePx = result.advance * fontSize;
+        const cy = pad + fontSize * 0.88 + ri * stepY;
+        parts.push(transformEmPath(result.d, fontSize, cx - advancePx / 2, cy));
+      }
+    }
+  } else {
+    const listStyle = node.listStyle ?? 'none';
+    const listPrefixW = listStyle === 'none' ? 0 : fontSize * 1.45;
+    const firstIndent = Math.max(0, node.textIndent ?? 0);
+    const effectiveWrapW = Math.max(fontSize, innerW - listPrefixW);
+    // 换行规则与渲染器一致（wrap === false 时按 \n 断行）
+    const lines =
+      node.wrap !== false
+        ? wrapLines(node.text, effectiveWrapW, fontSize, node.fontWeight, node.fontFamily)
+        : node.text.split('\n');
+    const lineAdvance = fontSize * lineHeight;
+    const baseline = fontSize * TEXT_BASELINE_RATIO;
+    const para = node.paragraphSpacing ?? 0;
+    const totalParaBreaks = Math.max(0, node.text.split('\n').length - 1);
+    const contentH = lines.length * lineAdvance + totalParaBreaks * para;
+    const vOffset =
+      node.verticalAlign === 'middle'
+        ? Math.max(0, (innerH - contentH) / 2)
+        : node.verticalAlign === 'bottom'
+          ? Math.max(0, innerH - contentH)
+          : 0;
+
+    // 简化段落追踪：wrapLines 内部按 \n 分段；通过逐行匹配原文判断段落首行
+    const rawParas = node.text.split('\n');
+    let paraIdx = 0;
+    let paraLineOffset = 0;
+    const paraLineCounts = rawParas.map((p) =>
+      node.wrap !== false ? wrapLines(p, effectiveWrapW, fontSize, node.fontWeight, node.fontFamily).length : 1,
+    );
+
+    for (let index = 0; index < lines.length; index += 1) {
+      while (paraIdx < paraLineCounts.length - 1 && paraLineOffset >= paraLineCounts[paraIdx]) {
+        paraIdx += 1;
+        paraLineOffset = 0;
+      }
+      const isParaStart = paraLineOffset === 0;
+      paraLineOffset += 1;
+
+      const lineY = pad + vOffset + baseline + index * lineAdvance + paraIdx * para;
+
+      if (isParaStart && listStyle !== 'none') {
+        const marker = listStyle === 'bullet' ? '•' : `${paraIdx + 1}.`;
+        const markerRes = await outlineTextViaServer({
+          file: ref.file,
+          faceIndex: ref.faceIndex,
+          text: marker,
+          letterSpacing: 0,
+          kerning: true,
+        });
+        if (markerRes?.d) {
+          const mx = node.align === 'right' ? pad + innerW - listPrefixW : pad;
+          parts.push(transformEmPath(markerRes.d, fontSize, mx, lineY));
+        }
+      }
+
+      const line = lines[index];
+      if (!line) continue;
+      const result = await outlineTextViaServer({
+        file: ref.file,
+        faceIndex: ref.faceIndex,
+        text: line,
+        letterSpacing: letterSpacingEm,
+        kerning: true,
+      });
+      if (!result) return null;
+      missing += result.missing.length;
+      if (!result.d) continue;
+      const advancePx = result.advance * fontSize;
+      const indentX = isParaStart && node.align === 'left' ? firstIndent : 0;
+      let offsetX = pad + listPrefixW + indentX;
+      if (node.align === 'center') offsetX = pad + innerW / 2 - advancePx / 2;
+      else if (node.align === 'right') offsetX = pad + innerW - advancePx;
+      parts.push(transformEmPath(result.d, fontSize, offsetX, lineY));
+    }
   }
   if (parts.length === 0) return null;
 
@@ -654,6 +760,10 @@ async function outlineOneTextNode(node: TextNode, ref: FontRef): Promise<Outline
     effects: node.effects,
     note: node.note,
     gridLock: node.gridLock,
+    ...(node.spotColor ? { spotColor: node.spotColor } : {}),
+    ...(node.skewX !== undefined ? { skewX: node.skewX } : {}),
+    ...(node.skewY !== undefined ? { skewY: node.skewY } : {}),
+    ...(node.semanticRole ? { semanticRole: node.semanticRole } : {}),
     metadata: { outlined: true },
   };
   return { pathNode, missing };
@@ -678,7 +788,7 @@ async function outlineTextNode(node: TextNode, fonts: ServerFontListEntry[], exp
     (choice.fallback.file !== choice.primary.file || choice.fallback.faceIndex !== choice.primary.faceIndex)
   ) {
     const retry = await outlineOneTextNode(node, choice.fallback);
-    if (retry && retry.missing < first.missing) return strict && retry.missing ? null : retry.pathNode;
+    if (retry && retry.missing < first.missing) return retry.pathNode;
   }
   return strict && first.missing ? null : first.pathNode;
 }

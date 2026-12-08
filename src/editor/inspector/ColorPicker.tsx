@@ -1,6 +1,19 @@
 /** 编辑器自定义取色器控件（HSV 饱和度/明度面板 + 色相滑块 + HEX/RGB 输入 + 常用色板 + 吸管） */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  clamp,
+  cmykToRgb,
+  hexToRgb,
+  hslToRgb,
+  hsvToHex,
+  hsvToRgb,
+  normalizeHex,
+  rgbToCmyk,
+  rgbToHex,
+  rgbToHsl,
+  rgbToHsv,
+} from '../color-math.ts';
 
 const PRESET_SWATCHES = [
   '#0f172a', '#334155', '#64748b', '#cbd5e1', '#f8fafc', '#ffffff',
@@ -8,151 +21,80 @@ const PRESET_SWATCHES = [
   '#06b6d4', '#3b82f6', '#2563eb', '#6366f1', '#8b5cf6', '#ec4899',
 ];
 
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
+function ChannelInput({
+  label,
+  value,
+  max,
+  onLiveValue,
+  onCommitValue,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  onLiveValue: (v: number) => void;
+  onCommitValue: (v: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  const [focused, setFocused] = useState(false);
 
-function normalizeHex(raw: string): string | null {
-  const s = raw.trim().replace(/^#/, '');
-  if (/^[0-9a-f]{3}$/i.test(s)) {
-    return '#' + s.split('').map((c) => c + c).join('').toLowerCase();
-  }
-  if (/^[0-9a-f]{6}$/i.test(s)) {
-    return '#' + s.toLowerCase();
-  }
-  return null;
-}
+  useEffect(() => {
+    if (!focused) setDraft(String(value));
+  }, [focused, value]);
 
-function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const norm = normalizeHex(hex) ?? '#000000';
-  return {
-    r: parseInt(norm.slice(1, 3), 16),
-    g: parseInt(norm.slice(3, 5), 16),
-    b: parseInt(norm.slice(5, 7), 16),
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed === '') {
+      setDraft(String(value));
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = clamp(Math.round(n), 0, max);
+    setDraft(String(clamped));
+    onCommitValue(clamped);
   };
-}
 
-function rgbToHex(r: number, g: number, b: number): string {
-  const toHex = (n: number) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0');
-  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
-}
-
-function rgbToHsv(r: number, g: number, b: number): { h: number; s: number; v: number } {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const d = max - min;
-  let h = 0;
-  if (d !== 0) {
-    if (max === rn) h = ((gn - bn) / d) % 6;
-    else if (max === gn) h = (bn - rn) / d + 2;
-    else h = (rn - gn) / d + 4;
-    h *= 60;
-    if (h < 0) h += 360;
-  }
-  const s = max === 0 ? 0 : d / max;
-  return { h, s, v: max };
-}
-
-function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: number } {
-  const c = v * s;
-  const hh = ((h % 360) + 360) % 360 / 60;
-  const x = c * (1 - Math.abs((hh % 2) - 1));
-  const m = v - c;
-  let rn = 0;
-  let gn = 0;
-  let bn = 0;
-  if (hh < 1) [rn, gn, bn] = [c, x, 0];
-  else if (hh < 2) [rn, gn, bn] = [x, c, 0];
-  else if (hh < 3) [rn, gn, bn] = [0, c, x];
-  else if (hh < 4) [rn, gn, bn] = [0, x, c];
-  else if (hh < 5) [rn, gn, bn] = [x, 0, c];
-  else [rn, gn, bn] = [c, 0, x];
-  return {
-    r: Math.round((rn + m) * 255),
-    g: Math.round((gn + m) * 255),
-    b: Math.round((bn + m) * 255),
-  };
-}
-
-function hsvToHex(h: number, s: number, v: number): string {
-  const { r, g, b } = hsvToRgb(h, s, v);
-  return rgbToHex(r, g, b);
-}
-
-function rgbToCmyk(r: number, g: number, b: number): { c: number; m: number; y: number; k: number } {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const k = 1 - Math.max(rn, gn, bn);
-  if (k >= 1) return { c: 0, m: 0, y: 0, k: 100 };
-  const c = (1 - rn - k) / (1 - k);
-  const m = (1 - gn - k) / (1 - k);
-  const y = (1 - bn - k) / (1 - k);
-  return {
-    c: Math.round(c * 100),
-    m: Math.round(m * 100),
-    y: Math.round(y * 100),
-    k: Math.round(k * 100),
-  };
-}
-
-function cmykToRgb(c: number, m: number, y: number, k: number): { r: number; g: number; b: number } {
-  const cn = clamp(c, 0, 100) / 100;
-  const mn = clamp(m, 0, 100) / 100;
-  const yn = clamp(y, 0, 100) / 100;
-  const kn = clamp(k, 0, 100) / 100;
-  return {
-    r: Math.round(255 * (1 - cn) * (1 - kn)),
-    g: Math.round(255 * (1 - mn) * (1 - kn)),
-    b: Math.round(255 * (1 - yn) * (1 - kn)),
-  };
-}
-
-function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  const d = max - min;
-  let h = 0;
-  let s = 0;
-  if (d !== 0) {
-    s = d / (1 - Math.abs(2 * l - 1));
-    if (max === rn) h = ((gn - bn) / d) % 6;
-    else if (max === gn) h = (bn - rn) / d + 2;
-    else h = (rn - gn) / d + 4;
-    h *= 60;
-    if (h < 0) h += 360;
-  }
-  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
-}
-
-function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: number } {
-  const hn = ((h % 360) + 360) % 360;
-  const sn = clamp(s, 0, 100) / 100;
-  const ln = clamp(l, 0, 100) / 100;
-  const c = (1 - Math.abs(2 * ln - 1)) * sn;
-  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
-  const m = ln - c / 2;
-  let rn = 0;
-  let gn = 0;
-  let bn = 0;
-  if (hn < 60) [rn, gn, bn] = [c, x, 0];
-  else if (hn < 120) [rn, gn, bn] = [x, c, 0];
-  else if (hn < 180) [rn, gn, bn] = [0, c, x];
-  else if (hn < 240) [rn, gn, bn] = [0, x, c];
-  else if (hn < 300) [rn, gn, bn] = [x, 0, c];
-  else [rn, gn, bn] = [c, 0, x];
-  return {
-    r: Math.round((rn + m) * 255),
-    g: Math.round((gn + m) * 255),
-    b: Math.round((bn + m) * 255),
-  };
+  return (
+    <label className="cp-rgb-cell">
+      <span>{label}</span>
+      <input
+        type="number"
+        min={0}
+        max={max}
+        value={focused ? draft : String(value)}
+        onFocus={() => {
+          setFocused(true);
+          setDraft(String(value));
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === '') return;
+          const n = Number(raw);
+          if (Number.isFinite(n)) {
+            onLiveValue(clamp(Math.round(n), 0, max));
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          commit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commit();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(String(value));
+            setFocused(false);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    </label>
+  );
 }
 
 type ColorSpaceMode = 'cmyk' | 'rgb' | 'hsl' | 'hex';
@@ -200,20 +142,24 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
   const hueRef = useRef<HTMLDivElement>(null);
   const lastHexRef = useRef(safeHex);
 
+  const updateHsvFromRgb = useCallback((r: number, g: number, b: number) => {
+    const next = rgbToHsv(r, g, b);
+    setHsv((prev) => ({
+      h: next.s === 0 ? prev.h : next.h,
+      s: next.s,
+      v: next.v,
+    }));
+  }, []);
+
   useEffect(() => {
     setTextDraft(value);
     const norm = normalizeHex(value);
     if (norm && norm !== lastHexRef.current) {
       lastHexRef.current = norm;
       const { r, g, b } = hexToRgb(norm);
-      const next = rgbToHsv(r, g, b);
-      setHsv((prev) => ({
-        h: next.s === 0 ? prev.h : next.h,
-        s: next.s,
-        v: next.v,
-      }));
+      updateHsvFromRgb(r, g, b);
     }
-  }, [value]);
+  }, [updateHsvFromRgb, value]);
 
   const updatePos = useCallback(() => {
     const el = triggerRef.current;
@@ -304,12 +250,13 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
     }
   };
 
-  const commitRgb = (r: number, g: number, b: number) => {
+  const applyRgb = (r: number, g: number, b: number, commit: boolean) => {
     const hex = rgbToHex(r, g, b);
     lastHexRef.current = hex;
-    setHsv(rgbToHsv(r, g, b));
+    updateHsvFromRgb(r, g, b);
     setTextDraft(hex);
-    onCommit(hex);
+    if (commit) onCommit(hex);
+    else onLive(hex);
   };
 
   const commitText = () => {
@@ -317,7 +264,7 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
     if (norm) {
       lastHexRef.current = norm;
       const { r, g, b } = hexToRgb(norm);
-      setHsv(rgbToHsv(r, g, b));
+      updateHsvFromRgb(r, g, b);
       setTextDraft(norm);
       onCommit(norm);
     } else {
@@ -353,7 +300,7 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
             if (norm) {
               lastHexRef.current = norm;
               const { r, g, b } = hexToRgb(norm);
-              setHsv(rgbToHsv(r, g, b));
+              updateHsvFromRgb(r, g, b);
               onLive(norm);
             }
           }}
@@ -376,7 +323,6 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
             ref={popoverRef}
             className="color-picker-popover"
             style={{ top: pos.top, left: pos.left }}
-            role="dialog"
             aria-label={`${label}取色器`}
           >
             <div
@@ -422,7 +368,7 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
                       if (norm) {
                         lastHexRef.current = norm;
                         const { r, g, b } = hexToRgb(norm);
-                        setHsv(rgbToHsv(r, g, b));
+                        updateHsvFromRgb(r, g, b);
                         setTextDraft(norm);
                         onCommit(norm);
                       }
@@ -487,21 +433,22 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
             {colorMode === 'cmyk' && (
               <div className="cp-channels-row cols-4">
                 {(['c', 'm', 'y', 'k'] as const).map((ch) => (
-                  <label key={ch} className="cp-rgb-cell">
-                    <span>{ch.toUpperCase()}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={cmyk[ch]}
-                      onChange={(e) => {
-                        const val = clamp(Number(e.target.value) || 0, 0, 100);
-                        const next = { ...cmyk, [ch]: val };
-                        const out = cmykToRgb(next.c, next.m, next.y, next.k);
-                        commitRgb(out.r, out.g, out.b);
-                      }}
-                    />
-                  </label>
+                  <ChannelInput
+                    key={ch}
+                    label={ch.toUpperCase()}
+                    value={cmyk[ch]}
+                    max={100}
+                    onLiveValue={(val) => {
+                      const next = { ...cmyk, [ch]: val };
+                      const out = cmykToRgb(next.c, next.m, next.y, next.k);
+                      applyRgb(out.r, out.g, out.b, false);
+                    }}
+                    onCommitValue={(val) => {
+                      const next = { ...cmyk, [ch]: val };
+                      const out = cmykToRgb(next.c, next.m, next.y, next.k);
+                      applyRgb(out.r, out.g, out.b, true);
+                    }}
+                  />
                 ))}
               </div>
             )}
@@ -509,20 +456,20 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
             {colorMode === 'rgb' && (
               <div className="cp-channels-row cols-3">
                 {(['r', 'g', 'b'] as const).map((ch) => (
-                  <label key={ch} className="cp-rgb-cell">
-                    <span>{ch.toUpperCase()}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={255}
-                      value={rgb[ch]}
-                      onChange={(e) => {
-                        const val = clamp(Number(e.target.value) || 0, 0, 255);
-                        const next = { ...rgb, [ch]: val };
-                        commitRgb(next.r, next.g, next.b);
-                      }}
-                    />
-                  </label>
+                  <ChannelInput
+                    key={ch}
+                    label={ch.toUpperCase()}
+                    value={rgb[ch]}
+                    max={255}
+                    onLiveValue={(val) => {
+                      const next = { ...rgb, [ch]: val };
+                      applyRgb(next.r, next.g, next.b, false);
+                    }}
+                    onCommitValue={(val) => {
+                      const next = { ...rgb, [ch]: val };
+                      applyRgb(next.r, next.g, next.b, true);
+                    }}
+                  />
                 ))}
               </div>
             )}
@@ -536,21 +483,22 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
                     { ch: 'l', label: 'L', max: 100 },
                   ] as const
                 ).map(({ ch, label: chLabel, max }) => (
-                  <label key={ch} className="cp-rgb-cell">
-                    <span>{chLabel}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={max}
-                      value={hsl[ch]}
-                      onChange={(e) => {
-                        const val = clamp(Number(e.target.value) || 0, 0, max);
-                        const next = { ...hsl, [ch]: val };
-                        const out = hslToRgb(next.h, next.s, next.l);
-                        commitRgb(out.r, out.g, out.b);
-                      }}
-                    />
-                  </label>
+                  <ChannelInput
+                    key={ch}
+                    label={chLabel}
+                    value={hsl[ch]}
+                    max={max}
+                    onLiveValue={(val) => {
+                      const next = { ...hsl, [ch]: val };
+                      const out = hslToRgb(next.h, next.s, next.l);
+                      applyRgb(out.r, out.g, out.b, false);
+                    }}
+                    onCommitValue={(val) => {
+                      const next = { ...hsl, [ch]: val };
+                      const out = hslToRgb(next.h, next.s, next.l);
+                      applyRgb(out.r, out.g, out.b, true);
+                    }}
+                  />
                 ))}
               </div>
             )}
@@ -569,7 +517,7 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
                     if (norm) {
                       lastHexRef.current = norm;
                       const { r, g, b } = hexToRgb(norm);
-                      setHsv(rgbToHsv(r, g, b));
+                      updateHsvFromRgb(r, g, b);
                       onLive(norm);
                     }
                   }}
@@ -595,7 +543,7 @@ export function ColorField({ label, value, onLive, onCommit }: ColorFieldProps) 
                   onClick={() => {
                     lastHexRef.current = sw;
                     const { r, g, b } = hexToRgb(sw);
-                    setHsv(rgbToHsv(r, g, b));
+                    updateHsvFromRgb(r, g, b);
                     setTextDraft(sw);
                     onCommit(sw);
                   }}

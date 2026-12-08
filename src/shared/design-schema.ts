@@ -1250,11 +1250,29 @@ export function mmToPx(mm: number, dpi = 300): number {
 }
 
 export function unitToMm(value: number, unit: Unit): number {
-  return unit === 'mm' ? value : (value / 96) * 25.4;
+  switch (unit) {
+    case 'mm':
+      return value;
+    case 'cm':
+      return value * 10;
+    case 'm':
+      return value * 1000;
+    case 'px':
+      return (value / 96) * 25.4;
+  }
 }
 
 export function unitToScreenPx(unit: Unit): number {
-  return unit === 'mm' ? 96 / 25.4 : 1;
+  switch (unit) {
+    case 'mm':
+      return 96 / 25.4;
+    case 'cm':
+      return (96 * 10) / 25.4;
+    case 'm':
+      return (96 * 1000) / 25.4;
+    case 'px':
+      return 1;
+  }
 }
 
 /** 文档单位 → 目标 dpi 下的像素比（导出用） */

@@ -22,12 +22,6 @@ html[data-theme='dark'] {
   --hero-bg: linear-gradient(135deg, #141720 0%, #171d2c 60%, #1d172d 100%);
 }
 
-:root,
-html[data-theme] {
-  --layout-sidebar: 222px;
-  --layout-toolrail: 44px;
-}
-
 .app,
 .editor-root {
   background-color: var(--c-bg);
@@ -66,8 +60,7 @@ html[data-theme] {
     transform var(--dur-1) var(--ease-out);
 }
 
-.nav-item.active,
-.seg-item.active {
+.nav-item.active {
   background: var(--c-brand-weak);
   color: var(--c-brand-ink);
   box-shadow: none;

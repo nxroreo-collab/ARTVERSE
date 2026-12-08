@@ -180,8 +180,9 @@ function UnifiedDialogView({
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
-  const [activeDialog, setActiveDialog] = useState<ActiveDialog | null>(null);
+  const [dialogQueue, setDialogQueue] = useState<ActiveDialog[]>([]);
   const seq = useRef(0);
+  const activeDialog = dialogQueue[0] ?? null;
 
   const push = useCallback((text: string, kind: ToastKind = 'info') => {
     const id = ++seq.current;
@@ -199,16 +200,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       confirm: (raw) =>
         new Promise<boolean>((resolve) => {
           const opts: ConfirmOptions = typeof raw === 'string' ? { message: raw, danger: /删除|清空|撤销/.test(raw) } : raw;
-          setActiveDialog({ kind: 'confirm', opts, resolve });
+          setDialogQueue((prev) => [...prev, { kind: 'confirm', opts, resolve }]);
         }),
       prompt: (opts) =>
         new Promise<string | null>((resolve) => {
-          setActiveDialog({ kind: 'prompt', opts, resolve });
+          setDialogQueue((prev) => [...prev, { kind: 'prompt', opts, resolve }]);
         }),
       alert: (raw) =>
         new Promise<void>((resolve) => {
           const opts: AlertOptions = typeof raw === 'string' ? { message: raw } : raw;
-          setActiveDialog({ kind: 'alert', opts, resolve });
+          setDialogQueue((prev) => [...prev, { kind: 'alert', opts, resolve }]);
         }),
     }),
     [],
@@ -218,7 +219,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={push}>
       <DialogContext.Provider value={dialogApi}>
         {children}
-        {activeDialog && <UnifiedDialogView dialog={activeDialog} onDone={() => setActiveDialog(null)} />}
+        {activeDialog && (
+          <UnifiedDialogView
+            dialog={activeDialog}
+            onDone={() => setDialogQueue((prev) => prev.slice(1))}
+          />
+        )}
         <div className="toast-stack" aria-live="polite">
           {items.map((t) => (
             <div key={t.id} className={`toast ${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
@@ -282,6 +288,10 @@ export function CustomSelect<T extends string = string>({
   const [activeIdx, setActiveIdx] = useState(-1);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   const selectedOpt = options.find((o) => o.value === value);
 
@@ -289,27 +299,32 @@ export function CustomSelect<T extends string = string>({
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const estH = Math.min(280, options.length * 32 + 12);
+    const estH = Math.min(280, optionsRef.current.length * 32 + 12);
     const spaceBelow = window.innerHeight - r.bottom - 8;
     const flip = spaceBelow < estH && r.top > spaceBelow;
     const w = Math.max(r.width, menuMinWidth ?? 0);
     const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
     const top = flip ? Math.max(8, r.top - estH - 4) : Math.min(window.innerHeight - 40, r.bottom + 4);
     setPos({ top, left, width: w, flip });
-  }, [options.length, menuMinWidth]);
+  }, [menuMinWidth]);
+
+  const updatePosRef = useRef(updatePos);
+  updatePosRef.current = updatePos;
 
   useEffect(() => {
     if (!open) return;
-    updatePos();
-    const cur = options.findIndex((o) => o.value === value && !o.disabled);
-    setActiveIdx(cur >= 0 ? cur : options.findIndex((o) => !o.disabled));
+    updatePosRef.current();
+    const opts = optionsRef.current;
+    const curVal = valueRef.current;
+    const cur = opts.findIndex((o) => o.value === curVal && !o.disabled);
+    setActiveIdx(cur >= 0 ? cur : opts.findIndex((o) => !o.disabled));
 
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onResize = () => updatePos();
+    const onResize = () => updatePosRef.current();
     const onScroll = (e: Event) => {
       if (menuRef.current?.contains(e.target as Node)) return;
       setOpen(false);
@@ -322,13 +337,13 @@ export function CustomSelect<T extends string = string>({
       window.removeEventListener('resize', onResize);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open, options, updatePos, value]);
+  }, [open]);
 
   const pick = (opt: SelectOption<T>) => {
     if (opt.disabled) return;
     setOpen(false);
     onChange(opt.value);
-    triggerRef.current?.blur();
+    triggerRef.current?.focus();
   };
 
   return (
@@ -436,29 +451,43 @@ export function Modal({
   onClose,
   footer,
   wide,
+  dismissible = true,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   footer?: ReactNode;
   wide?: boolean;
+  dismissible?: boolean;
 }) {
+  const maskRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
+    if (!dismissible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      const masks = document.querySelectorAll('.modal-mask');
+      if (masks.length > 0 && masks[masks.length - 1] !== maskRef.current) return;
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [dismissible, onClose]);
 
   return (
-    <div className="modal-mask" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      ref={maskRef}
+      className="modal-mask"
+      onMouseDown={(e) => dismissible && e.target === e.currentTarget && onClose()}
+    >
       <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <div className="modal-title">{title}</div>
-          <button type="button" className="btn btn-ghost btn-icon modal-close" onClick={onClose} aria-label="关闭">
-            <Icon name="x" size={16} />
-          </button>
+          {dismissible && (
+            <button type="button" className="btn btn-ghost btn-icon modal-close" onClick={onClose} aria-label="关闭">
+              <Icon name="x" size={16} />
+            </button>
+          )}
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
@@ -555,7 +584,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-export function formatDate(iso: string): string {  const d = new Date(iso);
+export function formatDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
   const now = Date.now();
   const diff = now - d.getTime();
   if (diff < 60_000) return '刚刚';

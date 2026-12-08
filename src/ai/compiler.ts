@@ -4,7 +4,7 @@
  * - 支持外接大模型（通过 /api/ai/generate）并在离线/无 Key 时无缝降级为内置多风格版式编译器。
  */
 import type { DesignDocument, Page, Rect, SceneNode, TextNode } from '../shared/design-schema.ts';
-import { createEmptyDocument, newId, nodeBounds, walkNodes } from '../shared/design-schema.ts';
+import { createEmptyDocument, mapNodes, newId, nodeBounds, walkNodes } from '../shared/design-schema.ts';
 import { measureTextBlock } from '../render/svg.ts';
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -559,7 +559,7 @@ export function applyAiInstructionToDoc(
   const targetSet = new Set(selectedIds.length ? selectedIds : page.nodes.map((n) => n.id));
   const changes: string[] = [];
 
-  const nextNodes = page.nodes.map((n): SceneNode => {
+  const nextNodes = mapNodes(page.nodes, (n): SceneNode => {
     if (!targetSet.has(n.id)) return n;
     let cur: SceneNode = { ...n };
 

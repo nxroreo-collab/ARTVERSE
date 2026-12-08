@@ -1,5 +1,5 @@
 /** 品牌中心页面：管理多套品牌规范（标准色板、字体白名单、安全边距），供编辑器一键换肤与 AI 设计强绑定 */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createBrand, deleteBrand, listBrands, updateBrand, type BrandColorItem, type BrandKitDto } from '../api.ts';
 import { EmptyState, Icon, Loading, useDialog, useToast } from '../components/ui.tsx';
 
@@ -20,6 +20,16 @@ export function BrandCenter() {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const saveSeqRef = useRef(0);
+  const colorTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (colorTimerRef.current !== null) {
+        window.clearTimeout(colorTimerRef.current);
+      }
+    };
+  }, []);
 
   async function load() {
     setLoading(true);
@@ -62,13 +72,17 @@ export function BrandCenter() {
     }
   }
 
-  async function saveCurrent(patch: Partial<BrandKitDto>) {
-    if (!current) return;
+  async function saveCurrent(patch: Partial<BrandKitDto>, targetId?: string) {
+    const id = targetId ?? current?.id;
+    if (!id) return;
+    const reqSeq = ++saveSeqRef.current;
     try {
-      const updated = await updateBrand(current.id, patch);
+      const updated = await updateBrand(id, patch);
+      if (reqSeq !== saveSeqRef.current) return;
       setBrands((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       toast('品牌规范已保存', 'ok');
     } catch (err) {
+      if (reqSeq !== saveSeqRef.current) return;
       toast(err instanceof Error ? err.message : '保存失败', 'error');
     }
   }
@@ -204,8 +218,17 @@ export function BrandCenter() {
                           type="color"
                           value={c.hex}
                           onChange={(e) => {
-                            const next = current.colors.map((item, i) => (i === idx ? { ...item, hex: e.target.value } : item));
-                            void saveCurrent({ colors: next });
+                            const hex = e.target.value;
+                            const next = current.colors.map((item, i) => (i === idx ? { ...item, hex } : item));
+                            const targetBrandId = current.id;
+                            setBrands((prev) => prev.map((b) => (b.id === targetBrandId ? { ...b, colors: next } : b)));
+                            if (colorTimerRef.current !== null) {
+                              window.clearTimeout(colorTimerRef.current);
+                            }
+                            colorTimerRef.current = window.setTimeout(() => {
+                              colorTimerRef.current = null;
+                              void saveCurrent({ colors: next }, targetBrandId);
+                            }, 300);
                           }}
                           style={{ width: 32, height: 32, border: 0, background: 'none', cursor: 'pointer' }}
                         />

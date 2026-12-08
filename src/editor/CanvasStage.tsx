@@ -16,6 +16,7 @@ import { ExcelTableOverlay } from './canvas/ExcelTableOverlay.tsx';
 import { WordTextEditor } from './canvas/WordTextEditor.tsx';
 import { ZoomDockBar } from './canvas/ZoomDockBar.tsx';
 import { filterVisibleNodes, filterVisiblePages } from './canvas/viewport.ts';
+import { useWindowDrag } from './canvas/useWindowDrag.ts';
 import {
   appendPolylineSegment,
   CAD_COMMAND_META,
@@ -242,6 +243,7 @@ export function CanvasStage({
   const areaRef = useRef<HTMLDivElement>(null);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const startWindowDrag = useWindowDrag();
 
   const [spaceDown, setSpaceDown] = useState(false);
   const [altDown, setAltDown] = useState(false);
@@ -280,7 +282,7 @@ export function CanvasStage({
   /** 自由手绘（铅笔/压感矢量笔/像素笔/形状生成器）实时预览轨迹 */
   const [freehandPreview, setFreehandPreview] = useState<{ paths: string[]; color: string; width: number; dashed?: boolean } | null>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
-  const rasterCacheRef = useRef<Map<string, SparseTileCanvas>>(new Map());
+  const rasterCacheRef = useRef<Map<string, { src: string; canvas: SparseTileCanvas }>>(new Map());
 
   const doc = store.doc;
   const page = doc.pages[Math.min(pageIndex, doc.pages.length - 1)] ?? doc.pages[0];
@@ -313,24 +315,13 @@ export function CanvasStage({
     return buildRulerOverlaySegments(mode, { x: page.x, y: page.y, width: page.width, height: page.height }, prefs.draw?.radialSegments ?? 8);
   }, [prefs.draw?.rulerMode, prefs.draw?.radialSegments, page]);
 
-  // 切换画板时复位自定义标尺原点与选中参考线
+  // 组件卸载时释放像素画布缓存
   useEffect(() => {
-    setOriginOffset({ x: 0, y: 0 });
-    setSelectedGuideId(null);
-    setCadDraft(null);
-    setDrawOsnap(null);
-    if (cadModalRef.current) {
-      if (
-        cadSnapshotDocRef.current &&
-        !['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(cadModalRef.current.kind)
-      ) {
-        const snapDoc = cadSnapshotDocRef.current;
-        storeRef.current.live(() => snapDoc);
-      }
-      cadSnapshotDocRef.current = null;
-      setCadModal(null);
-    }
-  }, [page?.id]);
+    const cache = rasterCacheRef.current;
+    return () => {
+      cache.clear();
+    };
+  }, []);
 
   // 切换工具时清理未完成的 CAD 草稿与吸附线
   useEffect(() => {
@@ -385,6 +376,28 @@ export function CanvasStage({
     setEditingTableId(null);
     onInteractingChange?.(false);
   }, [onInteractingChange]);
+
+  // 切换画板时复位自定义标尺原点、收尾内联编辑态并清理像素缓存
+  useEffect(() => {
+    setOriginOffset({ x: 0, y: 0 });
+    setSelectedGuideId(null);
+    setCadDraft(null);
+    setDrawOsnap(null);
+    finishTextEdit();
+    finishTableEdit();
+    rasterCacheRef.current.clear();
+    if (cadModalRef.current) {
+      if (
+        cadSnapshotDocRef.current &&
+        !['measure', 'circle', 'polyline', 'trim', 'extend', 'area'].includes(cadModalRef.current.kind)
+      ) {
+        const snapDoc = cadSnapshotDocRef.current;
+        storeRef.current.live(() => snapDoc);
+      }
+      cadSnapshotDocRef.current = null;
+      setCadModal(null);
+    }
+  }, [finishTableEdit, finishTextEdit, page?.id]);
 
   useEffect(() => {
     if (!autoEditTextId) return;
@@ -1202,15 +1215,13 @@ export function CanvasStage({
     const origin = { ...view };
     setPanning(true);
     onInteractingChange?.(true);
-    const move = (ev: PointerEvent) => setView({ x: origin.x + (ev.clientX - sx), y: origin.y + (ev.clientY - sy), zoom: origin.zoom });
-    const up = () => {
-      setPanning(false);
-      onInteractingChange?.(false);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => setView({ x: origin.x + (ev.clientX - sx), y: origin.y + (ev.clientY - sy), zoom: origin.zoom }),
+      onCleanup: () => {
+        setPanning(false);
+        onInteractingChange?.(false);
+      },
+    });
   };
 
   /* ---------------- 移动 / 缩放（含 Alt 拖拽复制、Shift 轴向约束、Alt 中心缩放、多选缩放） ---------------- */
@@ -1448,16 +1459,17 @@ export function CanvasStage({
       }
     };
 
-    const up = () => {
-      setSnapGuides({ v: [], h: [] });
-      setLiveHud(null);
-      onInteractingChange?.(false);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      if (moved) storeRef.current.pushHistory(snapshot, isAltDuplicate ? '复制并移动对象' : mode === 'move' ? '移动对象' : '缩放对象');
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: move,
+      onUp: () => {
+        if (moved) storeRef.current.pushHistory(snapshot, isAltDuplicate ? '复制并移动对象' : mode === 'move' ? '移动对象' : '缩放对象');
+      },
+      onCleanup: () => {
+        setSnapGuides({ v: [], h: [] });
+        setLiveHud(null);
+        onInteractingChange?.(false);
+      },
+    });
   };
 
   /* ---------------- 背景交互（钢笔贝塞尔拖拽 / 拖拽创建图形 / 框选） ---------------- */
@@ -1614,12 +1626,7 @@ export function CanvasStage({
           ),
         );
       };
-      const up = () => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+      startWindowDrag({ onMove: move });
       return;
     }
 
@@ -1763,10 +1770,12 @@ export function CanvasStage({
               pixelHeight: pixelH,
             };
           }
-          let canvasTiles = rasterCacheRef.current.get(target.rasterId);
-          if (!canvasTiles) {
+          const cached = rasterCacheRef.current.get(target.rasterId);
+          let canvasTiles: SparseTileCanvas;
+          if (!cached || cached.src !== target.src) {
             canvasTiles = new SparseTileCanvas(target.pixelWidth, target.pixelHeight);
-            rasterCacheRef.current.set(target.rasterId, canvasTiles);
+          } else {
+            canvasTiles = cached.canvas;
           }
           const sx = target.pixelWidth / Math.max(1, target.width);
           const sy = target.pixelHeight / Math.max(1, target.height);
@@ -1785,6 +1794,7 @@ export function CanvasStage({
             });
           }
           const dataUrl = canvasTiles.toPngDataUrl();
+          rasterCacheRef.current.set(target.rasterId, { src: dataUrl, canvas: canvasTiles });
           const finalNode: RasterNode = { ...target, src: dataUrl };
           storeRef.current.commit((d) => {
             const list = d.pages[pageIndex].nodes;
@@ -1799,8 +1809,12 @@ export function CanvasStage({
         }
       };
 
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+      startWindowDrag({
+        onMove: move,
+        onUp: up,
+        onCancel: () => setFreehandPreview(null),
+        onCleanup: () => setFreehandPreview(null),
+      });
       return;
     }
 
@@ -1854,33 +1868,35 @@ export function CanvasStage({
         setCadDraft(latestDragDraft);
       };
 
-      const up = (ev: PointerEvent) => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-        if (dragged && latestDragDraft) {
-          commitCadDraft(latestDragDraft, false);
-        } else if (shapeTool === 'text') {
-          // 文本工具单击即刻落框并进入编辑，拖拽则自定义框宽
-          actions.createNode('text', startW);
-        } else {
-          // 单击不拖动：锁定起点，进入 CAD 自由移动 + 动态数值输入模式
-          setCadDraft({
-            tool: shapeTool,
-            start: startW,
-            cursor: startW,
-            lockedFirst: null,
-            lockedSecond: null,
-            activeField: 0,
-            typingBuf: '',
-            shiftKey: ev.shiftKey,
-            altKey: ev.altKey,
-            isDragMode: false,
-          });
-        }
-      };
-
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+      startWindowDrag({
+        onMove: move,
+        onUp: (ev: PointerEvent) => {
+          if (dragged && latestDragDraft) {
+            commitCadDraft(latestDragDraft, false);
+          } else if (shapeTool === 'text') {
+            // 文本工具单击即刻落框并进入编辑，拖拽则自定义框宽
+            actions.createNode('text', startW);
+          } else {
+            // 单击不拖动：锁定起点，进入 CAD 自由移动 + 动态数值输入模式
+            setCadDraft({
+              tool: shapeTool,
+              start: startW,
+              cursor: startW,
+              lockedFirst: null,
+              lockedSecond: null,
+              activeField: 0,
+              typingBuf: '',
+              shiftKey: ev.shiftKey,
+              altKey: ev.altKey,
+              isDragMode: false,
+            });
+          }
+        },
+        onCancel: () => {
+          setCadDraft(null);
+          setSnapGuides({ v: [], h: [] });
+        },
+      });
       return;
     }
 
@@ -1889,32 +1905,33 @@ export function CanvasStage({
     onSelect([]);
     let dragging = false;
     let last = start;
-    const move = (ev: PointerEvent) => {
-      const now = toWorld(ev.clientX, ev.clientY);
-      last = now;
-      const rect = { x: Math.min(start.x, now.x), y: Math.min(start.y, now.y), width: Math.abs(now.x - start.x), height: Math.abs(now.y - start.y) };
-      if (rect.width * zoom > 3 || rect.height * zoom > 3) dragging = true;
-      setMarquee(rect);
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setMarquee(null);
-      if (!dragging) return;
-      const rect: Rect = { x: Math.min(start.x, last.x), y: Math.min(start.y, last.y), width: Math.abs(last.x - start.x), height: Math.abs(last.y - start.y) };
-      if (rect.width < 1 && rect.height < 1) return;
-      const hit = spatialIndex
-        ? spatialIndex
-            .queryRect(rect)
-            .filter((node) => node.locked !== true)
-            .map((node) => node.id)
-        : topLevelRects(storeRef.current.doc.pages[pageIndex]?.nodes ?? [])
-            .filter(({ node, rect: b }) => node.locked !== true && b.x < rect.x + rect.width && b.x + b.width > rect.x && b.y < rect.y + rect.height && b.y + b.height > rect.y)
-            .map(({ node }) => node.id);
-      onSelect(hit);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const now = toWorld(ev.clientX, ev.clientY);
+        last = now;
+        const rect = { x: Math.min(start.x, now.x), y: Math.min(start.y, now.y), width: Math.abs(now.x - start.x), height: Math.abs(now.y - start.y) };
+        if (rect.width * zoom > 3 || rect.height * zoom > 3) dragging = true;
+        setMarquee(rect);
+      },
+      onUp: () => {
+        if (!dragging) return;
+        const rect: Rect = { x: Math.min(start.x, last.x), y: Math.min(start.y, last.y), width: Math.abs(last.x - start.x), height: Math.abs(last.y - start.y) };
+        if (rect.width < 1 && rect.height < 1) return;
+        const hit = spatialIndex
+          ? spatialIndex
+              .queryRect(rect)
+              .filter((node) => node.locked !== true)
+              .map((node) => node.id)
+          : topLevelRects(storeRef.current.doc.pages[pageIndex]?.nodes ?? [])
+              .filter(({ node, rect: b }) => node.locked !== true && b.x < rect.x + rect.width && b.x + b.width > rect.x && b.y < rect.y + rect.height && b.y + b.height > rect.y)
+              .map(({ node }) => node.id);
+        onSelect(hit);
+      },
+      onCancel: () => {},
+      onCleanup: () => {
+        setMarquee(null);
+      },
+    });
   };
 
   const onNodePointerDown = (e: React.PointerEvent, node: SceneNode) => {
@@ -2023,49 +2040,54 @@ export function CanvasStage({
       });
       actions.moveGuideLive(guide.id, pos);
     };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setGuideTip(null);
-      if (ev.altKey || isInsideRuler(ev, guide.axis)) {
-        actions.removeGuide(guide.id);
-        setSelectedGuideId(null);
-      } else if (moved) {
-        storeRef.current.pushHistory(snapshot, '移动参考线');
-      }
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: move,
+      onUp: (ev: PointerEvent) => {
+        if (ev.altKey || isInsideRuler(ev, guide.axis)) {
+          actions.removeGuide(guide.id);
+          setSelectedGuideId(null);
+        } else if (moved) {
+          storeRef.current.pushHistory(snapshot, '移动参考线');
+        }
+      },
+      onCancel: () => {
+        if (moved) storeRef.current.live(() => snapshot);
+      },
+      onCleanup: () => {
+        setGuideTip(null);
+      },
+    });
   };
 
   const startRulerDrag = (e: React.PointerEvent, axis: 'x' | 'y') => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const move = (ev: PointerEvent) => {
-      const w = toWorld(ev.clientX, ev.clientY);
-      const pos = snapGuidePos(axis, axis === 'x' ? w.x : w.y, ev.shiftKey);
-      const r = areaRef.current?.getBoundingClientRect();
-      const rel = round(pos - (axis === 'x' ? rulerOriginX : rulerOriginY));
-      const cancelled = isInsideRuler(ev, axis);
-      setDraftGuides(cancelled ? [] : [{ id: 'draft', axis, position: pos }]);
-      setGuideTip({
-        x: ev.clientX - (r?.left ?? 0) + 12,
-        y: ev.clientY - (r?.top ?? 0) - 26,
-        text: cancelled ? '拖入画布创建参考线' : `${axis === 'x' ? 'X' : 'Y'}: ${rel} ${unit}`,
-      });
-    };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setDraftGuides([]);
-      setGuideTip(null);
-      if (isInsideRuler(ev, axis)) return;
-      const w = toWorld(ev.clientX, ev.clientY);
-      const pos = snapGuidePos(axis, axis === 'x' ? w.x : w.y, ev.shiftKey);
-      actions.addGuide(axis, pos);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        const w = toWorld(ev.clientX, ev.clientY);
+        const pos = snapGuidePos(axis, axis === 'x' ? w.x : w.y, ev.shiftKey);
+        const r = areaRef.current?.getBoundingClientRect();
+        const rel = round(pos - (axis === 'x' ? rulerOriginX : rulerOriginY));
+        const cancelled = isInsideRuler(ev, axis);
+        setDraftGuides(cancelled ? [] : [{ id: 'draft', axis, position: pos }]);
+        setGuideTip({
+          x: ev.clientX - (r?.left ?? 0) + 12,
+          y: ev.clientY - (r?.top ?? 0) - 26,
+          text: cancelled ? '拖入画布创建参考线' : `${axis === 'x' ? 'X' : 'Y'}: ${rel} ${unit}`,
+        });
+      },
+      onUp: (ev: PointerEvent) => {
+        if (isInsideRuler(ev, axis)) return;
+        const w = toWorld(ev.clientX, ev.clientY);
+        const pos = snapGuidePos(axis, axis === 'x' ? w.x : w.y, ev.shiftKey);
+        actions.addGuide(axis, pos);
+      },
+      onCancel: () => {},
+      onCleanup: () => {
+        setDraftGuides([]);
+        setGuideTip(null);
+      },
+    });
   };
 
   /** 从标尺左上角拖出自定义零点（Origin） */
@@ -2076,31 +2098,32 @@ export function CanvasStage({
     let dragged = false;
     const sx = e.clientX;
     const sy = e.clientY;
-    const move = (ev: PointerEvent) => {
-      if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
-      dragged = true;
-      const w = toWorld(ev.clientX, ev.clientY);
-      const x = round(w.x);
-      const y = round(w.y);
-      setOriginDraft({ x, y });
-      const r = areaRef.current?.getBoundingClientRect();
-      setGuideTip({
-        x: ev.clientX - (r?.left ?? 0) + 12,
-        y: ev.clientY - (r?.top ?? 0) - 26,
-        text: `零点 (${round(x - page.x)}, ${round(y - page.y)})`,
-      });
-    };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setOriginDraft(null);
-      setGuideTip(null);
-      if (!dragged) return;
-      const w = toWorld(ev.clientX, ev.clientY);
-      setOriginOffset({ x: round(w.x - page.x), y: round(w.y - page.y) });
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: (ev: PointerEvent) => {
+        if (!dragged && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+        dragged = true;
+        const w = toWorld(ev.clientX, ev.clientY);
+        const x = round(w.x);
+        const y = round(w.y);
+        setOriginDraft({ x, y });
+        const r = areaRef.current?.getBoundingClientRect();
+        setGuideTip({
+          x: ev.clientX - (r?.left ?? 0) + 12,
+          y: ev.clientY - (r?.top ?? 0) - 26,
+          text: `零点 (${round(x - page.x)}, ${round(y - page.y)})`,
+        });
+      },
+      onUp: (ev: PointerEvent) => {
+        if (!dragged) return;
+        const w = toWorld(ev.clientX, ev.clientY);
+        setOriginOffset({ x: round(w.x - page.x), y: round(w.y - page.y) });
+      },
+      onCancel: () => {},
+      onCleanup: () => {
+        setOriginDraft(null);
+        setGuideTip(null);
+      },
+    });
   };
 
   /* ---------------- 选区与多选旋转 ---------------- */
@@ -2266,13 +2289,12 @@ export function CanvasStage({
         ),
       );
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      if (changed) storeRef.current.pushHistory(snapshot, '编辑路径节点');
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startWindowDrag({
+      onMove: move,
+      onUp: () => {
+        if (changed) storeRef.current.pushHistory(snapshot, '编辑路径节点');
+      },
+    });
   };
 
   /* ---------------- 钢笔实时预览路径 ---------------- */
@@ -2818,15 +2840,16 @@ export function CanvasStage({
                               ),
                             );
                           };
-                          const up = () => {
-                            window.removeEventListener('pointermove', move);
-                            window.removeEventListener('pointerup', up);
-                            setLiveHud(null);
-                            onInteractingChange?.(false);
-                            if (changed) storeRef.current.pushHistory(snapshot, '调整圆角');
-                          };
-                          window.addEventListener('pointermove', move);
-                          window.addEventListener('pointerup', up);
+                          startWindowDrag({
+                            onMove: move,
+                            onUp: () => {
+                              if (changed) storeRef.current.pushHistory(snapshot, '调整圆角');
+                            },
+                            onCleanup: () => {
+                              setLiveHud(null);
+                              onInteractingChange?.(false);
+                            },
+                          });
                         }}
                       />
                     );
@@ -2877,16 +2900,17 @@ export function CanvasStage({
                             ),
                           );
                         };
-                        const up = () => {
-                          window.removeEventListener('pointermove', move);
-                          window.removeEventListener('pointerup', up);
-                          setRotateAngle(null);
-                          setLiveHud(null);
-                          onInteractingChange?.(false);
-                          if (changed) storeRef.current.pushHistory(snapshot, '旋转对象');
-                        };
-                        window.addEventListener('pointermove', move);
-                        window.addEventListener('pointerup', up);
+                        startWindowDrag({
+                          onMove: move,
+                          onUp: () => {
+                            if (changed) storeRef.current.pushHistory(snapshot, '旋转对象');
+                          },
+                          onCleanup: () => {
+                            setRotateAngle(null);
+                            setLiveHud(null);
+                            onInteractingChange?.(false);
+                          },
+                        });
                       }}
                     >
                       <circle cx={0} cy={0} r={14.5} className="canva-rotate-bg" filter="url(#handle-shadow-px)" />

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { createDesign, getWorkbench, listProjects, useTemplate } from '../api.ts';
-import { loadPrefs } from '../lib/prefs.ts';
 import { PageThumb } from '../components/SvgRenderer.tsx';
 import { EmptyState, Icon, Loading, Modal, formatDate, useAsync, useToast } from '../components/ui.tsx';
 import { ProjectDialog } from '../components/ProjectDialog.tsx';
@@ -43,9 +42,8 @@ export function Dashboard() {
     if (busy) return;
     setBusy(true);
     try {
-      const defaultUnit = loadPrefs().defaultUnit;
       const d = item.kind === 'sign' ? await useTemplate('tpl_outdoor_sign_elevation', { name: item.title })
-        : await createDesign({ name: item.title, kind: item.kind, unit: item.kind === 'free' ? defaultUnit : 'mm',
+        : await createDesign({ name: item.title, kind: item.kind, unit: item.kind === 'free' ? 'px' : 'mm',
           width: item.kind === 'free' ? 1440 : item.kind === 'poster' ? 600 : 3460,
           height: item.kind === 'free' ? 900 : item.kind === 'poster' ? 900 : 2560 });
       navigate('/editor/' + d.id);

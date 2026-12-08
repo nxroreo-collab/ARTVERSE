@@ -21,6 +21,7 @@ import {
   mimeFor,
   pageTitle,
   sanitizeFileName,
+  unitToMm,
 } from './types.ts';
 import { zipArtifacts } from './zip.ts';
 
@@ -257,6 +258,28 @@ export async function renderExportJob(
 
   const outlined = await maybeAutoOutlineForVectorExport(effective.doc, pageIndex, shouldAutoOutline);
   const doc = outlined.doc;
+  const filename = `${job.baseName}.${extensionFor(format)}`;
+
+  if (format === 'dxf') {
+    reportProgress(0.2);
+    const size = computeExportSize(doc, pageIndex, {
+      dpi: options.dpi,
+      scale: options.scale,
+      withBleed: options.withBleed || options.cropMarks,
+      cropMarks: options.cropMarks,
+    });
+    const dxfOut = buildDxfFromDocument(doc, {
+      pageIndex,
+      version: extras.dxfVersion,
+      cutOnly: extras.dxfCutOnly,
+      includeArtboardFrame: extras.dxfIncludeArtboard,
+    });
+    const warnings = [...outlined.warnings, ...dxfOut.warnings];
+    const blob = new Blob([dxfOut.dxf], { type: mimeFor(format) });
+    reportProgress(1);
+    return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: size.width, height: size.height, warnings };
+  }
+
   const transparentForSvg = options.transparent && (format === 'png' || format === 'svg');
 
   reportProgress(0.02);
@@ -271,23 +294,9 @@ export async function renderExportJob(
   reportProgress(0.3);
 
   const warnings = [...outlined.warnings, ...svgResult.warnings];
-  const filename = `${job.baseName}.${extensionFor(format)}`;
 
   if (format === 'svg') {
     const blob = new Blob([svgResult.svg], { type: mimeFor(format) });
-    reportProgress(1);
-    return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: svgResult.width, height: svgResult.height, warnings };
-  }
-
-  if (format === 'dxf') {
-    const dxfOut = buildDxfFromDocument(doc, {
-      pageIndex,
-      version: extras.dxfVersion,
-      cutOnly: extras.dxfCutOnly,
-      includeArtboardFrame: extras.dxfIncludeArtboard,
-    });
-    warnings.push(...dxfOut.warnings);
-    const blob = new Blob([dxfOut.dxf], { type: mimeFor(format) });
     reportProgress(1);
     return { filename, mime: mimeFor(format), blob, bytes: blob.size, width: svgResult.width, height: svgResult.height, warnings };
   }
@@ -313,13 +322,13 @@ export async function renderExportJob(
   // PDF 真矢量模式（保留矢量路径与印前框；按需动态加载 jsPDF + svg2pdf）
   if (extras.vectorPdf) {
     reportProgress(0.55);
-    const bleedMm = size.withBleed ? size.mmWidth - (size.mmWidth - (size.bleed > 0 ? (size.bleed * size.mmWidth) / (size.pageWidth + size.bleed * 2) : 0) * 2) : 0;
+    const bleedMm = size.withBleed ? unitToMm(size.bleed, size.unit) : 0;
     const { buildVectorPdfFromSvg } = await import('./vector-pdf.ts');
     const vec = await buildVectorPdfFromSvg({
       svgString: svgResult.svg,
       mmWidth: size.mmWidth,
       mmHeight: size.mmHeight,
-      bleedMm: bleedMm / 2,
+      bleedMm,
     });
     warnings.push(...vec.warnings);
     reportProgress(0.95);

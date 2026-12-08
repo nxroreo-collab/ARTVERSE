@@ -173,7 +173,12 @@ export function evaluateTableFormula(
                 if (v !== null) nums.push(v);
               }
             } else {
-              const v = evaluateNumericExpr(p);
+              const resolvedExpr = p.replace(/\$?[A-Za-z]+\$?\d+/g, (tok) => {
+                const r2 = parseCellRef(tok);
+                if (!r2) throw new Error('#REF!');
+                return `(${getCellNumber(r2.r, r2.c)})`;
+              });
+              const v = evaluateNumericExpr(resolvedExpr);
               if (v !== null) nums.push(v);
             }
           }
@@ -181,9 +186,19 @@ export function evaluateTableFormula(
         let val = 0;
         if (fn === 'SUM') val = nums.reduce((a, b) => a + b, 0);
         else if (fn === 'AVERAGE' || fn === 'AVG') val = nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
-        else if (fn === 'MAX') val = nums.length ? Math.max(...nums) : 0;
-        else if (fn === 'MIN') val = nums.length ? Math.min(...nums) : 0;
-        else if (fn === 'COUNT') val = nums.length;
+        else if (fn === 'MAX') {
+          if (nums.length) {
+            let m = nums[0];
+            for (let i = 1; i < nums.length; i++) if (nums[i] > m) m = nums[i];
+            val = m;
+          }
+        } else if (fn === 'MIN') {
+          if (nums.length) {
+            let m = nums[0];
+            for (let i = 1; i < nums.length; i++) if (nums[i] < m) m = nums[i];
+            val = m;
+          }
+        } else if (fn === 'COUNT') val = nums.length;
         return String(val);
       });
     }
