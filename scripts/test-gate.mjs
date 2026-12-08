@@ -30,7 +30,7 @@ const log = (msg = '') => console.log(msg);
 
 /** 文档类改动不影响代码，可以跳过 fast 闸门 */
 function stagedFiles() {
-  const result = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], { cwd: ROOT, encoding: 'utf8' });
+  const result = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACDMRT'], { cwd: ROOT, encoding: 'utf8' });
   if (result.status !== 0) return null;
   return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
 }
@@ -100,15 +100,26 @@ async function main() {
   const vite = pickBin('node_modules/vite/bin/vite.js');
 
   const steps = [];
-  if (tsc) steps.push(['类型检查', process.execPath, [tsc, '--noEmit']]);
-  else log(`${C.yellow}⚠ 未找到本地 tsc（先 npm install），跳过类型检查${C.reset}`);
+  if (!tsc) {
+    log(`${C.red}✗ 未找到本地 tsc（请先运行 npm install），无法执行类型检查${C.reset}`);
+    process.exitCode = 1;
+    return;
+  }
+  steps.push(['类型检查', process.execPath, [tsc, '--noEmit']]);
+  if (fs.existsSync(path.join(ROOT, 'tsconfig.test.json'))) {
+    steps.push(['测试类型检查', process.execPath, [tsc, '-p', 'tsconfig.test.json', '--noEmit']]);
+  }
 
   steps.push(['单元测试', process.execPath, ['--test', 'tests/unit/']]);
   steps.push(['接口测试', process.execPath, ['--test', 'tests/api/']]);
 
   if (MODE === 'full') {
-    if (vite) steps.push(['构建前端', process.execPath, [vite, 'build']]);
-    else log(`${C.yellow}⚠ 未找到本地 vite，跳过构建${C.reset}`);
+    if (!vite) {
+      log(`${C.red}✗ 未找到本地 vite（请先运行 npm install），无法构建前端${C.reset}`);
+      process.exitCode = 1;
+      return;
+    }
+    steps.push(['构建前端', process.execPath, [vite, 'build']]);
     steps.push(['端到端测试', process.execPath, ['--test', '--test-concurrency=1', 'tests/e2e/']]);
   }
 

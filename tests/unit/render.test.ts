@@ -573,3 +573,61 @@ test('measureTextBlock：溢出量 = 内容高 - 框高', () => {
   const m = measureTextBlock(text('t1', { text: '一段足够长的文字用来撑高', width: 60, fontSize: 20, lineHeight: 1.5, height: 20 }));
   assert.ok(m.overflow > 0, `应检测到溢出，实际 ${m.overflow}`);
 });
+
+test('Word 富文本渲染：highlight / strikethrough / sup / sub 与 bullet / number 列表', () => {
+  const richText = text('t_rich', {
+    text: '第一行高亮删除线上标下标\n第二行列表',
+    width: 400,
+    height: 120,
+    fontSize: 14,
+    listStyle: 'bullet',
+    runs: [
+      { start: 3, end: 5, style: { highlight: '#fef08a' } },
+      { start: 5, end: 8, style: { strikethrough: true } },
+      { start: 8, end: 10, style: { script: 'sup' } },
+      { start: 10, end: 12, style: { script: 'sub' } },
+    ],
+  });
+  const svgBullet = pageToSvgString(makeDoc([richText]));
+  assert.ok(svgBullet.includes('fill="#fef08a"'), '应渲染荧光高亮背景矩形');
+  assert.ok(svgBullet.includes('text-decoration="line-through"') || svgBullet.includes('line-through'), '应渲染删除线');
+  assert.ok(svgBullet.includes('•</tspan>'), 'bullet 列表应输出圆点前缀');
+
+  const numList = text('t_num', {
+    text: '甲\n乙',
+    width: 200,
+    height: 80,
+    fontSize: 14,
+    listStyle: 'number',
+  });
+  const svgNum = pageToSvgString(makeDoc([numList]));
+  assert.ok(svgNum.includes('1.</tspan>'), 'number 列表第 1 项应为 1.');
+  assert.ok(svgNum.includes('2.</tspan>'), 'number 列表第 2 项应为 2.');
+});
+
+test('表格 SVG 渲染：合并单元格跨度与单元格文本 XML 转义', () => {
+  const tableNode: SceneNode = {
+    id: 'tbl_render_1',
+    type: 'table',
+    x: 10,
+    y: 10,
+    width: 200,
+    height: 80,
+    colWidths: [100, 100],
+    rowHeights: [40, 40],
+    cells: [
+      [
+        { text: '标题 <A&B>', colSpan: 2, fill: '#e2e8f0' },
+        { text: '', mergedInto: { r: 0, c: 0 } },
+      ],
+      [
+        { text: '左' },
+        { text: '右 "quoted"' },
+      ],
+    ],
+  };
+  const svg = pageToSvgString(makeDoc([tableNode]));
+  assert.ok(svg.includes('width="200"'), '跨 2 列合并单元格背景宽度应为 200');
+  assert.ok(svg.includes('标题 &lt;A&amp;B&gt;'), '单元格文本应正确 XML 转义');
+  assert.equal(svg.includes('<A&B>'), false);
+});

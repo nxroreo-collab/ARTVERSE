@@ -117,10 +117,11 @@ class Cdp {
 /* ------------------------------------------------------------------ 页面封装 */
 
 class Page {
-  constructor(cdp, cdpPort, tag) {
+  constructor(cdp, cdpPort, tag, onDownloadDir) {
     this.cdp = cdp;
     this.cdpPort = cdpPort;
     this.tag = tag;
+    this.onDownloadDir = onDownloadDir;
     this.consoleErrors = [];
   }
 
@@ -292,6 +293,7 @@ class Page {
   /** 允许下载到指定目录，返回该目录 */
   async enableDownloads() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'artverse-dl-'));
+    this.onDownloadDir?.(dir);
     await this.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dir, eventsEnabled: true });
     return dir;
   }
@@ -326,9 +328,21 @@ export async function createEnv({ tag = 'e2e', withChrome = true } = {}) {
   }
 
   const serverLog = [];
+  const downloadDirs = new Set();
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.ts')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), ARTVERSE_DB: dbFile, ARTVERSE_DATA_DIR: dataDir, NODE_ENV: 'test' },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      ARTVERSE_DB: dbFile,
+      ARTVERSE_DATA_DIR: dataDir,
+      NODE_ENV: 'test',
+      AUTH_MODE: 'off',
+      ACCESS_PASSCODE: '',
+      PUBLIC_BASE_URL: '',
+      CORS_ORIGINS: '',
+      TRUST_PROXY: 'false',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stdout.on('data', (chunk) => serverLog.push(String(chunk)));
@@ -434,7 +448,7 @@ export async function createEnv({ tag = 'e2e', withChrome = true } = {}) {
     },
     async close() {
       try {
-        env.chrome?.close();
+        await env.chrome?.close();
       } catch {
         /* 忽略 */
       }
@@ -444,6 +458,14 @@ export async function createEnv({ tag = 'e2e', withChrome = true } = {}) {
         /* 忽略 */
       }
       await sleep(200);
+      for (const dir of downloadDirs) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* 忽略 */
+        }
+      }
+      downloadDirs.clear();
       try {
         fs.rmSync(dataDir, { recursive: true, force: true });
       } catch {
@@ -453,7 +475,7 @@ export async function createEnv({ tag = 'e2e', withChrome = true } = {}) {
   };
 
   if (withChrome) {
-    env.chrome = await launchChrome(tag);
+    env.chrome = await launchChrome(tag, (dir) => downloadDirs.add(dir));
     env.open = async (pathname) => {
       const page = await env.chrome.newPage(`${base}${pathname}`);
       return page;
@@ -463,7 +485,7 @@ export async function createEnv({ tag = 'e2e', withChrome = true } = {}) {
   return env;
 }
 
-async function launchChrome(tag) {
+async function launchChrome(tag, onDownloadDir) {
   const exe = findChrome();
   const debugPort = await freePort();
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), `artverse-chrome-${tag}-`));
@@ -506,24 +528,32 @@ async function launchChrome(tag) {
         ws.addEventListener('open', resolve, { once: true });
         ws.addEventListener('error', reject, { once: true });
       });
-      const page = new Page(new Cdp(ws), debugPort, tag);
+      const page = new Page(new Cdp(ws), debugPort, tag, onDownloadDir);
       await page.attach();
       await page.waitFor(`document.readyState === 'complete'`, { label: `页面就绪 ${url}` });
       return page;
     },
-    close() {
+    async close() {
+      const exited = child.exitCode !== null || child.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            child.once('exit', resolve);
+            setTimeout(resolve, 2000);
+          });
       try {
         child.kill();
       } catch {
         /* 忽略 */
       }
-      setTimeout(() => {
+      await exited;
+      for (let i = 0; i < 3; i += 1) {
         try {
           fs.rmSync(profileDir, { recursive: true, force: true });
+          break;
         } catch {
-          /* 忽略 */
+          await sleep(100);
         }
-      }, 300);
+      }
     },
   };
   return chrome;
@@ -545,6 +575,9 @@ export async function waitForEditor(page, { nodes = 0, timeout = 30000 } = {}) {
  * 跑一个步骤：失败时自动截图并带上现场信息。
  */
 export function step(pageOrGetter, label, fn) {
+  if (pageOrGetter === undefined) {
+    throw new Error(`step("${label}") 收到 undefined：请改用 step(() => page, ...) 延迟获取页面对象`);
+  }
   return async () => {
     try {
       await fn();

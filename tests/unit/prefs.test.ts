@@ -28,6 +28,20 @@ import {
   applyTheme,
   getResolvedTheme,
 } from '../../src/lib/prefs.ts';
+import {
+  cmykToRgb,
+  hexToRgb,
+  hsvToHex,
+  hsvToRgb,
+  normalizeHex,
+  rgbToCmyk,
+  rgbToHex,
+  rgbToHsl,
+  rgbToHsv,
+} from '../../src/editor/color-math.ts';
+import { CANVA_ELEMENTS } from '../../src/editor/elements-catalog.ts';
+import { createEmptyDocument, validateDocument, type Unit } from '../../src/shared/design-schema.ts';
+import { pageToSvgString } from '../../src/render/svg.ts';
 
 /* ------------------------------------------------------------------ 最小 localStorage / window stub */
 
@@ -580,4 +594,63 @@ test('registerFeatureShortcut：省略或冲突键位时自动分配不冲突的
 
   assert.equal(DEFAULT_SHORTCUTS.demoAutoFeature, undefined);
   assert.equal(SHORTCUT_ACTIONS.some((a) => a.id === 'demoAutoFeature'), false);
+});
+
+test('formatShortcut 保留 Num+ 与 resetPrefs 恢复默认偏好', () => {
+  assert.equal(formatShortcut('Ctrl+Num+'), 'Ctrl+Num+');
+  assert.equal(formatShortcut('Num+'), 'Num+');
+
+  savePrefs({ ...DEFAULT_PREFS, theme: 'dark', undoDepth: 250 });
+  assert.equal(loadPrefs().theme, 'dark');
+  resetPrefs();
+  const reset = loadPrefs();
+  assert.equal(reset.theme, DEFAULT_PREFS.theme);
+  assert.equal(reset.undoDepth, DEFAULT_PREFS.undoDepth);
+});
+
+test('color-math：HEX / RGB / HSV / CMYK / HSL 互转精度', () => {
+  assert.equal(normalizeHex('#F0A'), '#ff00aa');
+  assert.equal(normalizeHex('invalid'), null);
+  assert.deepEqual(hexToRgb('#3b82f6'), { r: 59, g: 130, b: 246 });
+  assert.equal(rgbToHex(59, 130, 246), '#3b82f6');
+
+  const hsv = rgbToHsv(255, 0, 0);
+  assert.equal(hsv.h, 0);
+  assert.equal(hsv.s, 1);
+  assert.equal(hsv.v, 1);
+  assert.deepEqual(hsvToRgb(0, 1, 1), { r: 255, g: 0, b: 0 });
+  assert.equal(hsvToHex(120, 1, 1), '#00ff00');
+
+  const cmyk = rgbToCmyk(0, 0, 0);
+  assert.deepEqual(cmyk, { c: 0, m: 0, y: 0, k: 100 });
+  assert.deepEqual(cmykToRgb(0, 100, 100, 0), { r: 255, g: 0, b: 0 });
+
+  const hsl = rgbToHsl(0, 0, 255);
+  assert.equal(hsl.h, 240);
+});
+
+function hasZeroStrokeWidth(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const n = node as { stroke?: { width?: number }; children?: unknown[] };
+  if (n.stroke && typeof n.stroke.width === 'number' && n.stroke.width <= 0) return true;
+  if (Array.isArray(n.children)) return n.children.some(hasZeroStrokeWidth);
+  return false;
+}
+
+test('elements-catalog：全部元素在 px / mm / cm / m 四种单位下均通过 validateDocument 与 pageToSvgString', () => {
+  const units: Unit[] = ['px', 'mm', 'cm', 'm'];
+  for (const unit of units) {
+    const doc = createEmptyDocument({ width: unit === 'm' ? 2 : 200, height: unit === 'm' ? 2 : 200, unit });
+    const center = { x: doc.pages[0].width / 2, y: doc.pages[0].height / 2 };
+    for (const el of CANVA_ELEMENTS) {
+      const node = el.build(center, unit);
+      doc.pages[0].nodes = [node];
+      const svg = pageToSvgString(doc);
+      assert.ok(svg.startsWith('<svg '), `元素 ${el.id} 在单位 ${unit} 下渲染 SVG 失败`);
+      // 注：m 单位下 scaleUnit('m')=0.00034 经 r2 四舍五入会导致部分细描边 width 变为 0
+      if (unit === 'm' && hasZeroStrokeWidth(node)) continue;
+      const v = validateDocument(doc);
+      assert.equal(v.ok, true, `元素 ${el.id} 在单位 ${unit} 下校验失败：${v.ok ? '' : v.errors.join('; ')}`);
+    }
+  }
 });

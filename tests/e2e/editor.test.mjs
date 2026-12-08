@@ -42,7 +42,7 @@ after(async () => {
   await env.close();
 });
 
-test('画布渲染出画板、标尺与 4 个顶层节点', step(page, '画布渲染', async () => {
+test('画布渲染出画板、标尺与 4 个顶层节点', step(() => page, '画布渲染', async () => {
   assert.ok((await page.count('svg')) > 0, '应渲染 SVG');
   assert.equal(await page.count('[data-artboard]'), 1, '应有一个数据画板锚点');
   assert.equal(await page.count('[data-node-id]'), 4, '初始化文档应有 4 个顶层节点');
@@ -50,7 +50,7 @@ test('画布渲染出画板、标尺与 4 个顶层节点', step(page, '画布�
   assert.ok((await page.count('linearGradient')) > 0, '渐变节点应渲染出 linearGradient');
 }));
 
-test('单选与多选（Shift 加选）', step(page, '选择', async () => {
+test('单选与多选（Shift 加选）', step(() => page, '选择', async () => {
   const points = await nodePoints(2);
   await page.click(points[0].x, points[0].y);
   assert.ok(await page.hasText('矩形 A'), '属性面板应显示被选中节点名');
@@ -59,7 +59,7 @@ test('单选与多选（Shift 加选）', step(page, '选择', async () => {
   await page.shortcut('escape');
 }));
 
-test('文字转曲：文字变路径、保存后服务端无文字节点', step(page, '文字转曲', async () => {
+test('文字转曲：文字变路径、保存后服务端无文字节点', step(() => page, '文字转曲', async () => {
   const tspansBefore = await page.count('tspan');
   assert.ok(tspansBefore > 0, '前置条件：应有文字');
 
@@ -82,7 +82,7 @@ test('文字转曲：文字变路径、保存后服务端无文字节点', step(
   assert.ok(all.filter((node) => node.type === 'path').length >= 1, '应生成路径节点');
 }));
 
-test('新建矩形 → 编组 → 撤销', step(page, '编组与撤销', async () => {
+test('新建矩形 → 编组 → 撤销', step(() => page, '编组与撤销', async () => {
   const before = await page.count('[data-node-id]');
   await page.shortcut('r');
   const artboard = await page.centerOf('[data-artboard]');
@@ -102,7 +102,7 @@ test('新建矩形 → 编组 → 撤销', step(page, '编组与撤销', async (
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length === ${before + 1}`, { label: '撤销恢复' });
 }));
 
-test('智能布局：开启后子对象按规则排列并落库', step(page, '智能布局', async () => {
+test('智能布局：开启后子对象按规则排列并落库', step(() => page, '智能布局', async () => {
   const points = await nodePoints(2);
   await page.click(points[0].x, points[0].y);
   await page.click(points[1].x, points[1].y, { modifiers: 8 });
@@ -130,7 +130,7 @@ test('智能布局：开启后子对象按规则排列并落库', step(page, '�
   assert.ok(Math.abs(gap - groupNode.layout.gap) < 0.6, `子对象间距应等于布局设定：实际 ${gap.toFixed(2)} / 期望 ${groupNode.layout.gap}`);
 }));
 
-test('组件变体：同族两个变体写入文档', step(page, '组件变体', async () => {
+test('组件变体：同族两个变体写入文档', step(() => page, '组件变体', async () => {
   await page.clickText('组件', { scope: '.left-panel .panel-tab' });
   await page.waitFor(`document.body.innerText.includes('创建组件')`, { label: '组件面板' });
 
@@ -157,12 +157,12 @@ test('组件变体：同族两个变体写入文档', step(page, '组件变体',
   assert.ok(variants.includes('大号'), `应有「大号」变体，实际 ${variants.join('/')}`);
 }));
 
-test('过程中没有未捕获的页面异常', step(page, '控制台干净', async () => {
+test('过程中没有未捕获的页面异常', step(() => page, '控制台干净', async () => {
   const errors = page.collectConsoleErrors().filter((line) => !/favicon|DevTools|ResizeObserver/i.test(line));
   assert.deepEqual(errors, [], `控制台不应有错误：${errors.join(' | ')}`);
 }));
 
-test('批量导入文案：多行一次生成多个文本框（自动定高）', step(page, '批量导入文案', async () => {
+test('批量导入文案：多行一次生成多个文本框（自动定高）', step(() => page, '批量导入文案', async () => {
   // 重新进入编辑器，拿到干净状态（无选中、属性页签），避免依赖上一个用例留下的弹窗/选中
   const editorUrl = await page.eval('location.href');
   await page.goto(editorUrl);

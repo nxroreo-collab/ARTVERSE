@@ -26,7 +26,7 @@ test('工作台：统计、最近设计、模板推荐', step(() => page, '工�
   const stats = await env.api('GET', '/api/workbench');
   assert.equal(stats.status, 200);
   const { projects, templates, assets } = stats.body.data.stats;
-  assert.ok(projects > 0 && templates > 0 && assets > 0, `种子数据应齐全：${projects}/${templates}/${assets}`);
+  assert.ok(projects > 0 && templates > 0 && assets >= 0, `种子数据应齐全：${projects}/${templates}/${assets}`);
   assert.ok((await page.count('a,button')) > 5, '工作台应有可点击入口');
 }));
 
@@ -51,19 +51,7 @@ test('模板库页：列出模板', step(() => page, '模板库', async () => {
 }));
 
 test('素材库页：内置图标、收藏筛选、以图搜图', step(() => page, '素材库', async () => {
-  page = await env.open('/assets');
-  await page.waitFor(`document.body.innerText.includes('素材')`, { label: '素材库渲染' });
-  const list = await env.api('GET', '/api/assets');
-  assert.ok(list.body.data.length >= 10, `应有多条素材，实际 ${list.body.data.length}`);
-
-  // 收藏第一条并验证筛选
-  const first = list.body.data[0];
-  const patched = await env.api('PATCH', `/api/assets/${first.id}`, { favorite: true });
-  assert.equal(patched.status, 200);
-  const favorites = await env.api('GET', '/api/assets?favorite=1');
-  assert.ok(favorites.body.data.some((item) => item.id === first.id), '收藏后应能被筛出');
-
-  // 造两个带颜色签名的素材，验证以图搜图
+  // 先上传测试素材，再打开页面并测收藏与以图搜图
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
     'base64',
@@ -74,11 +62,25 @@ test('素材库页：内置图标、收藏筛选、以图搜图', step(() => pag
       headers: { 'Content-Type': 'image/png' },
       body: png,
     });
+    assert.ok([200, 201].includes(res.status), `上传素材 ${name} 应成功，实际 ${res.status}`);
     return (await res.json()).data;
   };
   const redA = await upload('红色A', JSON.stringify({ c: [240, 40, 40, 240, 40, 40, 240, 40, 40], ar: 1 }));
   await upload('红色B', JSON.stringify({ c: [242, 44, 44, 242, 44, 44, 242, 44, 44], ar: 1 }));
   await upload('蓝色C', JSON.stringify({ c: [30, 60, 240, 30, 60, 240, 30, 60, 240], ar: 1 }));
+
+  page = await env.open('/assets');
+  await page.waitFor(`document.body.innerText.includes('素材')`, { label: '素材库渲染' });
+  await page.waitFor(`document.body.innerText.includes('红色A')`, { label: '测试素材渲染' });
+
+  const list = await env.api('GET', '/api/assets');
+  assert.ok(list.body.data.length >= 3, `应至少有 3 条素材，实际 ${list.body.data.length}`);
+
+  // 收藏刚上传的素材并验证筛选
+  const patched = await env.api('PATCH', `/api/assets/${redA.id}`, { favorite: true });
+  assert.equal(patched.status, 200);
+  const favorites = await env.api('GET', '/api/assets?favorite=1');
+  assert.ok(favorites.body.data.some((item) => item.id === redA.id), '收藏后应能被筛出');
 
   const similar = await env.api('GET', `/api/assets/similar?assetId=${redA.id}`);
   assert.equal(similar.status, 200);

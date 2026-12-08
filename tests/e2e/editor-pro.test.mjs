@@ -28,7 +28,7 @@ after(async () => {
   await env.close();
 });
 
-test('标尺系统：主次刻度、游标跟踪、Ctrl+R 显隐与自定义零点复位', step(page, '标尺深度测试', async () => {
+test('标尺系统：主次刻度、游标跟踪、Ctrl+R 显隐与自定义零点复位', step(() => page, '标尺深度测试', async () => {
   assert.ok((await page.count('.ruler-h .ruler-tick.major')) > 0, '水平标尺应有主刻度');
   assert.ok((await page.count('.ruler-h .ruler-tick.minor')) > 0, '水平标尺应有次刻度');
   assert.ok((await page.count('[data-ruler-origin]')) === 1, '应有标尺左上角零点控制区');
@@ -59,7 +59,7 @@ test('标尺系统：主次刻度、游标跟踪、Ctrl+R 显隐与自定义零�
   await page.waitFor(`document.querySelectorAll('.ruler').length === 2`, { label: 'Ctrl+R 恢复标尺' });
 }));
 
-test('参考线系统：拖出、单次撤销、拖回标尺删除与预设生成', step(page, '参考线深度测试', async () => {
+test('参考线系统：拖出、单次撤销、拖回标尺删除与预设生成', step(() => page, '参考线深度测试', async () => {
   const rulerH = await page.centerOf('[data-ruler="h"]');
   const board = await page.centerOf('[data-artboard]');
   // 从顶部水平标尺拖出一条水平参考线
@@ -90,7 +90,7 @@ test('参考线系统：拖出、单次撤销、拖回标尺删除与预设生�
   await page.waitFor(`document.querySelectorAll('[data-guide-id]').length === 0`, { label: '清空参考线' });
 }));
 
-test('画布辅助：网格精确世界坐标渲染与轮廓线框模式', step(page, '网格与线框模式', async () => {
+test('画布辅助：网格精确世界坐标渲染与轮廓线框模式', step(() => page, '网格与线框模式', async () => {
   // 点击底栏网格开关开启网格
   await page.clickSelector('[data-grid-toggle-btn="1"]');
   await page.waitFor(`!!document.querySelector('[data-grid-overlay]')`, { label: '网格显示' });
@@ -110,7 +110,7 @@ test('画布辅助：网格精确世界坐标渲染与轮廓线框模式', step(
   });
 }));
 
-test('专业矢量交互：拖拽绘制图形、多选缩放手柄、水平翻转与右键菜单', step(page, '矢量交互增强', async () => {
+test('专业矢量交互：拖拽绘制图形、多选缩放手柄、水平翻转与右键菜单', step(() => page, '矢量交互增强', async () => {
   const before = await page.count('[data-node-id]');
   await page.shortcut('r');
   const board = await page.centerOf('[data-artboard]');
@@ -137,7 +137,7 @@ test('专业矢量交互：拖拽绘制图形、多选缩放手柄、水平翻�
   await page.waitFor(`!document.querySelector('.ctx-menu')`, { label: '执行菜单命令后关闭菜单' });
 }));
 
-test('贝塞尔钢笔：按住拖拽拉出曲线控制柄并可编辑锚点', step(page, '贝塞尔钢笔与路径编辑', async () => {
+test('贝塞尔钢笔：按住拖拽拉出曲线控制柄并可编辑锚点', step(() => page, '贝塞尔钢笔与路径编辑', async () => {
   await page.shortcut('escape');
   const before = await page.count('[data-node-id]');
   await page.shortcut('p');
@@ -156,7 +156,7 @@ test('贝塞尔钢笔：按住拖拽拉出曲线控制柄并可编辑锚点', st
   assert.ok((await page.count('[data-path-handle]')) >= 2, '拖拽形成的平滑锚点应带有贝塞尔控制柄');
 }));
 
-test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独立圆角、工程标注与剪贴蒙版', step(page, 'P0-P2 综合验证', async () => {
+test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独立圆角、工程标注与剪贴蒙版', step(() => page, 'P0-P2 综合验证', async () => {
   await page.shortcut('escape');
   // 1. 通过统一 CustomSelect 切换文档单位为 cm、比例尺为 1:10，并立刻按 R 验证下拉框不再吞掉快捷键（P0 回归）
   await page.clickSelector('.panel [aria-label="文档单位"]');
@@ -203,7 +203,7 @@ test('P0-P2 专业增强：单位 cm/比例尺、下拉框不吞快捷键、独�
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length < ${beforeMask}`, { label: 'Ctrl+7 创建剪贴蒙版编组' });
 }));
 
-test('CAD 自由绘制与动态数值输入、9 点锚点尺寸、算术表达式输入框与滚轮缩放', step(page, 'CAD 与顶部属性栏专项校验', async () => {
+test('CAD 自由绘制与动态数值输入、9 点锚点尺寸、算术表达式输入框与滚轮缩放', step(() => page, 'CAD 与顶部属性栏专项校验', async () => {
   await page.shortcut('escape');
   const board = await page.centerOf('[data-artboard]');
   const before = await page.count('[data-node-id]');
@@ -277,7 +277,7 @@ test('CAD 自由绘制与动态数值输入、9 点锚点尺寸、算术表达�
   });
 }));
 
-test('全过程无未捕获控制台异常', step(page, '控制台干净', async () => {
+test('全过程无未捕获控制台异常', step(() => page, '控制台干净', async () => {
   const errors = page.collectConsoleErrors().filter((line) => !/favicon|DevTools|ResizeObserver/i.test(line));
   assert.deepEqual(errors, [], `控制台不应有错误：${errors.join(' | ')}`);
 }));

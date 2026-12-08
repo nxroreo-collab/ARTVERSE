@@ -68,3 +68,35 @@ test('Word 列表回车：空行按回车退出列表，非空行延续', () => 
   assert.equal(handleListEnter('第一项\n第二项', 7, 'number').exitList, false);
   assert.equal(handleListEnter('', 0, 'none').exitList, false);
 });
+
+test('Word 富文本：Emoji 代理对替换不撕裂 runs、中间删除与空选区 queryRangeStyle', () => {
+  // 'A😀BC' 长度：'A'(1) + '😀'(2) + 'B'(1) + 'C'(1) = 5
+  let node = sampleText('A😀BC');
+  // 局部区间 1..4 覆盖 '😀B'
+  node = { ...node, ...applyStyleToRange(node, 1, 4, { italic: true, color: '#ef4444' }) };
+  assert.equal(node.runs?.length, 1);
+  assert.deepEqual([node.runs?.[0].start, node.runs?.[0].end], [1, 4]);
+
+  // 将 '😀' 替换为 '😁'（相同代理对长度，公共前缀含高代理边界）
+  const replaced = adjustRunsForTextChange('A😀BC', 'A😁BC', node.runs);
+  assert.equal(replaced.length, 1);
+  assert.deepEqual([replaced[0].start, replaced[0].end], [1, 4]);
+
+  // 在文本中间插入 Emoji：'ABC'（runs: 0..2 为 'AB'）-> 'A😀BC'，原 0..2 区间应平滑扩展为 0..4
+  let ab = sampleText('ABC');
+  ab = { ...ab, ...applyStyleToRange(ab, 0, 2, { underline: true }) };
+  const expanded = adjustRunsForTextChange('ABC', 'A😀BC', ab.runs);
+  assert.deepEqual([expanded[0].start, expanded[0].end], [0, 4]);
+
+  // 中间删除：'12😀34'（runs: 4..6 为 '34'）删除 '😀' -> '1234'，runs 平移到 2..4
+  let midDel = sampleText('12😀34');
+  midDel = { ...midDel, ...applyStyleToRange(midDel, 4, 6, { strikethrough: true }) };
+  const afterDel = adjustRunsForTextChange('12😀34', '1234', midDel.runs);
+  assert.equal(afterDel.length, 1);
+  assert.deepEqual([afterDel[0].start, afterDel[0].end], [2, 4]);
+
+  // 空选区（光标折叠）queryRangeStyle 返回基准/光标处样式而不崩溃
+  const collapsed = queryRangeStyle(node, 2, 2);
+  assert.equal(typeof collapsed.bold, 'boolean');
+  assert.equal(typeof collapsed.italic, 'boolean');
+});

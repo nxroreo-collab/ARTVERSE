@@ -193,7 +193,7 @@ test('分享页渲染（纯 SVG 序列化器）与基线一致', async () => {
     `[...document.querySelectorAll('svg')].some((el) => { const r = el.getBoundingClientRect(); return r.width > 200 && r.height > 150; })`,
     { label: '分享页主渲染区', timeout: 20000 },
   );
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await page.eval(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`);
   const { image, png } = await captureElement(page, 'svg', '分享页');
   const result = checkBaseline('share-doc', png, image);
   if (result.created) {
@@ -208,7 +208,7 @@ test('编辑器画布与基线一致', async () => {
   const page = await env.open(`/editor/${designId}`);
   await page.waitFor(`!!document.querySelector('[data-artboard]')`, { label: '画布就绪', timeout: 15000 });
   await page.waitFor(`document.querySelectorAll('[data-node-id]').length >= 7`, { label: '节点渲染', timeout: 15000 });
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await page.eval(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`);
   const { image, png } = await captureElement(page, '[data-artboard]', '编辑器画布');
   const result = checkBaseline('editor-canvas', png, image);
   if (result.created) {

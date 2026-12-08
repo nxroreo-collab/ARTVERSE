@@ -36,7 +36,7 @@ async function openExportDialog() {
   return page.eval(`document.querySelector('.modal').innerText`);
 }
 
-test('导出对话框可打开并列出四种格式', step(page, '打开导出', async () => {
+test('导出对话框可打开并列出四种格式', step(() => page, '打开导出', async () => {
   const text = await openExportDialog();
   for (const format of ['SVG', 'PNG', 'JPG', 'PDF']) {
     assert.ok(text.includes(format), `对话框应包含格式 ${format}`);
@@ -44,7 +44,7 @@ test('导出对话框可打开并列出四种格式', step(page, '打开导出',
   assert.ok(/印前|检查|DPI|出血/.test(text), '应有尺寸/印前相关信息');
 }));
 
-test('PDF 显示色彩空间（含 CMYK）与文字转曲开关', step(page, 'PDF 选项', async () => {
+test('PDF 显示色彩空间（含 CMYK）与文字转曲开关', step(() => page, 'PDF 选项', async () => {
   await page.eval(`(() => {
     const button = [...document.querySelectorAll('.modal button')].find((el) => el.textContent.trim() === 'PDF');
     button?.click();
@@ -57,7 +57,7 @@ test('PDF 显示色彩空间（含 CMYK）与文字转曲开关', step(page, 'PD
   assert.ok(text.includes('文字转曲'), 'PDF 应有文字转曲开关');
 }));
 
-test('切到 PNG 时隐藏 CMYK 选项（避免无效状态）', step(page, 'PNG 选项', async () => {
+test('切到 PNG 时隐藏 CMYK 选项（避免无效状态）', step(() => page, 'PNG 选项', async () => {
   await page.eval(`(() => {
     const button = [...document.querySelectorAll('.modal button')].find((el) => el.textContent.trim() === 'PNG');
     button?.click();
@@ -67,7 +67,7 @@ test('切到 PNG 时隐藏 CMYK 选项（避免无效状态）', step(page, 'PNG
   assert.ok(!text.includes('DeviceCMYK'), 'PNG 不应出现 CMYK 选项');
 }));
 
-test('导出 PNG：真实下载、字节头与尺寸都正确（px 稿默认 1:1）', step(page, '导出 PNG', async () => {
+test('导出 PNG：真实下载、字节头与尺寸都正确（px 稿默认 1:1）', step(() => page, '导出 PNG', async () => {
   const downloadDir = await page.enableDownloads();
   await page.clickSelector('.modal-foot .btn-primary');
   const file = await page.waitForDownload(downloadDir, { extension: '.png', timeout: 60000 });
@@ -82,7 +82,7 @@ test('导出 PNG：真实下载、字节头与尺寸都正确（px 稿默认 1:1
   fs.rmSync(downloadDir, { recursive: true, force: true });
 }));
 
-test('导出全部画板为 ZIP', step(page, '导出 ZIP', async () => {
+test('导出全部画板为 ZIP', step(() => page, '导出 ZIP', async () => {
   await page.shortcut('ctrl+e');
   await page.waitFor(`!!document.querySelector('.modal')`, { label: '重新打开导出弹窗' });
   await page.clickText('全部画板');
@@ -95,7 +95,7 @@ test('导出全部画板为 ZIP', step(page, '导出 ZIP', async () => {
   fs.rmSync(downloadDir, { recursive: true, force: true });
 }));
 
-test('印前检查给出可读结论', step(page, '印前检查', async () => {
+test('印前检查给出可读结论', step(() => page, '印前检查', async () => {
   await page.shortcut('ctrl+e');
   await page.waitFor(`!!document.querySelector('.modal')`, { label: '打开导出弹窗' });
   await page.waitFor(`/印前检查/.test(document.querySelector('.modal').innerText)`, { label: '印前检查渲染' });

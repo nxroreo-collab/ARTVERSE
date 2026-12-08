@@ -6,13 +6,18 @@
 
 ```
 tests/
-├─ unit/            纯函数单元测试（不起服务、不开浏览器，毫秒级）
-├─ api/             后端接口集成测试（真起 Express + 临时 SQLite，秒级）
-└─ e2e/             端到端测试（真起服务 + 真开 headless Chrome，分钟级）
-   ├─ harness.mjs   E2E 基础设施（隔离环境 / CDP 封装 / 失败截图）
-   ├─ editor.test.mjs  编辑器核心 + 转曲 + 智能布局 + 组件变体
-   ├─ export.test.mjs  导出对话框 / 格式 / CMYK / 转曲开关 / 真实下载
-   └─ pages.test.mjs   工作台 / 项目 / 模板 / 素材 / 设置 / 分享 / 审阅
+├─ unit/                  纯函数单元测试（不起服务、不开浏览器，毫秒级）
+├─ api/                   后端接口集成测试（真起 Express + 临时 SQLite，秒级）
+└─ e2e/                   端到端测试（真起服务 + 真开 headless Chrome，分钟级）
+   ├─ harness.mjs         E2E 基础设施（隔离环境 / CDP 封装 / 失败截图 / 临时目录清理）
+   ├─ editor.test.mjs     编辑器核心 + 转曲 + 智能布局 + 组件变体 + 批量导入文案
+   ├─ editor-pro.test.mjs 专业矢量工具（标尺/参考线/网格/线框/钢笔/CAD 数值输入）
+   ├─ nested-group.test.mjs 嵌套节点编组与坐标校验
+   ├─ design-search.test.mjs 跨画板设计搜索与定位
+   ├─ studio.test.mjs     首页多画板制作稿、模板入口与规格导出
+   ├─ export.test.mjs     导出对话框 / 格式 / CMYK / 转曲开关 / 真实下载
+   ├─ pages.test.mjs      工作台 / 项目 / 模板 / 素材 / 设置 / 分享 / 审阅
+   └─ visual.test.mjs     视觉回归基线对比（依赖本机字体，CI 功能 E2E 排除）
 ```
 
 ## 命令
@@ -68,18 +73,14 @@ E2E 的每个步骤都包了 `step()`：失败会自动截图到 `docs/screensho
 | 变量 | 用途 |
 |---|---|
 | `CHROME_PATH` | 指定浏览器可执行文件；不设则按常见路径自动找 |
-| `PORT` / `ARTVERSE_DB` | 由 harness 自动注入，无需手动设置 |
+| `PORT` / `ARTVERSE_DB` / `ARTVERSE_DATA_DIR` | 由 harness 自动注入临时目录与随机端口，无需手动设置 |
+| `AUTH_MODE` / `TRUST_PROXY` 等 | 由 harness 显式覆写为 `AUTH_MODE=off`、`TRUST_PROXY=false` 等隔离值，防止受外部环境影响 |
 
-## 当前结果（基线）
+## 当前结果与门禁
 
-| 层 | 用例 | 通过 | 跳过 | 耗时 |
-|---|---|---|---|---|
-| 单元 `tests/unit/` | 167 | 167 | 0 | ~1.6s |
-| 接口 `tests/api/` | 34 | 34 | 0 | ~0.7s |
-| 端到端 `tests/e2e/` | 25 | 25 | 0 | ~130s |
-| **合计** | **226** | **226** | **0** | ~135s |
-
-全部通过、零跳过。E2E 连跑 2 次结果一致（含视觉基线 0.000% 差异）。
+- 运行 `npm run typecheck` 会同时校验业务代码（`tsconfig.json`）与测试代码（`tsconfig.test.json`）。
+- 运行 `npm run gate:fast` / `npm run gate:full` 执行本地测试闸门（由 `scripts/test-gate.mjs` 驱动，缺少 `tsc` 或 `vite` 时会直接阻断）。
+- CI（`.github/workflows/ci.yml`）会在 Node 22 与 24 上执行类型检查、单元测试、接口测试与前端构建，并在 headless Chrome 中执行功能 E2E 测试（排除依赖特定系统字体的 `visual.test.mjs`）。
 
 ## 测试反过来抓到并已修复的 bug
 

@@ -21,12 +21,12 @@ test('设计搜索支持跨画板定位、中英文文字、嵌套分组及空�
     await editor.fill('.design-search-input','门牌 ｒｅｃｅｐｔｉｏｎ');
     assert.equal(await editor.count('.design-search-hit'),1);
     await editor.shortcut('enter');
-    await editor.waitFor("document.querySelector('[title=切换画板]').value==='1' && !document.querySelector('.design-search-input')");
+    await editor.waitFor("document.querySelector('[data-custom-select=\"board-picker\"]')?.textContent?.includes('画板 2') && !document.querySelector('.design-search-input')");
     assert.match(await editor.eval("document.querySelector('.editor-meta-inline').textContent"),/门牌/);
     await editor.eval("document.querySelector('[aria-label=查找设计内容]').click()");
     await editor.fill('.design-search-input','画板 1');
     await editor.clickText('画板 1',{scope:'.design-search-hit'});
-    assert.equal(await editor.eval("document.querySelector('[title=切换画板]').value"),'0');
+    assert.ok(await editor.eval("document.querySelector('[data-custom-select=\"board-picker\"]')?.textContent?.includes('画板 1')"));
     assert.ok(await editor.eval("!!document.querySelector('.status.saved')"));
   } finally { await env.close(); }
 });

@@ -160,7 +160,7 @@ test('结构共享增量撤销栈：80 画板文档单节点修改仅记录最�
   assert.equal(applied.pages[3].nodes[0], base.pages[3].nodes[0], '同页未修改节点应保持严格引用共享');
 
   // 走完整 reducer：commit 3 次 → undo → redo → jump(0) → jump(3)
-  let state = {
+  let state: Parameters<typeof editorReducer>[0] = {
     doc: base,
     currentLabel: '打开文档',
     currentAt: 1000,

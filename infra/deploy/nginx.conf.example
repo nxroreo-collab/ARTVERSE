@@ -13,6 +13,7 @@ server {
 server {
     listen 443 ssl http2;
     server_name art.example.com;
+    server_tokens off;
 
     ssl_certificate     /etc/nginx/certs/art.example.com.pem;
     ssl_certificate_key /etc/nginx/certs/art.example.com.key;
@@ -26,9 +27,23 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 120s;
         proxy_send_timeout 120s;
     }
+
+    # 高危/整库运维接口：生产环境建议仅限内网或运维白名单 IP 访问（或配合 limit_req_zone 严格限流）
+    # location ~ ^/api/(backup|restore|reset)$ {
+    #     allow 127.0.0.1;
+    #     allow 10.0.0.0/8;
+    #     allow 192.168.0.0/16;
+    #     deny all;
+    #     proxy_pass http://127.0.0.1:8787;
+    #     proxy_http_version 1.1;
+    #     proxy_set_header Host $host;
+    #     proxy_set_header X-Real-IP $remote_addr;
+    #     proxy_set_header X-Forwarded-For $remote_addr;
+    #     proxy_set_header X-Forwarded-Proto $scheme;
+    # }
 }

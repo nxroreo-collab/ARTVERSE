@@ -6,6 +6,7 @@
 
 serverAddr = "your-frps-server.example.com"
 serverPort = 7000
+transport.tls.enable = true
 auth.method = "token"
 auth.token = "REPLACE_WITH_STRONG_SECRET"
 

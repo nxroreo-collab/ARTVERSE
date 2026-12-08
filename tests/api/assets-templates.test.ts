@@ -2,7 +2,7 @@
  * 素材库与模板库的接口集成测试。
  *
  * 覆盖点：
- * - 素材列表 / 分类过滤 / 分类计数，seed 之后有内置图标（category=图标）与贴纸（装饰）
+ * - 素材列表 / 分类过滤 / 分类计数（测试自行上传素材，不依赖内置种子素材）
  * - 二进制 PNG 上传（license / signature 查询参数），返回 favorite / usedAt / license / signature 字段
  * - 收藏过滤（?favorite=1）与最近使用排序（?recent=1）
  * - 颜色签名“以图搜图”：score 存在、按相似度排序；无签名素材 400

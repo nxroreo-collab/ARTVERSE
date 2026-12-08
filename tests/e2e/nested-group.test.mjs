@@ -33,7 +33,7 @@ after(async () => {
   await env.close();
 });
 
-test('图层里选中两个顶层节点 → Ctrl+G 编组', step(page, '顶层编组', async () => {
+test('图层里选中两个顶层节点 → Ctrl+G 编组', step(() => page, '顶层编组', async () => {
   // 先等 React 挂载出左侧面板，再切页签（否则 eval 里找不到按钮会静默返回 false）
   await page.waitFor(`document.querySelectorAll('.left-panel .panel-tab').length === 4`, { label: '左侧面板就绪', timeout: 15000 });
   const tabOk = await page.eval(`(() => {
@@ -69,7 +69,7 @@ test('图层里选中两个顶层节点 → Ctrl+G 编组', step(page, '顶层�
   assert.ok(depths.some((p) => p > 8), `应出现缩进的子图层，实际 padding：${depths.join(',')}`);
 }));
 
-test('选中编组内的两个子节点 → Ctrl+G 生成嵌套编组', step(page, '嵌套编组', async () => {
+test('选中编组内的两个子节点 → Ctrl+G 生成嵌套编组', step(() => page, '嵌套编组', async () => {
   const picked = await page.eval(`(() => {
     const rows = [...document.querySelectorAll('.layer-item')];
     // 取深度 1（paddingLeft > 8）的前两行 = 刚才被编组的两个子节点
@@ -89,7 +89,7 @@ test('选中编组内的两个子节点 → Ctrl+G 生成嵌套编组', step(pag
 
   const beforeGroupCount = await page.eval(`(() => [...document.querySelectorAll('.layer-item')].length)()`);
   await page.shortcut('ctrl+g');
-  await page.waitFor(`document.querySelectorAll('.layer-item').length > ${beforeGroupCount} - 1`, { label: '嵌套编组生效', timeout: 10000 });
+  await page.waitFor(`document.querySelectorAll('.layer-item').length >= ${beforeGroupCount + 1}`, { label: '嵌套编组生效', timeout: 10000 });
 
   // 再深一层缩进出现，说明多了一层编组
   const maxDepth = await page.eval(`(() => Math.max(...[...document.querySelectorAll('.layer-item')].map((el) => parseInt(el.style.paddingLeft || '0', 10))))()`);
@@ -106,7 +106,7 @@ test('选中编组内的两个子节点 → Ctrl+G 生成嵌套编组', step(pag
   assert.ok(nested.length >= 1, '应存在「编组里套编组」的嵌套结构');
 }));
 
-test('嵌套编组后子节点绝对坐标不变', step(page, '坐标不变', async () => {
+test('嵌套编组后子节点绝对坐标不变', step(() => page, '坐标不变', async () => {
   const doc = await fetchDoc();
   const all = walk(doc.document.pages[0].nodes);
   const outer = all.find((node) => node.type === 'group' && node.children.some((c) => c.type === 'group'));

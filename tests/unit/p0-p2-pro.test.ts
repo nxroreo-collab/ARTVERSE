@@ -35,7 +35,7 @@ test('P1 矩形独立四角圆角：输出精确圆弧 <path> 并通过 Schema �
   };
   doc.pages[0].nodes.push(rect);
   assert.equal(validateDocument(doc).ok, true);
-  const svg = pageToSvgString(doc, 0, 'screen');
+  const svg = pageToSvgString(doc, { pageIndex: 0 });
   assert.ok(svg.includes('<path d="M 20 20 H 180 A 40 40 0 0 1 220 60 V 120 H 20 V 20 Z"'), `应生成仅右上角 R=40 的精确路径，实际: ${svg}`);
 });
 
@@ -50,7 +50,7 @@ test('P1 原生竖排文字：逐字自上而下排布且多列从右向左', ()
   };
   doc.pages[0].nodes.push(t);
   assert.equal(validateDocument(doc).ok, true);
-  const svg = pageToSvgString(doc, 0, 'screen');
+  const svg = pageToSvgString(doc, { pageIndex: 0 });
   assert.ok(svg.includes('>警</tspan>') && svg.includes('>鸣</tspan>'), '竖排应逐字生成 tspan');
   const metrics = measureTextBlock(t);
   assert.equal(metrics.height, 96);
@@ -91,7 +91,7 @@ test('P1 快捷剪贴蒙版（Ctrl+7）：以底层容器形状作为 <clipPath>
   const res = createClipMask([container, wave], [container.id, wave.id]);
   assert.ok(res.groupId);
   doc.pages[0].nodes = res.nodes;
-  const svg = pageToSvgString(doc, 0, 'screen');
+  const svg = pageToSvgString(doc, { pageIndex: 0 });
   assert.ok(svg.includes('<clipPath id="'), '应生成精确剪贴蒙版 clipPath');
   assert.ok(svg.includes('clip-path="url(#'), '上层内容应绑定容器 clipPath');
 });

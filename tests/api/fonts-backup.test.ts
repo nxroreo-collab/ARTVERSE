@@ -2,14 +2,15 @@
  * 字体轮廓化与数据备份接口集成测试。
  *
  * 覆盖点：
- * - GET /api/fonts：数量 > 0，每条有 file / name
- * - POST /api/fonts/outline：ASCII 与中文（.ttc）都能出 path，d 非空、advance > 0
+ * - GET /api/fonts：数量 > 0，每条有 file / name / faceIndex / format / hasKerning / unitsPerEm / numGlyphs
+ * - POST /api/fonts/outline：ASCII 与中文（.ttc）都能出 path，d 非空、advance > 0；支持 kerning 与 TTC 多字面
+ * - POST /api/fonts/check：缺字探测与路径穿越拦截
  * - 路径穿越：file 传 ../、绝对路径、盘符 → 400；不存在的字体 → 404
  * - text 超过 2000 字符 → 400
  * - GET /api/backup：200 + application/zip + PK 开头，手写解析 zip 证明含 artverse.db（SQLite 头）与 uploads/
  *
- * 注意：故意不测 POST /api/restore 与 POST /api/reset——它们会覆盖/清空数据，
- * 在临时库上测不出真实价值，还会掩盖“恢复后必须重启服务”的语义。
+ * 注意：本文件不测 POST /api/restore 与 POST /api/reset——它们会覆盖/清空数据，
+ * 并具有“恢复后必须重启服务”的语义。
  */
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';

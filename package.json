@@ -16,7 +16,7 @@
     "start": "node server/index.ts",
     "start:lan": "node scripts/start-lan.mjs",
     "setup:lan": "node scripts/setup-lan.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "reset": "node scripts/reset.mjs",
     "hooks:install": "node scripts/install-hooks.mjs",
     "api": "node scripts/api-call.mjs",

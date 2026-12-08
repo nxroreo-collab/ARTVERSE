@@ -11,8 +11,8 @@ test('首页创建三画板制作稿、续编活动页并按实际规格导出',
     await p.clickText('多画板制作稿');
     await waitForEditor(p);
     await p.clickSelector('[data-custom-select="board-picker"]');
-    assert.equal(await p.count('.csel-menu .csel-option'),3);
-    await p.clickText('宣传画面',{scope:'.csel-menu .csel-option'});
+    assert.equal(await p.count('.ui-select-menu .ui-select-opt'),3);
+    await p.clickText('宣传画面',{scope:'.ui-select-menu .ui-select-opt'});
     await p.clickSelector('[title="收起左栏"]');
     await p.clickSelector('[title="收起右栏"]');
     assert.equal(await p.count('.editor-body .left-panel'),0);

@@ -12,6 +12,7 @@ import {
   mergeTableRange,
   pasteTsvAt,
   serializeRangeToTsv,
+  shiftFormulaRefs,
   unmergeTableCell,
   updateTableCellInput,
 } from '../../src/editor/table-engine.ts';
@@ -94,4 +95,92 @@ test('Excel 表格：自动填充柄（等差数列 & 公式相对偏移）与 T
   assert.equal(pasted.rowHeights?.length, 6);
   assert.equal(pasted.colWidths?.length, 4);
   assert.equal(pasted.cells?.[5][3].text, 'W');
+});
+
+test('Excel 表格：30 层菱形依赖公式记忆化（毫秒级完成）与错误值 #CYCLE! / #REF!', () => {
+  let tbl = buildCustomTableNode({ x: 0, y: 0, rows: 30, cols: 3, unit: 'px' });
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 0, '1') };
+  for (let r = 1; r < 30; r++) {
+    const prev = `A${r}`;
+    tbl = { ...tbl, ...updateTableCellInput(tbl, r, 0, `=${prev}+${prev}`) };
+  }
+  const t0 = performance.now();
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 0, '2') };
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 100, `30 层菱形重算应毫秒级完成，实际 ${elapsed.toFixed(2)}ms`);
+  assert.equal(tbl.cells[29][0].text, String(2 ** 30));
+
+  // 循环引用 -> #CYCLE!
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 1, '=C1') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 2, '=B1') };
+  assert.equal(tbl.cells[0][1].text, '#CYCLE!');
+  assert.equal(tbl.cells[0][2].text, '#CYCLE!');
+
+  // 越界公式引用生成 #REF!（shiftFormulaRefs 越界不静默 clamp 到 A1）
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 1, '=Z999') };
+  assert.equal(tbl.cells[1][1].text, '0');
+  assert.equal(shiftFormulaRefs('=A1+1', -2, 0), '=#REF!+1');
+});
+
+test('Excel 表格：SUM(A1+1, B1) 表达式参数与 MAX / MIN / COUNT 函数', () => {
+  let tbl = buildCustomTableNode({ x: 0, y: 0, rows: 3, cols: 4, unit: 'px' });
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 0, '10') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 1, '20') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 0, 2, '文本') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 0, '=SUM(A1+1, B1)') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 1, '=MAX(A1:B1)') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 2, '=MIN(A1:B1)') };
+  tbl = { ...tbl, ...updateTableCellInput(tbl, 1, 3, '=COUNT(A1:C1)') };
+
+  assert.equal(tbl.cells[1][0].text, '31');
+  assert.equal(tbl.cells[1][1].text, '20');
+  assert.equal(tbl.cells[1][2].text, '10');
+  assert.equal(tbl.cells[1][3].text, '2');
+});
+
+test('Excel 表格：合并单元格跨行/列增删拓扑、越界填充 #REF! 与 pasteTsvAt 上限截断', () => {
+  // 构建 4x4，合并 (1,1)..(2,2)（2x2 合并块）
+  let tbl = buildCustomTableNode({ x: 0, y: 0, rows: 4, cols: 4, unit: 'px' });
+  const m = mergeTableRange(tbl, { r1: 1, c1: 1, r2: 2, c2: 2 });
+  assert.ok(m);
+  tbl = { ...tbl, ...m };
+  assert.equal(tbl.cells[1][1].rowSpan, 2);
+  assert.equal(tbl.cells[1][1].colSpan, 2);
+
+  // 在合并块内部插入一行（atIndex=2）-> 主格 rowSpan 应增至 3
+  tbl = { ...tbl, ...insertTableRow(tbl, 2) };
+  assert.equal(tbl.cells[1][1].rowSpan, 3);
+  assert.deepEqual(tbl.cells[3][2].mergedInto, { r: 1, c: 1 });
+
+  // 在合并块内部插入一列（atIndex=2）-> 主格 colSpan 应增至 3
+  tbl = { ...tbl, ...insertTableCol(tbl, 2) };
+  assert.equal(tbl.cells[1][1].colSpan, 3);
+  assert.deepEqual(tbl.cells[3][3].mergedInto, { r: 1, c: 1 });
+
+  // 删除合并块最后一行（row=3）-> rowSpan 减回 2
+  const delR = deleteTableRow(tbl, 3);
+  assert.ok(delR);
+  tbl = { ...tbl, ...delR };
+  assert.equal(tbl.cells[1][1].rowSpan, 2);
+
+  // 删除合并块主格所在列（col=1）-> 主格迁移到新 col=1，colSpan 减为 2
+  const delC = deleteTableCol(tbl, 1);
+  assert.ok(delC);
+  tbl = { ...tbl, ...delC };
+  assert.equal(tbl.cells[1][1].colSpan, 2);
+  assert.deepEqual(tbl.cells[2][2].mergedInto, { r: 1, c: 1 });
+
+  // 向上填充导致公式引用行号越界 -> 公式生成 #REF!（不静默 clamp 到 A1）
+  let tblFill = buildCustomTableNode({ x: 0, y: 0, rows: 4, cols: 2, unit: 'px' });
+  tblFill = { ...tblFill, ...updateTableCellInput(tblFill, 2, 1, '=A1+1') };
+  tblFill = { ...tblFill, ...autoFillRange(tblFill, { r1: 2, c1: 1, r2: 2, c2: 1 }, { r1: 0, c1: 1, r2: 2, c2: 1 }) };
+  assert.equal(tblFill.cells[0][1].formula, '=#REF!+1');
+  assert.ok(tblFill.cells[0][1].text === '#REF!' || tblFill.cells[0][1].text === '#ERR');
+
+  // pasteTsvAt 上限截断（120 行 x 60 列 -> 截断为 100 行 x 50 列）
+  const bigLines = Array.from({ length: 120 }, () => Array.from({ length: 60 }, () => '1').join('\t')).join('\n');
+  const baseTbl = buildCustomTableNode({ x: 0, y: 0, rows: 2, cols: 2, unit: 'px' });
+  const bigPasted = pasteTsvAt(baseTbl, { r: 0, c: 0 }, bigLines);
+  assert.equal(bigPasted.rowHeights?.length, 100);
+  assert.equal(bigPasted.colWidths?.length, 50);
 });
